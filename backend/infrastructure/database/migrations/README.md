@@ -1,0 +1,1 @@
+Alembic migration directory. Initialize with `alembic init infrastructure/database/migrations` after installing requirements, then configure `alembic.ini` and env.py to import `models.Base.metadata`. For first-time local setup, `python scripts/init_db.py` creates tables; production changes should use versioned Alembic migrations.
