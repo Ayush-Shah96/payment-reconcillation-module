@@ -1,1 +1,1 @@
-"""Package namespace for payments."""
+"""Payments application module."""

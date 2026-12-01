@@ -1,1 +1,1 @@
-"""Package namespace for invoices."""
+"""Invoices application module."""

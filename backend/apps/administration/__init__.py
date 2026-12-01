@@ -1,1 +1,1 @@
-"""Package namespace for administration."""
+"""Administration application module."""

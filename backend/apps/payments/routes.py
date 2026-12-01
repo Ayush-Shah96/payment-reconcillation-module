@@ -1,116 +1,77 @@
-from fastapi import APIRouter,Depends,HTTPException,Header
-from pydantic import BaseModel, Field
-from datetime import date
-from decimal import Decimal
-from sqlalchemy.orm import Session
-from sqlalchemy import select
-from infrastructure.database.session import get_db
-from models import Payment,PaymentAllocation,Invoice,Customer,User,PaymentReversal,Refund
-from apps.common import current_user,as_payment,audit
-router=APIRouter(prefix='/payments',tags=['Payments'])
-MONEY=Decimal("0.01")
-def money(v): return Decimal(str(v)).quantize(MONEY)
-def accounts(user):
- if user.role not in ('ADMIN','ACCOUNTS'): raise HTTPException(403,'Accounts or Admin required')
-class PaymentIn(BaseModel):
- customer_id:int|None=None
- amount:Decimal=Field(gt=0)
- payment_date:date
- reference:str|None=None
- description:str|None=None
- source:str='MANUAL'
-class AllocationLine(BaseModel): invoice_id:int; amount:Decimal=Field(gt=0)
-class AllocationBatch(BaseModel): allocations:list[AllocationLine]
-class RefundIn(BaseModel): amount:Decimal=Field(gt=0); refund_date:date; reference:str|None=None; reason:str=Field(min_length=3)
-class ReversalIn(BaseModel): reason:str=Field(min_length=3)
-@router.get('')
-def list_payments(db:Session=Depends(get_db),user:User=Depends(current_user)):
- q=db.query(Payment)
- if user.role=='SALES': q=q.join(Customer).filter(Customer.sales_user_id==user.id)
- return [as_payment(p) for p in q.order_by(Payment.payment_date.desc()).limit(1000)]
-@router.get('/{pid}')
-def payment_detail(pid:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
- p=db.get(Payment,pid)
- if not p: raise HTTPException(404,'Payment not found')
- if user.role=='SALES' and (not p.customer or p.customer.sales_user_id!=user.id): raise HTTPException(403,'Not assigned')
- return {**as_payment(p),'allocations':[{'id':a.id,'invoice_id':a.invoice_id,'invoice_number':a.invoice.invoice_number,'amount':str(a.amount),'is_active':a.is_active} for a in p.allocations]}
-@router.post('')
-def create_payment(data:PaymentIn,idempotency_key:str|None=Header(default=None,alias='Idempotency-Key'),db:Session=Depends(get_db),user:User=Depends(current_user)):
- accounts(user)
- if data.customer_id and not db.get(Customer,data.customer_id): raise HTTPException(404,'Customer not found')
- if idempotency_key:
-  if len(idempotency_key)>160: raise HTTPException(400,'Idempotency-Key must be at most 160 characters')
-  prior=db.query(Payment).filter_by(idempotency_key=idempotency_key).first()
-  if prior: return as_payment(prior)
- p=Payment(**data.model_dump(),idempotency_key=idempotency_key,status='UNALLOCATED'); db.add(p)
- try:
-  db.flush(); audit(db,user,'RECEIVE','PAYMENT',p.id); db.commit(); db.refresh(p)
- except Exception:
-  db.rollback(); raise HTTPException(409,'Duplicate or invalid payment')
- return as_payment(p)
-@router.post('/{pid}/allocate')
-def allocate(pid:int,data:AllocationLine,db:Session=Depends(get_db),user:User=Depends(current_user)):
- return allocate_many(pid,AllocationBatch(allocations=[data]),db,user)
-@router.post('/{pid}/allocate-many')
-def allocate_many(pid:int,data:AllocationBatch,db:Session=Depends(get_db),user:User=Depends(current_user)):
- accounts(user)
- if not data.allocations: raise HTTPException(400,'At least one allocation is required')
- try:
-  p=db.query(Payment).filter(Payment.id==pid).with_for_update().first()
-  if not p: raise HTTPException(404,'Payment not found')
-  remaining=money(p.unallocated_amount)
-  total=sum((money(x.amount) for x in data.allocations),Decimal('0.00'))
-  if total<=0 or total>remaining: raise HTTPException(400,'Allocation exceeds unallocated receipt balance')
-  grouped={}
-  for line in data.allocations: grouped[line.invoice_id]=grouped.get(line.invoice_id,Decimal('0.00'))+money(line.amount)
-  for invoice_id,requested in grouped.items():
-   inv=db.query(Invoice).filter(Invoice.id==invoice_id).with_for_update().first()
-   if not inv: raise HTTPException(404,f'Invoice {invoice_id} not found')
-   if p.customer_id and p.customer_id!=inv.customer_id: raise HTTPException(400,'Cross-customer allocation is not allowed')
-   if not p.customer_id: p.customer_id=inv.customer_id
-   outstanding=money(inv.opening_outstanding)+money(inv.adjustment_amount)-sum((money(a.amount) for a in inv.allocations if a.is_active),Decimal('0.00'))
-   if requested>outstanding: raise HTTPException(400,f'Allocation exceeds outstanding for invoice {inv.invoice_number}')
-  for invoice_id,requested in grouped.items(): db.add(PaymentAllocation(payment_id=p.id,invoice_id=invoice_id,amount=requested,is_active=True))
-  db.flush()
-  allocated=sum((money(a.amount) for a in p.allocations if a.is_active),Decimal('0.00'))
-  refunded=sum((money(r.amount) for r in db.query(Refund).filter_by(payment_id=p.id,status='APPROVED').all()),Decimal('0.00'))
-  p.status='ALLOCATED' if allocated+refunded>=money(p.amount) else ('PARTIALLY_REFUNDED' if refunded>0 else 'PARTIALLY_ALLOCATED')
-  audit(db,user,'ALLOCATE','PAYMENT',p.id,f'{len(data.allocations)} invoice allocation(s); total={total}')
-  db.commit(); db.refresh(p)
-  return {'payment':as_payment(p),'allocations_created':len(data.allocations)}
- except HTTPException: db.rollback(); raise
- except Exception: db.rollback(); raise
-@router.post('/{pid}/allocations/{aid}/reverse')
-def reverse_allocation(pid:int,aid:int,data:ReversalIn,db:Session=Depends(get_db),user:User=Depends(current_user)):
- accounts(user)
- p=db.query(Payment).filter(Payment.id==pid).with_for_update().first()
- a=db.query(PaymentAllocation).filter_by(id=aid,payment_id=pid).with_for_update().first()
- if not p or not a or not a.is_active: raise HTTPException(404,'Active allocation not found')
- a.is_active=False; db.add(PaymentReversal(payment_id=pid,allocation_id=aid,amount=a.amount,reason=data.reason,created_by=user.id))
- total=sum((money(x.amount) for x in p.allocations if x.is_active),Decimal('0.00'))
- refunded=sum((money(r.amount) for r in db.query(Refund).filter_by(payment_id=p.id,status='APPROVED').all()),Decimal('0.00'))
- p.status='REFUNDED' if refunded+total>=money(p.amount) else ('PARTIALLY_REFUNDED' if refunded>0 else ('UNALLOCATED' if total==0 else ('ALLOCATED' if total>=money(p.amount) else 'PARTIALLY_ALLOCATED')))
- audit(db,user,'REVERSE_ALLOCATION','PAYMENT',pid,f'allocation={aid}; reason={data.reason}')
- db.commit(); db.refresh(p); return as_payment(p)
-@router.post('/{pid}/refunds')
-def refund(pid:int,data:RefundIn,db:Session=Depends(get_db),user:User=Depends(current_user)):
- accounts(user)
- p=db.query(Payment).filter(Payment.id==pid).with_for_update().first()
- if not p: raise HTTPException(404,'Payment not found')
- available=money(p.unallocated_amount)
- if money(data.amount)>available: raise HTTPException(400,'Refund exceeds unallocated, unrefunded receipt amount')
- r=Refund(payment_id=pid,amount=money(data.amount),refund_date=data.refund_date,reference=data.reference,reason=data.reason,created_by=user.id)
- db.add(r); db.flush()
- refunded=sum((money(x.amount) for x in db.query(Refund).filter_by(payment_id=p.id,status='APPROVED').all()),Decimal('0.00'))
- allocated=sum((money(x.amount) for x in p.allocations if x.is_active),Decimal('0.00'))
- p.status='REFUNDED' if refunded+allocated>=money(p.amount) else 'PARTIALLY_REFUNDED'
- audit(db,user,'REFUND','PAYMENT',pid,f'amount={data.amount}; reason={data.reason}'); db.commit(); db.refresh(r)
- return {'id':r.id,'payment_id':pid,'amount':str(r.amount),'status':r.status}
-@router.get('/{pid}/history')
-def payment_history(pid:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
- p=db.get(Payment,pid)
- if not p: raise HTTPException(404,'Payment not found')
- if user.role=='SALES' and (not p.customer or p.customer.sales_user_id!=user.id): raise HTTPException(403,'Not assigned')
- reversals=db.query(PaymentReversal).filter_by(payment_id=pid).all()
- refunds=db.query(Refund).filter_by(payment_id=pid).all()
- return {'allocations':[{'id':a.id,'invoice_id':a.invoice_id,'amount':str(a.amount),'active':a.is_active,'created_at':str(a.created_at)} for a in p.allocations],'reversals':[{'id':r.id,'allocation_id':r.allocation_id,'amount':str(r.amount),'reason':r.reason,'created_at':str(r.created_at)} for r in reversals],'refunds':[{'id':r.id,'amount':str(r.amount),'reason':r.reason,'status':r.status} for r in refunds]}
+"""Implemented payments API handlers using the original 23-table PostgreSQL schema."""
+from fastapi import APIRouter
+from apps.legacy_api.common import *
+from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
+router = APIRouter(tags=['Payments'])
+
+@router.get("/payments")
+def list_payments(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    q=request.query_params
+    page=max(1,int(q.get("page","1") or 1)); page_size=max(1,min(100000,int(q.get("pageSize","200") or 200)))
+    clauses=[]; params={"limit":page_size,"offset":(page-1)*page_size}
+    if q.get("invoiceId"): clauses.append('p."invoiceId"=:iid'); params["iid"]=q.get("invoiceId")
+    if q.get("customerId"): clauses.append('i."customerId"=:cid'); params["cid"]=q.get("customerId")
+    if q.get("source"): clauses.append('p.source::text=:source'); params["source"]=q.get("source")
+    search=(q.get("search") or "").strip()
+    if search: clauses.append('(i."invoiceNumber" ILIKE :search OR c.name ILIKE :search)'); params["search"]=f"%{search}%"
+    where=('WHERE '+' AND '.join(clauses)) if clauses else ''
+    sort=q.get("sortKey","paymentDate"); direction="ASC" if q.get("sortDir")=="asc" else "DESC"
+    sort_expr={"customer":"c.name","invoiceNumber":"i.\"invoiceNumber\"","amount":"p.amount","paymentDate":"p.\"paymentDate\""}.get(sort,'p."paymentDate"')
+    rows=_rows(db,f'''SELECT p.id,p.amount,p."paymentDate" AS "paymentDate",p.source::text AS source,p.note,p."createdAt" AS "createdAt",
+        p."invoiceId" AS "invoiceId",i."invoiceNumber" AS "invoiceNumber",i."customerId" AS "customerId",c.name AS "customerName"
+        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" JOIN public."Customer" c ON c.id=i."customerId"
+        {where} ORDER BY {sort_expr} {direction},p."paymentDate" DESC LIMIT :limit OFFSET :offset''',params)
+    for r in rows:
+        r["amount"]=_num(r["amount"])
+        r["invoice"]={"id":r["invoiceId"],"invoiceNumber":r["invoiceNumber"],"customer":{"id":r["customerId"],"name":r["customerName"]}}
+    total=int(_one(db,f'''SELECT COUNT(*) AS n FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" JOIN public."Customer" c ON c.id=i."customerId" {where}''',params)["n"])
+    summary_clauses=[]; summary_params={}
+    if q.get("invoiceId"): summary_clauses.append('p."invoiceId"=:iid'); summary_params["iid"]=q.get("invoiceId")
+    if q.get("customerId"): summary_clauses.append('i."customerId"=:cid'); summary_params["cid"]=q.get("customerId")
+    summary_where=('WHERE '+' AND '.join(summary_clauses)) if summary_clauses else ''
+    summary=_one(db,f'''SELECT COALESCE(SUM(p.amount),0) AS total,
+        COUNT(*) FILTER (WHERE p.source::text='MANUAL') AS manual,
+        COUNT(*) FILTER (WHERE p.source::text='SNAPSHOT_INFERRED') AS inferred,
+        COUNT(*) FILTER (WHERE p.source::text='FILE_UPLOAD') AS imported
+        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" {summary_where}''',summary_params)
+    return {"payments":rows,"data":rows,"total":total,"page":page,"pageSize":page_size,"totalPages":(total+page_size-1)//page_size,
+            "summary":{"totalReceived":_num(summary["total"]),"manualCount":int(summary["manual"] or 0),
+                       "inferredCount":int(summary["inferred"] or 0),"importedCount":int(summary["imported"] or 0)}}
+
+@router.post("/payments")
+def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    iid=body.get("invoiceId") or body.get("invoice_id"); amount=Decimal(str(body.get("amount") or 0))
+    if not iid or amount<=0: raise HTTPException(400,"invoiceId and a positive amount are required")
+    inv=_invoice(db,str(iid))
+    if not inv: raise HTTPException(404,"Invoice not found")
+    pid=_id(); payment_date=body.get("paymentDate") or date.today().isoformat()
+    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+        VALUES (:id,:amount,:date,CAST(:source AS public."PaymentSource"),:note,now(),:iid)'''),
+        {"id":pid,"amount":amount,"date":payment_date,"source":body.get("source") or "MANUAL","note":body.get("note"),"iid":iid})
+    paid_total=_one(db,'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:id',{"id":iid})["total"]
+    remaining=max(Decimal("0"),Decimal(str(inv["invoiceAmount"] or 0))-Decimal(str(paid_total or 0)))
+    db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":remaining,"paid":remaining<=0,"id":iid})
+    db.execute(text('INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId") VALUES (:id,\'PAYMENT_RECORDED\',:d,now(),:iid)'),{"id":_id(),"d":f"Payment {amount} recorded","iid":iid})
+    db.execute(text('INSERT INTO public."Action" (id,type,status,description,"createdAt","updatedAt","customerId","performedById") VALUES (:id,\'PAYMENT_RECORDED\',\'DONE\',:description,now(),now(),:cid,:uid)'),{"id":_id(),"description":f"Payment of {amount} recorded for invoice {inv['invoiceNumber']}","cid":inv["customerId"],"uid":user["id"]})
+    _audit(db,user,"PAYMENT_RECORDED",f"Invoice {iid}, amount {amount}"); db.commit()
+    return {"id":pid,"invoiceId":iid,"amount":float(amount),"paymentDate":payment_date,"source":body.get("source") or "MANUAL","note":body.get("note")}
+
+@router.delete("/payments")
+async def delete_payments(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    ids=request.query_params.getlist("id") or request.query_params.get("ids","").split(",")
+    if not [x for x in ids if x]:
+        try:
+            body=await request.json(); ids=body.get("ids") or []
+        except Exception:
+            ids=[]
+    ids=[str(x) for x in ids if x]
+    if not ids: raise HTTPException(400,"Missing ids")
+    rows=_rows(db,'SELECT id,amount,"invoiceId" AS iid FROM public."Payment" WHERE id=ANY(:ids)',{"ids":ids})
+    if not rows: raise HTTPException(404,"No payments found")
+    for p in rows:
+        db.execute(text('DELETE FROM public."Payment" WHERE id=:id'),{"id":p["id"]})
+        sums=_one(db,'SELECT COALESCE(SUM(amount),0) AS n FROM public."Payment" WHERE "invoiceId"=:iid',{"iid":p["iid"]})
+        inv=_one(db,'SELECT "invoiceAmount" AS amount FROM public."Invoice" WHERE id=:iid',{"iid":p["iid"]})
+        outstanding=max(Decimal("0"),Decimal(str(inv["amount"] or 0))-Decimal(str(sums["n"] or 0)))
+        db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":outstanding,"paid":outstanding<=0,"id":p["iid"]})
+    db.commit(); return {"success":True,"deleted":len(rows)}

@@ -10,8 +10,8 @@ def verify_password(password: str, encoded: str) -> bool:
         _, rounds, salt, expected=encoded.split('$'); actual=hashlib.pbkdf2_hmac('sha256',password.encode(),base64.urlsafe_b64decode(salt),int(rounds))
         return hmac.compare_digest(actual,base64.urlsafe_b64decode(expected))
     except Exception: return False
-def create_token(user_id: str, role: str) -> str:
-    payload={'sub':user_id,'role':role,'exp':int(time.time())+settings.access_token_minutes*60}
+def create_token(user_id: str, role: str, token_version: int = 0) -> str:
+    payload={'sub':user_id,'role':role,'ver':int(token_version),'exp':int(time.time())+settings.access_token_minutes*60}
     raw=base64.urlsafe_b64encode(json.dumps(payload,separators=(',',':')).encode()).decode().rstrip('=')
     sig=base64.urlsafe_b64encode(hmac.new(settings.secret_key.encode(),raw.encode(),hashlib.sha256).digest()).decode().rstrip('=')
     return raw+'.'+sig

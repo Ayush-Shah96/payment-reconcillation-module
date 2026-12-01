@@ -1,4 +1,2 @@
-from infrastructure.database.session import Base,engine
-import models
-Base.metadata.create_all(bind=engine)
-print('Database tables created.')
+"""Read-only schema verification; never initializes or creates tables."""
+from scripts.verify_legacy_schema import *  # noqa: F401,F403

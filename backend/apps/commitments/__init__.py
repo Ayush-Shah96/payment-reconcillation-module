@@ -1,1 +1,1 @@
-"""Package namespace for commitments."""
+"""Commitments application module."""

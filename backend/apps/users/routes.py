@@ -1,0 +1,152 @@
+"""Implemented users API handlers using the original 23-table PostgreSQL schema."""
+from fastapi import APIRouter
+from apps.legacy_api.common import *
+from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
+router = APIRouter(tags=['Users'])
+
+@router.get("/users")
+def list_users(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    tab=request.query_params.get("tab","system")
+    if user["role"] in ("SUPER_ADMIN","SUPERADMIN"): clause="TRUE"; params={}
+    elif user["role"]=="ADMIN" and tab=="staff": clause="role::text='SALESMAN'"; params={}
+    elif user["role"]=="ADMIN": clause='("createdById"=:uid OR "createdById" IS NULL) AND role::text NOT IN (\'SUPER_ADMIN\',\'SALESMAN\')'; params={"uid":user["id"]}
+    else: clause='"createdById"=:uid'; params={"uid":user["id"]}
+    return _rows(db,f'''SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive","createdAt" AS "createdAt","createdById" AS "createdById" FROM public."User" WHERE {clause} ORDER BY "createdAt"''',params)
+
+@router.post("/users")
+def create_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    if user["role"] not in ("ADMIN","SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Forbidden")
+    role=str(body.get("role") or "USER").upper()
+    if role not in ("SUPER_ADMIN","ADMIN","USER"): raise HTTPException(400,"Only SUPER_ADMIN, ADMIN or USER accounts can be created")
+    if role != "USER" and user["role"] not in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Only SUPER_ADMIN can create SUPER_ADMIN or ADMIN users")
+    password=str(body.get("password") or "")
+    if len(password)<6: raise HTTPException(400,"Password must be at least 6 characters")
+    uid=_id(); hashed=bcrypt.hashpw(password.encode(),bcrypt.gensalt(12)).decode()
+    db.execute(text('''INSERT INTO public."User" (id,name,email,username,alias,password,role,"isActive","createdAt","updatedAt","createdById")
+        VALUES (:id,:name,:email,:username,:alias,:password,CAST(:role AS public."UserRole"),true,now(),now(),:creator)'''),
+        {"id":uid,"name":body.get("name"),"email":(body.get("email") or "").lower() or None,"username":body.get("username"),"alias":body.get("alias"),"password":hashed,"role":role,"creator":user["id"]})
+    _audit(db,user,"USER_CREATED",f"Created user {body.get('username') or body.get('email')}"); db.commit()
+    created=_one(db,'SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive" FROM public."User" WHERE id=:id',{"id":uid})
+    return {"user":created,"clipboardMessage":f"Login: {body.get('username') or body.get('email')}\nPassword: {password}"}
+
+@router.patch("/users")
+def update_profile(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    mapping={"name":"name","email":"email","username":"username","image":"image"}; sets=[]; params={"id":user["id"]}
+    for k,col in mapping.items():
+        if k in body: sets.append(f'"{col}"=:{k}'); params[k]=body[k]
+    if sets: sets.append('"updatedAt"=now()'); db.execute(text(f'UPDATE public."User" SET {",".join(sets)} WHERE id=:id'),params); db.commit()
+    row=_one(db,'SELECT id,name,username,email,image FROM public."User" WHERE id=:id',{"id":user["id"]})
+    return {"user":row,"clipboardMessage":"Profile updated successfully" if sets else ""}
+
+@router.put("/users")
+def edit_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user); uid=body.get("id")
+    if not uid: raise HTTPException(400,"User id required")
+    target=_one(db,'SELECT role::text AS role,"createdById" AS creator FROM public."User" WHERE id=:id',{"id":uid})
+    if not target: raise HTTPException(404,"User not found")
+    if user["role"]=="ADMIN" and target["creator"]!=user["id"]: raise HTTPException(403,"Cannot edit users you did not create")
+    sets=[]; params={"id":uid}
+    for k in ("name","email","username","isActive"):
+        if k in body: sets.append(f'"{k}"=:{k}'); params[k]=body[k]
+    final_role=body.get("role") or target["role"]
+    if "alias" in body and final_role!="SALESMAN": sets.append('alias=:alias'); params["alias"]=body["alias"] or None
+    if "role" in body:
+        valid_roles={"ADMIN","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","OPS_HEAD","SUPER_ADMIN","SALESMAN","USER"}
+        if body["role"] not in valid_roles: raise HTTPException(400,"Unsupported user role")
+        if body["role"] in ("SUPER_ADMIN","ADMIN") and user["role"]!="SUPER_ADMIN": raise HTTPException(403,"Cannot assign administrator role")
+        sets.append('role=CAST(:role AS public."UserRole")'); params["role"]=body["role"]
+    if body.get("newPassword"):
+        sets.append('password=:password'); params["password"]=bcrypt.hashpw(str(body["newPassword"]).encode(),bcrypt.gensalt(12)).decode()
+    if sets: sets.append('"updatedAt"=now()'); db.execute(text(f'UPDATE public."User" SET {",".join(sets)} WHERE id=:id'),params); _audit(db,user,"USER_EDITED",f"Edited user {uid}"); db.commit()
+    return {"user":_one(db,'SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive" FROM public."User" WHERE id=:id',{"id":uid}),"clipboardMessage":"Password reset" if body.get("newPassword") else ""}
+
+@router.delete("/users")
+def deactivate_user(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user); uid=request.query_params.get("id")
+    if not uid: raise HTTPException(400,"Missing id")
+    if uid==user["id"]: raise HTTPException(400,"Cannot deactivate yourself")
+    r=db.execute(text('UPDATE public."User" SET "isActive"=false,"updatedAt"=now() WHERE id=:id'),{"id":uid})
+    if not r.rowcount: raise HTTPException(404,"User not found")
+    _audit(db,user,"PROFILE_UPDATE",f"Deactivated user {uid}"); db.commit(); return {"ok":True,"deactivated":True}
+
+@router.get("/users/mappings")
+def get_mappings(db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user)
+    users=_rows(db,'''SELECT id AS "userId","reportingToId" AS "reportingToId" FROM public."User"
+        WHERE role::text<>'SUPER_ADMIN' ORDER BY "createdAt"''')
+    mappings=_rows(db,'SELECT "handlerId" AS "handlerId","salesmanId" AS "salesmanId" FROM public."SalesmanMapping"')
+    by_handler={}
+    for row in mappings: by_handler.setdefault(row["handlerId"],[]).append(row["salesmanId"])
+    return [{**u,"mappedSalesmenIds":by_handler.get(u["userId"],[])} for u in users]
+
+@router.post("/users/mappings")
+def replace_mappings(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user)
+    user_id=str(body.get("userId") or "")
+    reporting_to=str(body.get("reportingToId") or "") or None
+    requested=body.get("mappedSalesmenIds") if isinstance(body.get("mappedSalesmenIds"),list) else []
+    requested=list(dict.fromkeys(str(x) for x in requested if x))
+    if not user_id: raise HTTPException(400,"userId is required")
+    target=_one(db,'SELECT id,role::text AS role FROM public."User" WHERE id=:id',{"id":user_id})
+    if not target or target["role"]=="SUPER_ADMIN": raise HTTPException(404,"User not found")
+    salesmen=_rows(db,'SELECT id,"reportingToId" AS "reportingToId" FROM public."User" WHERE role::text IN (\'SALESMAN\',\'SALES_REP\')')
+    by_id={x["id"]:x for x in salesmen}
+    if reporting_to:
+        if target["role"] not in ("SALESMAN","SALES_REP"): raise HTTPException(400,"Only salesman logins can have a reporting line")
+        if reporting_to==user_id or reporting_to not in by_id: raise HTTPException(400,"Senior must be another salesman login")
+        cursor=reporting_to; seen=set()
+        while cursor and cursor not in seen:
+            if cursor==user_id: raise HTTPException(400,"That senior already reports to this salesman")
+            seen.add(cursor); cursor=by_id.get(cursor,{}).get("reportingToId")
+    mapped=[x for x in requested if x!=user_id]
+    if any(x not in by_id for x in mapped): raise HTTPException(400,"Mapped salesmen must be salesman logins")
+    db.execute(text('UPDATE public."User" SET "reportingToId"=:reporting,"updatedAt"=now() WHERE id=:id'),{"reporting":reporting_to if target["role"] in ("SALESMAN","SALES_REP") else None,"id":user_id})
+    db.execute(text('DELETE FROM public."SalesmanMapping" WHERE "handlerId"=:id'),{"id":user_id})
+    for salesman_id in mapped:
+        db.execute(text('INSERT INTO public."SalesmanMapping" (id,"handlerId","salesmanId","createdAt") VALUES (:id,:handler,:salesman,now())'),{"id":_id(),"handler":user_id,"salesman":salesman_id})
+    _audit(db,user,"SALESMAN_MAPPING_UPDATED",f"User {user_id}: reportingTo={reporting_to or 'none'}, mapped={len(mapped)}")
+    db.commit()
+    return {"ok":True,"userId":user_id,"reportingToId":reporting_to if target["role"] in ("SALESMAN","SALES_REP") else None,"mappedSalesmenIds":mapped}
+
+@router.delete("/users/mappings")
+def remove_mapping(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user); mid=request.query_params.get("id")
+    if not mid: raise HTTPException(400,"Missing id")
+    db.execute(text('DELETE FROM public."SalesmanMapping" WHERE id=:id'),{"id":mid}); db.commit(); return {"ok":True}
+
+@router.post("/users/sync-staff")
+def sync_staff(db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user)
+    staff_rows=_rows(db,'''SELECT id,name,email,role::text AS role FROM public."Staff"
+        WHERE role::text IN ('SALES_TEAM','SREP1','SREP2','SREP3') ORDER BY name''')
+    results=[]
+    for staff in staff_rows:
+        name=str(staff.get("name") or "").strip()
+        if not name:
+            results.append({"name":name,"role":staff["role"],"status":"skipped (missing name)"}); continue
+        username=re.sub(r"[^a-z0-9.]+","",re.sub(r"\s+",".",name.lower())).strip(".")
+        existing=_one(db,'SELECT id,name,email,alias FROM public."User" WHERE lower(COALESCE(alias,''))=lower(:name) LIMIT 1',{"name":name})
+        if not existing:
+            existing=_one(db,'SELECT id,name,email,alias FROM public."User" WHERE lower(COALESCE(username,''))=lower(:username) OR lower(COALESCE(email,''))=lower(:email) OR lower(COALESCE(name,''))=lower(:name) LIMIT 1',{"username":username,"email":staff.get("email") or (username+"@staff.collections.local"),"name":name})
+        if existing:
+            if not existing.get("alias"):
+                db.execute(text('UPDATE public."User" SET alias=:alias,"updatedAt"=now() WHERE id=:id'),{"alias":name,"id":existing["id"]})
+            results.append({"name":name,"role":staff["role"],"status":"already exists","email":existing.get("email") or username})
+            continue
+        password=__import__("secrets").token_urlsafe(10)
+        hashed=bcrypt.hashpw(password.encode(),bcrypt.gensalt(rounds=12)).decode()
+        uid=_id()
+        db.execute(text('''INSERT INTO public."User" (id,name,username,email,password,role,alias,"isActive","createdAt","updatedAt","createdById")
+            VALUES (:id,:name,:username,NULL,:password,'SALESMAN',:alias,true,now(),now(),:creator)'''),
+            {"id":uid,"name":name,"username":username,"password":hashed,"alias":name,"creator":user["id"]})
+        results.append({"name":name,"role":staff["role"],"status":"created","email":username,"password":password})
+    db.commit()
+    created=[r for r in results if r["status"]=="created"]
+    return {"created":len(created),"skipped":len(results)-len(created),"results":results}
+
+@router.get("/users/activity")
+def user_activity(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user); uid=request.query_params.get("userId")
+    params={"limit":max(1,min(2000,int(request.query_params.get("limit","500"))))}
+    clause='WHERE l."userId"=:uid' if uid else ''; params["uid"]=uid
+    return _rows(db,f'''SELECT l.id,l."userId" AS "userId",l.action,l.details,l."createdAt" AS "createdAt",u.name AS "userName" FROM public."UserActionLog" l LEFT JOIN public."User" u ON u.id=l."userId" {clause} ORDER BY l."createdAt" DESC LIMIT :limit''',params)

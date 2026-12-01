@@ -1,1 +1,1 @@
-"""Package namespace for reports."""
+"""Reports application module."""

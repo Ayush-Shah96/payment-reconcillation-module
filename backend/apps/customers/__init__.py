@@ -1,1 +1,1 @@
-"""Package namespace for customers."""
+"""Customers application module."""

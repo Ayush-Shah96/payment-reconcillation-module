@@ -1,1 +1,1 @@
-"""Package namespace for apps."""
+"""Collections backend application modules."""

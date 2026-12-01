@@ -1,1 +1,1 @@
-"""Package namespace for authentication."""
+"""Authentication application module."""

@@ -1,1 +1,1 @@
-"""Package namespace for workflow."""
+"""Workflow application module."""
