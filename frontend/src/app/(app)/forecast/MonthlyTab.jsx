@@ -22,11 +22,11 @@ function MonthPicker({ data, selectedMonths, toggleMonth, setSelectedMonths }) {
     function scroll(dir) {
         scrollRef.current?.scrollBy({ left: dir === 'right' ? 200 : -200, behavior: 'smooth' });
     }
-    return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm px-3 py-2.5 flex items-center gap-2">
+    return (<div className="forecast-month-picker bg-white border border-[#e0ddd4] rounded-xl shadow-sm px-3 py-2.5 flex items-center gap-2">
       <button onClick={() => scroll('left')} className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-500 transition-colors">
         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7"/></svg>
       </button>
-      <div ref={scrollRef} className="flex gap-1.5 overflow-x-hidden flex-1" style={{ scrollbarWidth: 'none' }}>
+      <div ref={scrollRef} className="flex gap-1.5 overflow-x-auto flex-1 min-w-0" style={{ scrollbarWidth: 'none' }}>
         {data.map(d => {
             const checked = selectedMonths.has(d.month);
             const atMax = selectedMonths.size >= 6 && !checked;
@@ -53,6 +53,7 @@ export default function MonthlyTab() {
     const [forecastFormula, setForecastFormula] = useState(null);
     const [formulaCfg, setFormulaCfg] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [projections, setProjections] = useState({});
     const [saving, setSaving] = useState(false);
     const [dirty, setDirty] = useState(false);
@@ -68,20 +69,22 @@ export default function MonthlyTab() {
         }
         return rows;
     }
-    const load = () => {
-        setForecast(prev => prev.length === 0 ? buildEmptyMonths() : prev);
+    const load = async () => {
         setLoading(true);
-        fetch('/api/analytics/forecast').then(r => r.ok ? r.json() : null).catch(() => null).then((f) => {
-            if (f && 'rows' in f && f.rows?.length) {
-                setForecast(f.rows);
-                setForecastFormula(f.formula ?? null);
-                setFormulaCfg(f.formulaCfg ?? null);
-            }
-            else if (Array.isArray(f) && f.length) {
-                setForecast(f);
-            }
+        setLoadError('');
+        try {
+            const response = await fetch('/api/analytics/forecast', { cache: 'no-store' });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.detail || payload.error || `Forecast request failed (${response.status})`);
+            if (!payload || !Array.isArray(payload.rows)) throw new Error('Forecast API returned an unexpected response.');
+            setForecast(payload.rows);
+            setForecastFormula(payload.formula ?? null);
+            setFormulaCfg(payload.formulaCfg ?? null);
+        } catch (error) {
+            setLoadError(error?.message || 'Unable to load forecast data.');
+        } finally {
             setLoading(false);
-        }).catch(() => setLoading(false));
+        }
     };
     useEffect(() => { load(); }, []);
     useEffect(() => {
@@ -109,14 +112,21 @@ export default function MonthlyTab() {
         const nums = {};
         Object.entries(projections).forEach(([k, v]) => { if (v)
             nums[k] = parseFloat(v) || 0; });
-        await fetch('/api/analytics/forecast', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ projections: nums }),
-        });
-        setSaving(false);
-        setDirty(false);
-        toast('Projections saved');
-        load();
+        try {
+            const response = await fetch('/api/analytics/forecast', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ projections: nums }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.detail || payload.error || 'Unable to save projections');
+            setDirty(false);
+            toast('Projections saved');
+            await load();
+        } catch (error) {
+            toast(error?.message || 'Unable to save projections', 'error');
+        } finally {
+            setSaving(false);
+        }
     }
     async function handleProjectionUpload(file) {
         const XLSX = await import('xlsx');
@@ -160,7 +170,7 @@ export default function MonthlyTab() {
             return forecast.slice(start, start + 6);
         })();
     const BARS = [
-        { key: 'outstanding', label: 'Outstanding', color: '#dc2626' },
+        { key: 'outstanding', label: 'Due', color: '#dc2626' },
         { key: 'collected', label: 'Collected', color: '#16a34a' },
         { key: 'forecast', label: 'Forecast', color: '#1b4f99' },
         { key: 'projection', label: 'Projection', color: '#7c3aed' },
@@ -170,11 +180,22 @@ export default function MonthlyTab() {
         d.isFuture ? d.forecast : 0,
         parseFloat(projections[d.month] || '0') || 0,
     ]), 1);
-    return (<div className="flex flex-col gap-4">
+    const currentMonthLabel = new Date().toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
+    const totalDue = filtered.filter(row => row.isFuture || row.month === currentMonthLabel).reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
+    const totalCollected = filtered.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
+    const totalForecast = filtered.filter(row => row.isFuture).reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
+    return (<div className="flex flex-col gap-4 min-w-0">
+      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
+      <div className="grid grid-cols-3 gap-2 forecast-summary">
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">Current and upcoming due</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Expected future collections</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
+      </div>
+      {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
       <MonthPicker data={forecast} selectedMonths={selectedMonths} toggleMonth={toggleMonth} setSelectedMonths={setSelectedMonths}/>
 
-      <div className="bg-white border border-[#e0ddd4] rounded-xl p-5 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
+      <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 sm:p-5 shadow-sm min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
             <h3 className="font-semibold text-[13px] text-gray-900">Monthly Overview</h3>
             <p className="text-[11.5px] text-gray-400 mt-0.5">Outstanding exposure, actual collections, forecast & your projections</p>
@@ -186,7 +207,8 @@ export default function MonthlyTab() {
               </div>))}
           </div>
         </div>
-        <div className="flex items-end gap-2 pb-2 w-full" style={{ minHeight: 180 }}>
+        <div className="flex items-end gap-2 pb-2 w-full overflow-x-auto forecast-chart" style={{ minHeight: 180 }}>
+          <div className="flex items-end gap-2 pb-2 w-full min-w-[420px]" style={{ minHeight: 180 }}>
           {filtered.map(d => {
             const proj = parseFloat(projections[d.month] || '0') || 0;
             const vals = [d.outstanding, d.collected, d.isFuture ? d.forecast : 0, proj];
@@ -204,14 +226,15 @@ export default function MonthlyTab() {
                 </span>
               </div>);
         })}
+          </div>
         </div>
       </div>
 
-      <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden">
-        <div className="px-4 py-3 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center gap-3">
+      <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden min-w-0">
+        <div className="px-3 sm:px-4 py-3 bg-[#f0efe9] border-b border-[#e0ddd4] flex flex-wrap items-center gap-2 sm:gap-3">
           <h3 className="font-semibold text-[13px] text-gray-900">Monthly Data</h3>
           <span className="text-[11.5px] text-gray-500">Enter projections directly or upload Excel</span>
-          <div className="ml-auto flex gap-2 items-center">
+          <div className="ml-auto flex flex-wrap gap-2 items-center">
             {dirty && <span className="text-[11px] text-amber-600 font-medium">Unsaved changes</span>}
             <button onClick={() => fileRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 border border-[#c5c2ae] bg-white hover:bg-[#f4f3ef] text-gray-600 text-[12px] font-medium rounded-lg transition-colors">
               <svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
@@ -234,7 +257,7 @@ export default function MonthlyTab() {
                 <th className="text-right px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">
                   <span className="flex items-center justify-end gap-1.5" title="Past months: cumulative incl. overdues. Future months: due in that month only.">
                     <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#dc2626' }}/>
-                    Outstanding <span className="text-gray-400 font-normal normal-case">(past: incl. overdue · future: month only)</span>
+                    Due / Outstanding <span className="text-gray-400 font-normal normal-case">(past: incl. overdue · future: month only)</span>
                   </span>
                 </th>
                 <th className="text-right px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">
@@ -327,17 +350,24 @@ function FormulaEditor({ initialCfg, onSaved }) {
     })();
     async function save() {
         setSaving(true);
-        await fetch('/api/analytics/forecast', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ formulaCfg: cfg }),
-        });
-        setSaving(false);
-        setDirty(false);
-        toast('Formula saved — recalculating…');
-        onSaved();
+        try {
+            const response = await fetch('/api/analytics/forecast', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ formulaCfg: cfg }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.detail || payload.error || 'Unable to save formula');
+            setDirty(false);
+            toast('Formula saved — recalculating…');
+            onSaved();
+        } catch (error) {
+            toast(error?.message || 'Unable to save formula', 'error');
+        } finally {
+            setSaving(false);
+        }
     }
     return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden">
-      <div className="px-4 py-3 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center gap-3">
+      <div className="px-3 sm:px-4 py-3 bg-[#f0efe9] border-b border-[#e0ddd4] flex flex-wrap items-center gap-2 sm:gap-3">
         <div className="w-6 h-6 rounded-full bg-[#1b4f99]/15 flex items-center justify-center shrink-0">
           <span className="text-[#1b4f99] text-[13px] font-bold">ƒ</span>
         </div>

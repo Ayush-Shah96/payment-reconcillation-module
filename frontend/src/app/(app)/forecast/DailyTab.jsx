@@ -22,24 +22,29 @@ export default function DailyTab() {
     const [currentMonth, setCurrentMonth] = useState(() => new Date().getMonth());
     const [currentYear, setCurrentYear] = useState(() => new Date().getFullYear());
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [saving, setSaving] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const { toast } = useToast();
     const monthStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
     const load = useCallback(async () => {
         setLoading(true);
+        setLoadError('');
         try {
-            const res = await fetch(`/api/forecast/daily?month=${monthStr}`);
-            const json = await res.json();
-            if (json.days)
-                setData(json.days);
+            const res = await fetch(`/api/forecast/daily?month=${monthStr}`, { cache: 'no-store' });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(json.detail || json.error || `Forecast request failed (${res.status})`);
+            if (!Array.isArray(json.days)) throw new Error('Daily forecast response was invalid.');
+            setData(json.days);
             if (json.settings) {
-                setSavedSettings(json.settings);
-                setDraftSettings(json.settings);
+                setSavedSettings({ ...DEFAULT_SETTINGS, ...json.settings });
+                setDraftSettings({ ...DEFAULT_SETTINGS, ...json.settings });
             }
+        } catch (error) {
+            setLoadError(error?.message || 'Unable to load daily forecast.');
+        } finally {
+            setLoading(false);
         }
-        catch { /* ignore */ }
-        setLoading(false);
     }, [monthStr]);
     useEffect(() => { load(); }, [load]);
     const settingsDirty = JSON.stringify(draftSettings) !== JSON.stringify(savedSettings);
@@ -52,17 +57,22 @@ export default function DailyTab() {
                 { key: 'forecast_display_unit', value: draftSettings.displayUnit },
                 { key: 'forecast_week_start_day', value: draftSettings.weekStartDay },
             ];
-            await Promise.all(entries.map(e => fetch('/api/forecast/daily', {
+            const responses = await Promise.all(entries.map(e => fetch('/api/forecast/daily', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(e),
             })));
+            const failed = responses.find(r => !r.ok);
+            if (failed) {
+                const payload = await failed.json().catch(() => ({}));
+                throw new Error(payload.detail || payload.error || 'One or more settings could not be saved');
+            }
             setSavedSettings({ ...draftSettings });
             toast('Settings saved');
             load();
         }
-        catch {
-            toast('Failed to save settings', 'error');
+        catch (error) {
+            toast(error?.message || 'Failed to save settings', 'error');
         }
         setSaving(false);
     }
@@ -114,14 +124,15 @@ export default function DailyTab() {
     }
     const now = new Date();
     const isCurrentMonth = currentMonth === now.getMonth() && currentYear === now.getFullYear();
-    return (<div className="flex flex-col h-full gap-2">
+    return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
+      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       {/* Header row: month nav (left) | legend + monthly totals (right) | gear (far right) */}
-      <div className="flex items-center justify-between shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 forecast-daily-header">
         <div className="flex items-center gap-2">
           <button onClick={prevMonth} className="w-8 h-8 flex items-center justify-center rounded-lg border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-600 transition-colors">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7"/></svg>
           </button>
-          <h2 className="text-[16px] font-semibold text-gray-900 min-w-[180px] text-center">
+          <h2 className="text-[16px] font-semibold text-gray-900 min-w-[140px] sm:min-w-[180px] text-center">
             {new Date(currentYear, currentMonth).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}
           </h2>
           <button onClick={nextMonth} className="w-8 h-8 flex items-center justify-center rounded-lg border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-600 transition-colors">
@@ -138,7 +149,7 @@ export default function DailyTab() {
               <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-green-600"/> Collected</span>
               <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-blue-600"/> Forecast</span>
               <span className="text-[12px] text-rose-600 font-semibold tabular-nums text-center">{fmtNum(data.reduce((s, d) => s + d.dueAmount, 0), displayUnit)}</span>
-              <span className="text-[12px] text-green-700 font-semibold tabular-nums text-center">{fmtNum(data.filter(d => d.isPast && !d.isToday).reduce((s, d) => s + (d.collectedAmount || 0), 0), displayUnit)}</span>
+              <span className="text-[12px] text-green-700 font-semibold tabular-nums text-center">{fmtNum(data.reduce((s, d) => s + (d.collectedAmount || 0), 0), displayUnit)}</span>
               <span className="text-[12px] text-blue-700 font-semibold tabular-nums text-center">{fmtNum(data.filter(d => !d.isPast || d.isToday).reduce((s, d) => s + (d.forecastAmount || 0), 0), displayUnit)}</span>
             </div>)}
           {/* Square gear button */}
@@ -217,11 +228,11 @@ export default function DailyTab() {
         </div>)}
 
       {/* Calendar */}
-      <div className="flex-1 flex flex-col bg-white border border-[#e0ddd4] rounded-xl overflow-hidden shadow-sm min-h-0">
+      <div className="forecast-calendar flex-1 flex flex-col bg-white border border-[#e0ddd4] rounded-xl overflow-hidden shadow-sm min-h-0">
         {/* Day headers */}
-        <div className="grid grid-cols-8 bg-[#f4f3ef] border-b border-[#e0ddd4] shrink-0">
-          {DAY_HEADERS.map(d => (<div key={d} className="px-2 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500 text-center">{d}</div>))}
-          <div className="px-2 py-2 text-[11px] font-semibold uppercase tracking-wide text-gray-600 text-center border-l-2 border-[#d4d1c5] bg-[#e8e5d9]">Total</div>
+        <div className="grid grid-cols-8 bg-[#f4f3ef] border-b border-[#e0ddd4] shrink-0 forecast-calendar-head">
+          {DAY_HEADERS.map(d => (<div key={d} className="px-1 sm:px-2 py-2 text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide text-gray-500 text-center">{d}</div>))}
+          <div className="forecast-week-total px-1 sm:px-2 py-2 text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide text-gray-600 text-center border-l-2 border-[#d4d1c5] bg-[#e8e5d9]">Total</div>
         </div>
 
         {/* Day cells */}
@@ -255,7 +266,7 @@ export default function DailyTab() {
             const hasForecast = weekForecast > 0;
             const threeRows = hasCollected && hasForecast;
             const amtSize = threeRows ? 'clamp(15px, 2vh, 22px)' : 'clamp(19px, 2.5vh, 31px)';
-            return (<div key={wi} className="grid grid-cols-8 flex-1 min-h-0 border-b border-[#f0efe9] last:border-b-0">
+            return (<div key={wi} className="forecast-week-row grid grid-cols-8 flex-1 min-h-0 border-b border-[#f0efe9] last:border-b-0">
                 {week.map((day, di) => {
                     if (!day)
                         return <div key={di} className="bg-[#fafaf7] border-r border-[#f0efe9] last:border-r-0"/>;
@@ -265,14 +276,14 @@ export default function DailyTab() {
                     const today = dd.isToday;
                     const bgCls = today ? 'bg-blue-50' : past ? 'bg-green-50/60' : 'bg-white';
                     const ringCls = today ? 'ring-2 ring-[#1b4f99] ring-inset z-10' : '';
-                    return (<div key={di} className={`flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
+                    return (<div key={di} className={`forecast-day-cell flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
                       {/* Date — left half */}
-                      <div className={`w-1/2 flex items-center justify-center font-extrabold leading-none
+                      <div className={`forecast-day-number w-1/2 flex items-center justify-center font-extrabold leading-none
                         ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`} style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>
                         {parseInt(dd.date.slice(-2))}
                       </div>
                       {/* Amounts — right half */}
-                      <div className="w-1/2 flex flex-col py-0.5 pr-1 gap-0">
+                      <div className="forecast-day-values w-1/2 flex flex-col py-0.5 pr-1 gap-0">
                         <div className="flex-1 flex items-center justify-center min-w-0">
                           {dd.dueAmount > 0 ? (<span className="text-[clamp(19px,2.5vh,31px)] leading-tight truncate font-semibold text-red-600" title={rawNum(dd.dueAmount)}>
                               {fmtNum(dd.dueAmount, displayUnit)}
@@ -289,7 +300,7 @@ export default function DailyTab() {
                     </div>);
                 })}
                 {/* Weekly total column */}
-                <div className="flex flex-col items-stretch justify-center gap-1 border-l-2 border-[#d4d1c5] bg-[#e8e5d9] min-h-0">
+                <div className="forecast-week-total flex flex-col items-stretch justify-center gap-1 border-l-2 border-[#d4d1c5] bg-[#e8e5d9] min-h-0">
                   <div className="flex-none flex items-center justify-center min-w-0 px-1">
                     {weekDue > 0 ? (<span className="leading-tight truncate font-semibold text-red-600 text-center" style={{ fontSize: amtSize }} title={rawNum(weekDue)}>
                         {fmtNum(weekDue, displayUnit)}

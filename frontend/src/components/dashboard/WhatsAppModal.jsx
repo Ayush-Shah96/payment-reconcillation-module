@@ -192,7 +192,6 @@ export function WhatsAppModal({ customer, invoice, onClose, onSent }) {
     const [body, setBody] = useState('');
     const [selectedIds, setSelectedIds] = useState(new Set(allInvoices.map(i => i.id)));
     const [imageCopied, setImageCopied] = useState(false);
-    const [sent, setSent] = useState(false);
     const [savedTemplates, setSavedTemplates] = useState([]);
     const { toast } = useToast();
     useEffect(() => {
@@ -253,16 +252,32 @@ export function WhatsAppModal({ customer, invoice, onClose, onSent }) {
         document.body.appendChild(el);
         el.click();
         document.body.removeChild(el);
-        await fetch('/api/email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ customerId: customer.id, automationType: 'WHATSAPP_SENT', subject: 'WhatsApp sent', htmlBody: body }),
-        }).catch(() => { });
-        setSent(true);
+        try {
+            const response = await fetch('/api/actions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    customerId: customer.id,
+                    type: 'WHATSAPP_SENT',
+                    status: 'DONE',
+                    description: `WhatsApp compose opened for ${customer.name}`,
+                    metadata: {
+                        channel: 'whatsapp',
+                        phone,
+                        message: body,
+                        invoiceIds: selectedInvoices.map((item) => item.id),
+                    },
+                }),
+            });
+            if (!response.ok) throw new Error('Activity could not be saved');
+            toast('WhatsApp activity logged');
+        } catch {
+            toast('WhatsApp opened, but its activity could not be logged', 'error');
+        }
         onSent();
     }
-    return (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col">
+    return (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm whatsapp-modal">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col whatsapp-modal-card">
 
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#e0ddd4] flex items-center justify-between shrink-0">
@@ -286,10 +301,10 @@ export function WhatsAppModal({ customer, invoice, onClose, onSent }) {
         </div>
 
         {/* Two-column content */}
-        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex-1 flex min-h-0 overflow-hidden whatsapp-modal-content">
 
           {/* ── Left: Invoice list ── */}
-          <div className="w-52 border-r border-[#e0ddd4] flex flex-col shrink-0">
+          <div className="w-52 border-r border-[#e0ddd4] flex flex-col shrink-0 whatsapp-invoice-panel">
             <div className="px-3 py-2.5 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center justify-between">
               <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-gray-500">Invoices</span>
               <button onClick={() => {
@@ -321,7 +336,7 @@ export function WhatsAppModal({ customer, invoice, onClose, onSent }) {
           </div>
 
           {/* ── Right: Message editor ── */}
-          <div className="flex-1 flex flex-col overflow-hidden">
+          <div className="flex-1 flex flex-col overflow-hidden whatsapp-message-panel">
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {/* WhatsApp-style chat preview + editable */}
               <div className="bg-[#e5ddc5] rounded-xl p-3 flex-1">

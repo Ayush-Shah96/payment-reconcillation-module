@@ -146,7 +146,7 @@ export default function MasterDataPage() {
         }
         const data = await safeJson(res, {});
         if (!res.ok) {
-            setUploadState({ uploading: false, result: null, error: data.error || 'Upload failed' });
+            setUploadState({ uploading: false, result: null, error: data.detail || data.error || 'Upload failed' });
         }
         else {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -656,18 +656,26 @@ ${cleanBody}
         setTimeout(() => setEmailCopied(false), 2500);
     }
     async function logEmail() {
-        await fetch('/api/email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ to, cc, subject, htmlBody: cleanMarkup(body) + (signatureHtml || ''), customerId: customer.id, automationType: 'EMAIL_SENT' }),
-        });
-        setLogged(true);
-        toast('Email logged successfully');
-        onSent();
+        try {
+            const response = await fetch('/api/email', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ to, cc, subject, html: cleanMarkup(body) + (signatureHtml || ''), text: buildPlainBody(), customerId: customer.id, automationType: 'EMAIL_SENT' }),
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => ({}));
+                throw new Error(payload.detail || 'Unable to record email activity');
+            }
+            setLogged(true);
+            toast('Email activity logged successfully');
+            onSent();
+        } catch (error) {
+            toast(error instanceof Error ? error.message : 'Unable to record email activity', 'error');
+        }
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-md px-3 py-1.5 text-[12.5px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
-    return (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col">
+    return (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm email-modal">
+      <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col email-modal-card">
         <div className="px-5 py-4 border-b border-[#e0ddd4] flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-semibold text-[14px] text-gray-900">Compose Email</h2>
@@ -682,9 +690,9 @@ ${cleanBody}
             </button>))}
         </div>
 
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 overflow-hidden email-modal-content">
           {/* Left panel — sectioned invoice checklist */}
-          <div className="w-56 shrink-0 border-r border-[#e0ddd4] overflow-y-auto p-3 bg-[#fafaf7]">
+          <div className="w-56 shrink-0 border-r border-[#e0ddd4] overflow-y-auto p-3 bg-[#fafaf7] email-invoice-panel">
             {(() => {
             const overdueInvoices = invoices.filter(i => !i.isPaid && i.daysOverdue >= 0);
             const notDueInvoices = invoices.filter(i => !i.isPaid && i.daysOverdue < 0);
@@ -766,7 +774,7 @@ ${cleanBody}
         })()}
           </div>
           {/* Right panel — email compose */}
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 email-compose-panel">
             <div className="grid grid-cols-2 gap-3">
               <EmailChipField label="To" chips={toList} input={toInput} setInput={setToInput} onAdd={(e) => setToList(p => [...p, e])} onRemove={(e) => setToList(p => p.filter(x => x !== e))}/>
               <EmailChipField label="CC" chips={ccList} input={ccInput} setInput={setCcInput} onAdd={(e) => setCcList(p => [...p, e])} onRemove={(e) => setCcList(p => p.filter(x => x !== e))}/>

@@ -60,6 +60,9 @@ export function AppShell({ children }) {
         const t = setInterval(refreshReminderBadge, 60_000);
         return () => clearInterval(t);
     }, [pathname]);
+    useEffect(() => {
+        setMobileOpen(false);
+    }, [pathname]);
     function toggleCollapse() {
         const next = !collapsed;
         setCollapsed(next);
@@ -95,7 +98,7 @@ export function AppShell({ children }) {
       {mobileOpen && <div className="fixed inset-0 bg-black/40 z-30 lg:hidden" onClick={() => setMobileOpen(false)}/>}
 
       {/* ── Sidebar ── */}
-      <aside className={cn('fixed inset-y-0 left-0 z-40 bg-[#18181b] flex flex-col transition-all duration-200 overflow-hidden', w, mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0')} data-no-invert>
+      <aside className={cn('mobile-app-sidebar fixed inset-y-0 left-0 z-40 bg-[#18181b] flex flex-col transition-all duration-200 overflow-hidden', w, mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0')} data-no-invert>
         {/* Brand + collapse toggle */}
         <button onClick={toggleCollapse} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} className={cn('h-12 w-full flex items-center border-b border-white/10 shrink-0 hover:bg-white/5 transition-colors cursor-pointer', collapsed ? 'justify-center px-0' : 'gap-2.5 px-3')}>
           {!collapsed && (<>
@@ -153,14 +156,14 @@ export function AppShell({ children }) {
       <div className={cn('flex-1 flex flex-col min-w-0 transition-all duration-200', ml)}>
         {/* Mobile menu button */}
         <div className="lg:hidden h-12 bg-white border-b border-[#e0ddd4] flex items-center px-4">
-          <button onClick={() => setMobileOpen(true)} className="p-1.5 rounded text-gray-500 hover:bg-gray-100">
+          <button onClick={() => { setCollapsed(false); setMobileOpen(true); }} aria-label="Open navigation menu" className="p-1.5 rounded text-gray-500 hover:bg-gray-100">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16"/>
             </svg>
           </button>
           <span className="ml-3 text-[13px] font-semibold text-gray-800">Collections ERP</span>
         </div>
-        <main className="flex-1 overflow-hidden flex flex-col">
+        <main className="app-main flex-1 overflow-hidden flex flex-col">
           {children}
         </main>
       </div>

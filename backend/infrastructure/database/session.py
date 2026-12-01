@@ -1,10 +1,30 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
 from config.settings import settings
 
-connect_args = {"connect_timeout": 5} if settings.database_url.startswith(("postgresql://", "postgresql+psycopg://")) else {}
-engine = create_engine(settings.database_url, pool_pre_ping=True, connect_args=connect_args)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+# This project uses synchronous SQLAlchemy sessions throughout the API.
+# Never pass an asyncpg URL to create_engine(); it requires create_async_engine().
+if not settings.database_url.startswith("postgresql+psycopg://"):
+    raise RuntimeError(
+        "Invalid DATABASE_URL for this backend. Expected "
+        "postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE"
+    )
+
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+    connect_args={"connect_timeout": 5},
+)
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+    expire_on_commit=False,
+)
+
 
 def get_db():
     db = SessionLocal()

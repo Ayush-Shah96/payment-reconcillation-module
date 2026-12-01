@@ -8,3 +8,4 @@ python-multipart==0.0.20
 openpyxl==3.1.5
 bcrypt==4.3.0
 alembic==1.15.2  # installed only so the disabled migration tripwire gives a clear error
+xlrd==2.0.1

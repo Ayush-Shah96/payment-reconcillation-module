@@ -1,88 +1,590 @@
-"""Implemented uploads API handlers using the original 23-table PostgreSQL schema."""
-from fastapi import APIRouter
+"""Master-data ingestion and reconciliation compatible with the Collections workflow.
+
+The importer intentionally keeps the public /upload contract used by the React UI,
+while making parsing, matching and financial reconciliation explicit and auditable.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile, Depends
+from sqlalchemy import text
+
 from apps.legacy_api.common import *
-from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
-router = APIRouter(tags=['Uploads'])
+from apps.legacy_api.common import (
+    _id, _rows, _one, _json, _num, _require_user, _admin, _audit,
+    _customer, _invoice, _customer_visible, _invoice_visible,
+)
+from config.settings import settings as app_settings
+from zoneinfo import ZoneInfo
+
+router = APIRouter(tags=["Uploads"])
+
+
+def _norm(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").strip().lower())
+
+
+def _number(value: Any, default: Decimal = Decimal("0")) -> Decimal:
+    if value is None or value == "":
+        return default
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    raw = str(value).strip().replace(",", "")
+    raw = re.sub(r"[^0-9.()\-]", "", raw)
+    if raw.startswith("(") and raw.endswith(")"):
+        raw = "-" + raw[1:-1]
+    try:
+        return Decimal(raw or "0")
+    except InvalidOperation:
+        return default
+
+
+def _parse_date(value: Any) -> date | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, (int, float)):
+        # Excel serial date (1900 date system).
+        if value > 10000:
+            return (datetime(1899, 12, 30) + timedelta(days=float(value))).date()
+        return None
+    raw = str(value).strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%Y/%m/%d",
+                "%m/%d/%Y", "%d/%m/%y", "%d-%b-%Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(raw[:20], fmt).date()
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def _header_score(row: list[Any]) -> int:
+    cells = {_norm(x) for x in row if x not in (None, "")}
+    patterns = (
+        ("customer", "customername", "partyname", "nameofparty", "name"),
+        ("invoiceno", "invoicenumber", "documentnumber", "docnumber", "number"),
+        ("invoiceamount", "documentamount", "amount", "total"),
+        ("outstandingamount", "outstanding", "balance", "pendingamount", "osamt"),
+        ("duedate", "invoicedate", "date", "documentdate"),
+        ("salesman", "salesmanname", "salesrep", "location", "branch", "creditlimit"),
+    )
+    score = 0
+    for group in patterns:
+        if any(any(alias in cell for alias in group) for cell in cells):
+            score += 1
+    return score
+
+
+def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str, Any]]]:
+    suffix = Path(filename).suffix.lower()
+    if suffix == ".csv":
+        raw = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+    elif suffix in (".xlsx", ".xlsm"):
+        try:
+            from openpyxl import load_workbook
+            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            worksheet = workbook.active
+            raw = [list(row) for row in worksheet.iter_rows(values_only=True)]
+            workbook.close()
+        except Exception as exc:
+            raise HTTPException(400, f"Unable to read Excel workbook: {exc}")
+    elif suffix == ".xls":
+        try:
+            import xlrd
+            workbook = xlrd.open_workbook(file_contents=content)
+            worksheet = workbook.sheet_by_index(0)
+            raw = []
+            for row_idx in range(worksheet.nrows):
+                values = []
+                for col_idx in range(worksheet.ncols):
+                    cell = worksheet.cell(row_idx, col_idx)
+                    if cell.ctype == xlrd.XL_CELL_DATE:
+                        values.append(xlrd.xldate_as_datetime(cell.value, workbook.datemode))
+                    elif cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+                        values.append(None)
+                    else:
+                        values.append(cell.value)
+                raw.append(values)
+        except ImportError:
+            raise HTTPException(500, "The server is missing the xlrd dependency required to read .xls workbooks.")
+        except Exception as exc:
+            raise HTTPException(400, f"Unable to read legacy Excel workbook: {exc}")
+    else:
+        raise HTTPException(400, "Only .xlsx, .xls, .xlsm and .csv files are supported.")
+
+    raw = [list(row) for row in raw if row and any(cell not in (None, "") for cell in row)]
+    if len(raw) < 2:
+        raise HTTPException(400, "No data rows found in the uploaded file.")
+    header_index = max(range(min(15, len(raw) - 1)), key=lambda i: _header_score(raw[i]))
+    if _header_score(raw[header_index]) < 2:
+        header_index = 0
+    first = raw[header_index]
+    second = raw[header_index + 1] if header_index + 1 < len(raw) else []
+    second_text = " ".join(_norm(x) for x in second if x not in (None, ""))
+    # Some finance exports use two-line headers such as Pending / Amount.
+    split_header = bool(second_text) and not any(isinstance(x, (int, float)) for x in second) and _header_score(second) >= 1
+    headers = []
+    for idx, item in enumerate(first):
+        top = str(item or "").strip()
+        sub = str(second[idx] or "").strip() if split_header and idx < len(second) else ""
+        header = " ".join(x for x in (top, sub) if x).strip()
+        if not header and idx == 0:
+            header = "Branch"
+        headers.append(header)
+    data_start = header_index + (2 if split_header else 1)
+    result = []
+    for row in raw[data_start:]:
+        if any(re.match(r"^(grand\s+total|sub\s*total|total\s*[:\-]?)$", str(x or "").strip(), re.I) for x in row):
+            continue
+        item = {}
+        for idx, header in enumerate(headers):
+            if header and idx < len(row):
+                item[header] = row[idx]
+        if item:
+            result.append(item)
+    return headers, result
+
+
+def _find(headers: list[str], aliases: tuple[str, ...]) -> str | None:
+    norm = {_norm(h): h for h in headers}
+    for alias in aliases:
+        if _norm(alias) in norm:
+            return norm[_norm(alias)]
+    for alias in aliases:
+        needle = _norm(alias)
+        if len(needle) >= 4:
+            for key, value in norm.items():
+                if needle in key:
+                    return value
+    return None
+
+
+def _get(row: dict[str, Any], headers: list[str], *aliases: str) -> Any:
+    col = _find(headers, tuple(aliases))
+    return row.get(col) if col else None
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or _id()
+
+
+def _get_or_create_customer(db, name: str) -> dict[str, Any]:
+    row = _one(db, 'SELECT id,name,"creditLimit" AS "creditLimit","originalCreditLimit" AS "originalCreditLimit" FROM public."Customer" WHERE lower(name)=lower(:name) ORDER BY "createdAt" LIMIT 1', {"name": name})
+    if row:
+        return row
+    cid = _id()
+    key = _slug(name)
+    if _one(db, 'SELECT id FROM public."Customer" WHERE key=:key', {"key": key}):
+        key = f"{key}-{cid[-6:]}"
+    db.execute(text('INSERT INTO public."Customer" (id,name,key,"createdAt","updatedAt") VALUES (:id,:name,:key,now(),now())'),
+               {"id": cid, "name": name, "key": key})
+    return {"id": cid, "name": name, "creditLimit": None, "originalCreditLimit": None}
+
+
+def _staff_role(value: Any, fallback: str = "SALES_TEAM") -> str:
+    raw = re.sub(r"[^A-Z0-9]", "_", str(value or "").strip().upper()).strip("_")
+    aliases = {"SALES": "SALES_TEAM", "SALESMAN": "SALES_TEAM", "SALES_REP": "SALES_TEAM",
+               "COLLN_HEAD": "COLLECTION_HEAD", "COLLECTIONS_HEAD": "COLLECTION_HEAD",
+               "OPS": "OPS_HEAD", "OPERATIONS_HEAD": "OPS_HEAD"}
+    raw = aliases.get(raw, raw)
+    return raw if raw in {"SREP1", "SREP2", "SREP3", "SALES_TEAM", "COLLECTION_HEAD", "OPS_HEAD"} else fallback
+
+
+def _get_or_create_staff(db, name: str, role: str, email: str | None = None, phone: str | None = None) -> str:
+    existing = _one(db, 'SELECT id FROM public."Staff" WHERE lower(name)=lower(:name) ORDER BY "createdAt" LIMIT 1',
+                    {"name": name})
+    if existing:
+        db.execute(text('''UPDATE public."Staff" SET role=CAST(:role AS public."StaffRole"),
+            email=COALESCE(NULLIF(:email,''),email),phone=COALESCE(NULLIF(:phone,''),phone) WHERE id=:id'''),
+                   {"email": email or "", "phone": phone or "", "role": role, "id": existing["id"]})
+        return existing["id"]
+    sid = _id()
+    db.execute(text('INSERT INTO public."Staff" (id,name,email,phone,role,"createdAt") VALUES (:id,:name,:email,:phone,CAST(:role AS public."StaffRole"),now())'),
+               {"id": sid, "name": name, "email": email or None, "phone": phone or None, "role": role})
+    return sid
+
+
+def _link_staff(db, customer_id: str, staff_name: str, role: str, email: str | None = None,
+                phone: str | None = None, staff_role: str | None = None):
+    sid = _get_or_create_staff(db, staff_name, staff_role or role, email, phone)
+    db.execute(text('INSERT INTO public."CustomerStaff" (id,role,"customerId","staffId") VALUES (:id,CAST(:role AS public."StaffRole"),:cid,:sid) ON CONFLICT ("customerId","staffId",role) DO NOTHING'),
+               {"id": _id(), "role": role, "cid": customer_id, "sid": sid})
+
+
+def _recalc_customer_paid(db, customer_id: str):
+    row = _one(db, 'SELECT COUNT(*) AS n,COUNT(*) FILTER (WHERE "isPaid"=false AND "outstandingAmount">0.004) AS open FROM public."Invoice" WHERE "customerId"=:cid', {"cid": customer_id})
+    if int(row["n"] or 0):
+        db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),
+                   {"paid": int(row["open"] or 0) == 0, "id": customer_id})
+
 
 @router.post("/upload")
 async def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Import CSV/XLSX into legacy Customer/Invoice/Payment tables.
+    filename = file.filename or "upload.xlsx"
+    content = await file.read()
+    headers, rows = _read_rows(filename, content)
+    kind = (request.query_params.get("type") or request.query_params.get("kind") or "outstanding").lower()
+    if kind not in {"outstanding", "payments", "payment", "contacts", "contact", "people", "person", "staff"}:
+        raise HTTPException(400, "Unsupported upload type")
+    if not rows:
+        raise HTTPException(400, "No data rows found after header detection")
 
-    The parser accepts the original UI's workbook upload flow. Unknown columns
-    are ignored; rows are not silently treated as successfully imported.
-    """
-    content=await file.read()
-    name=(file.filename or "upload").lower()
-    try:
-        if name.endswith(".csv"):
-            import csv, io
-            rows=list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+    imported = skipped = 0
+    inferred_payments = disappeared_invoices = 0
+    errors: list[dict[str, Any]] = []
+
+    if kind in {"people", "person", "staff"}:
+        col_name = _find(headers, ("Staff Name", "Person Name", "Employee Name", "Name"))
+        col_role = _find(headers, ("Role", "Designation", "Position"))
+        col_email = _find(headers, ("Email", "Email Address"))
+        col_phone = _find(headers, ("Phone", "Mobile", "Mobile Number"))
+        # A staff directory is distinguished by an explicit role/designation column.
+        if col_name and col_role:
+            for row in rows:
+                name = str(row.get(col_name) or "").strip()
+                if not name:
+                    skipped += 1
+                    continue
+                role = _staff_role(row.get(col_role), "SALES_TEAM")
+                _get_or_create_staff(db, name, role,
+                    str(row.get(col_email) or "").strip() or None if col_email else None,
+                    str(row.get(col_phone) or "").strip() or None if col_phone else None)
+                imported += 1
         else:
-            from openpyxl import load_workbook
-            import io
-            wb=load_workbook(io.BytesIO(content),read_only=True,data_only=True)
-            ws=wb.active; vals=list(ws.iter_rows(values_only=True))
-            if not vals: raise HTTPException(400,"No worksheet rows found")
-            headers=[str(x or "").strip() for x in vals[0]]
-            rows=[dict(zip(headers,r)) for r in vals[1:] if any(x is not None for x in r)]
-    except HTTPException: raise
-    except Exception as exc: raise HTTPException(400,f"Unable to read upload: {exc}")
-    kind=request.query_params.get("type") or request.query_params.get("kind") or "outstanding"
-    imported=0; skipped=0; errors=[]
-    snapshot_id=None
-    if kind not in ("payments", "payment", "contacts", "contact", "people", "person", "staff"):
-        snapshot_id=_id()
-        db.execute(text('UPDATE public."Snapshot" SET "isActive"=false'))
-        db.execute(text('INSERT INTO public."Snapshot" (id,filename,label,"asOn","uploadedAt","rowCount","isActive","uploadedById") VALUES (:id,:filename,:label,now(),now(),:count,true,:uid)'),{"id":snapshot_id,"filename":file.filename or "upload","label":file.filename,"count":len(rows),"uid":user["id"]})
-    for index,row in enumerate(rows, start=2):
-        norm={re.sub(r"[^a-z0-9]","",str(k or "").lower()):v for k,v in row.items()}
-        def get(*keys):
-            for k in keys:
-                v=norm.get(re.sub(r"[^a-z0-9]","",k.lower()))
-                if v not in (None,""): return v
-            return None
-        try:
-            cname=str(get("Customer Name","Customer","Party Name","Staff Name","Person Name","Name") or "").strip()
-            if not cname: skipped+=1; continue
-            if kind in ("people", "person", "staff"):
-                if not _one(db,'SELECT id FROM public."Staff" WHERE lower(name)=lower(:name) LIMIT 1',{"name":cname}):
-                    db.execute(text('INSERT INTO public."Staff" (id,name,email,phone,role,"createdAt") VALUES (:id,:name,:email,:phone,CAST(:role AS public."StaffRole"),now())'),{"id":_id(),"name":cname,"email":get("Email"),"phone":get("Phone"),"role":"SALES_TEAM"})
-                imported+=1
-                continue
-            customer=_one(db,'SELECT id FROM public."Customer" WHERE lower(name)=lower(:name) LIMIT 1',{"name":cname})
+            # Legacy mapping sheet: customer name with Salesman / SREP assignments.
+            col_customer = _find(headers, ("Customer Name", "Customer", "Party Name", "Name of the Party"))
+            if not col_customer:
+                raise HTTPException(400, "People upload requires either Staff Name + Role or Customer Name + staff mapping columns")
+            mapping_columns = [
+                ("SALES_TEAM", _find(headers, ("Salesman", "Salesman Name", "Sales Rep", "SR1", "SR1 Name", "SR1Name"))),
+                ("SREP1", _find(headers, ("SREP1", "SREP 1", "SREP1 Name", "Sales Rep 1"))),
+                ("SREP2", _find(headers, ("SREP2", "SREP 2", "SREP2 Name", "Sales Rep 2"))),
+                ("SREP3", _find(headers, ("SREP3", "SREP 3", "SREP3 Name", "Sales Rep 3"))),
+            ]
+            mapping_columns = [(role, column) for role, column in mapping_columns if column]
+            if not mapping_columns:
+                raise HTTPException(400, "No Salesman/SREP mapping columns found")
+            for row in rows:
+                customer_name = str(row.get(col_customer) or "").strip()
+                if not customer_name:
+                    skipped += 1
+                    continue
+                customer = _one(db, 'SELECT id FROM public."Customer" WHERE lower(name)=lower(:name) LIMIT 1', {"name": customer_name})
+                if not customer:
+                    skipped += 1
+                    continue
+                for role, column in mapping_columns:
+                    db.execute(text('DELETE FROM public."CustomerStaff" WHERE "customerId"=:cid AND role::text=:role'),
+                               {"cid": customer["id"], "role": role})
+                    staff_name = str(row.get(column) or "").strip()
+                    if staff_name:
+                        _link_staff(db, customer["id"], staff_name, role, staff_role="SALES_TEAM")
+                imported += 1
+        _audit(db, user, "PEOPLE_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}")
+        db.commit()
+        return {"imported": imported, "skipped": skipped, "failed": 0, "filename": filename}
+
+    # Customer / invoice matching is shared by outstanding, contacts and payment uploads.
+    col_customer = _find(headers, ("Customer Name", "Customer", "Party Name", "Name of the Party", "Party", "Name"))
+    if not col_customer:
+        raise HTTPException(400, "Customer Name column not found")
+
+    if kind in {"contacts", "contact"}:
+        for idx, row in enumerate(rows, start=1):
+            name = str(row.get(col_customer) or "").strip()
+            if not name:
+                skipped += 1; continue
+            customer = _get_or_create_customer(db, name)
+            emails = []
+            for alias in ("Email", "Email 1", "Email1", "Email 2", "Email2", "Email 3", "Email3"):
+                value = _get(row, headers, alias)
+                if value and str(value).strip() and str(value).strip() not in emails:
+                    emails.append(str(value).strip())
+            phone = _get(row, headers, "Phone", "Mobile", "Mobile Number")
+            phone2 = _get(row, headers, "Phone 2", "Phone2", "Alternate Phone")
+            cc = _get(row, headers, "CC", "CC Email", "CC Mails")
+            cc_emails = [x.strip() for x in re.split(r"[,;]", str(cc or "")) if x.strip()]
+            has_emails = bool(emails)
+            has_cc = _find(headers, ("CC", "CC Email", "CC Mails", "CC Emails")) is not None
+            db.execute(text('''UPDATE public."Customer" SET
+                email1=COALESCE(NULLIF(:e1,''),email1),email2=COALESCE(NULLIF(:e2,''),email2),email3=COALESCE(NULLIF(:e3,''),email3),
+                phone=COALESCE(NULLIF(:phone,''),phone),phone2=COALESCE(NULLIF(:phone2,''),phone2),
+                emails=CASE WHEN :has_emails THEN CAST(:emails AS jsonb) ELSE emails END,
+                toMails=CASE WHEN :has_emails THEN CAST(:to AS jsonb) ELSE toMails END,
+                ccMails=CASE WHEN :has_cc THEN CAST(:cc AS jsonb) ELSE ccMails END,
+                "updatedAt"=now() WHERE id=:id'''),
+                {"e1": emails[0] if len(emails)>0 else "", "e2": emails[1] if len(emails)>1 else "",
+                 "e3": emails[2] if len(emails)>2 else "", "phone": str(phone or ""), "phone2": str(phone2 or ""),
+                 "emails": json.dumps(emails), "to": json.dumps(emails), "cc": json.dumps(cc_emails),
+                 "has_emails": has_emails, "has_cc": has_cc, "id": customer["id"]})
+            staff_specs = [
+                ("SREP1", "SREP1", "SALES_TEAM", ("SREP1", "SREP 1", "SREP1 Name", "Sales Rep 1")),
+                ("SREP2", "SREP2", "SALES_TEAM", ("SREP2", "SREP 2", "SREP2 Name", "Sales Rep 2")),
+                ("SREP3", "SREP3", "SALES_TEAM", ("SREP3", "SREP 3", "SREP3 Name", "Sales Rep 3")),
+                ("Salesman", "SALES_TEAM", "SALES_TEAM", ("Salesman", "Salesman Name", "Sales Rep")),
+            ]
+            for _label, role, staff_role, aliases in staff_specs:
+                staff_col = _find(headers, aliases)
+                if not staff_col:
+                    continue
+                db.execute(text('DELETE FROM public."CustomerStaff" WHERE "customerId"=:cid AND role::text=:role'),
+                           {"cid": customer["id"], "role": role})
+                staff_name = str(row.get(staff_col) or "").strip()
+                if staff_name:
+                    _link_staff(db, customer["id"], staff_name, role, staff_role=staff_role)
+            imported += 1
+        _audit(db, user, "CONTACTS_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}")
+        db.commit()
+        return {"imported": imported, "skipped": skipped, "failed": 0, "filename": filename}
+
+    col_invoice = _find(headers, ("Invoice No", "Invoice Number", "Invoice", "Document Number", "Doc No", "Number"))
+    if not col_invoice:
+        raise HTTPException(400, "Invoice No / Invoice Number column not found")
+
+    if kind in {"payments", "payment"}:
+        col_amount = _find(headers, ("Payment Amount", "Paid Amount", "Amount", "Payment"))
+        col_date = _find(headers, ("Payment Date", "Date", "Receipt Date"))
+        if not col_amount or not col_date:
+            raise HTTPException(400, "Payment upload requires Payment Amount and Payment Date columns")
+        col_note = _find(headers, ("Note", "Reference", "Remarks", "Narration"))
+        for idx, row in enumerate(rows, start=1):
+            customer_name = str(row.get(col_customer) or "").strip()
+            invoice_number = str(row.get(col_invoice) or "").strip()
+            amount = _number(row.get(col_amount))
+            paid_date = _parse_date(row.get(col_date))
+            if not customer_name or not invoice_number or amount <= 0 or not paid_date:
+                skipped += 1; continue
+            customer = _one(db, 'SELECT id FROM public."Customer" WHERE lower(name)=lower(:name) LIMIT 1', {"name": customer_name})
             if not customer:
-                cid=_id(); key=re.sub(r"[^a-z0-9]+","-",cname.lower()).strip("-") or cid
-                db.execute(text('INSERT INTO public."Customer" (id,name,key,"createdAt","updatedAt") VALUES (:id,:name,:key,now(),now())'),{"id":cid,"name":cname,"key":key}); customer={"id":cid}
-            if kind in ("contacts", "contact"):
-                emails=[str(get("Email","Email 1","Email1") or "").strip(),str(get("Email 2","Email2") or "").strip(),str(get("Email 3","Email3") or "").strip()]
-                emails=[x for x in emails if x]
-                db.execute(text('UPDATE public."Customer" SET email1=:e1,email2=:e2,email3=:e3,phone=:phone,phone2=:phone2,emails=CAST(:emails AS jsonb),"toMails"=CAST(:emails AS jsonb),"updatedAt"=now() WHERE id=:id'),{"e1":emails[0] if len(emails)>0 else None,"e2":emails[1] if len(emails)>1 else None,"e3":emails[2] if len(emails)>2 else None,"phone":get("Phone","Mobile"),"phone2":get("Phone 2","Phone2"),"emails":json.dumps(emails),"id":customer["id"]})
-                imported+=1
-                continue
-            if kind in ("payments", "payment"):
-                invno=str(get("Invoice No","Invoice Number","Invoice") or "").strip()
-                inv=_one(db,'SELECT id,"outstandingAmount" AS outstanding FROM public."Invoice" WHERE "customerId"=:cid AND "invoiceNumber"=:n LIMIT 1',{"cid":customer["id"],"n":invno})
-                if not inv: skipped+=1; continue
-                amount=Decimal(str(get("Payment Amount","Amount","Payment") or 0))
-                if amount<=0: skipped+=1; continue
-                pid=_id(); db.execute(text('INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId") VALUES (:id,:amount,:dt,CAST(:src AS public."PaymentSource"),:note,now(),:iid)'),{"id":pid,"amount":amount,"dt":get("Payment Date","Date") or date.today(),"src":"FILE_UPLOAD","note":"Imported from "+str(file.filename),"iid":inv["id"]})
-                rem=max(Decimal("0"),Decimal(str(inv["outstanding"] or 0))-amount); db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":rem,"paid":rem<=0,"id":inv["id"]})
+                skipped += 1; continue
+            invoice = _one(db, 'SELECT id,"invoiceAmount" AS amount FROM public."Invoice" WHERE "customerId"=:cid AND lower("invoiceNumber")=lower(:num) LIMIT 1',
+                           {"cid": customer["id"], "num": invoice_number})
+            if not invoice:
+                skipped += 1; continue
+            exists = _one(db, 'SELECT id FROM public."Payment" WHERE "invoiceId"=:iid AND "paymentDate"::date=:dt AND amount=:amount LIMIT 1',
+                          {"iid": invoice["id"], "dt": paid_date, "amount": amount})
+            if not exists:
+                db.execute(text('INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId") VALUES (:id,:amount,:dt,CAST(:source AS public."PaymentSource"),:note,now(),:iid)'),
+                           {"id": _id(), "amount": amount, "dt": paid_date, "source": "FILE_UPLOAD",
+                            "note": str(row.get(col_note) or f"Imported from {filename}"), "iid": invoice["id"]})
+                imported += 1
             else:
-                invno=str(get("Invoice No","Invoice Number","Invoice") or "").strip()
-                if not invno: skipped+=1; continue
-                amount=Decimal(str(get("Invoice Amount","Amount","Total") or 0)); outstanding=Decimal(str(get("Outstanding Amount","Outstanding","Balance") or amount))
-                existing=_one(db,'SELECT id FROM public."Invoice" WHERE "customerId"=:cid AND "invoiceNumber"=:num LIMIT 1',{"cid":customer["id"],"num":invno})
-                params={"num":invno,"invdate":get("Invoice Date","Date"),"due":get("Due Date"),"period":int(get("Credit Period") or 0),"amount":amount,"outstanding":outstanding,"days":int(get("Days Overdue") or 0),"paid":outstanding<=0,"cid":customer["id"],"extra":json.dumps({}),"snapshot":snapshot_id}
-                if existing:
-                    iid=existing["id"]
-                    db.execute(text('UPDATE public."Invoice" SET "invoiceDate"=:invdate,"dueDate"=:due,"creditPeriod"=:period,"invoiceAmount"=:amount,"outstandingAmount"=:outstanding,"daysOverdue"=:days,"isPaid"=:paid,"snapshotId"=:snapshot,"updatedAt"=now() WHERE id=:id'),{**params,"id":iid})
-                else:
-                    iid=_id()
-                    db.execute(text('INSERT INTO public."Invoice" (id,"invoiceNumber","invoiceDate","dueDate","creditPeriod","invoiceAmount","outstandingAmount","daysOverdue","isPaid","createdAt","updatedAt","customerId","extraFields","snapshotId") VALUES (:id,:num,:invdate,:due,:period,:amount,:outstanding,:days,:paid,now(),now(),:cid,CAST(:extra AS jsonb),:snapshot)'),{**params,"id":iid})
-            imported+=1
+                skipped += 1
+            paid = _one(db, 'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:iid', {"iid": invoice["id"]})
+            remaining = max(Decimal("0"), Decimal(str(invoice["amount"] or 0)) - Decimal(str(paid["total"] or 0)))
+            db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:out,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),
+                       {"out": remaining, "paid": remaining <= Decimal("0.004"), "id": invoice["id"]})
+            _recalc_customer_paid(db, customer["id"])
+        _audit(db, user, "PAYMENTS_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}")
+        db.commit()
+        return {"imported": imported, "skipped": skipped, "failed": 0, "filename": filename}
+
+    # Outstanding master snapshot: keep the previous snapshot identifier before deactivation.
+    as_on_col = _find(headers, ("As On Date", "Report Date", "As Of", "Data Date"))
+    as_on = _parse_date(rows[0].get(as_on_col)) if as_on_col else None
+    as_on = as_on or datetime.now(ZoneInfo(app_settings.business_timezone)).date()
+    previous_snapshot = _one(db, 'SELECT id FROM public."Snapshot" WHERE "isActive"=true ORDER BY "uploadedAt" DESC LIMIT 1')
+    snapshot_id = _id()
+    db.execute(text('UPDATE public."Snapshot" SET "isActive"=false'))
+    db.execute(text('INSERT INTO public."Snapshot" (id,filename,label,"asOn","uploadedAt","rowCount","isActive","uploadedById") VALUES (:id,:filename,:label,:as_on,now(),0,true,:uid)'),
+               {"id": snapshot_id, "filename": filename, "label": filename, "as_on": as_on, "uid": user["id"]})
+
+    col_invoice_amount = _find(headers, ("Invoice Amount", "Document Amount", "Doc Amount", "Amount", "Total"))
+    col_outstanding = _find(headers, ("Outstanding Amount", "Outstanding", "Pending Amount", "Pending On Account", "Balance", "OS Amt"))
+    col_invoice_date = _find(headers, ("Invoice Date", "Document Date", "Doc Date", "Date"))
+    col_due_date = _find(headers, ("Due Date",))
+    col_credit_period = _find(headers, ("Credit Period", "Credit Terms", "CRP"))
+    col_days_overdue = _find(headers, ("Overdue Days", "Days Overdue", "Overdue"))
+    col_credit_limit = _find(headers, ("Credit Limit", "Cr Limit", "Credit Lim"))
+    col_original_credit = _find(headers, ("Original Credit Limit", "Org Cr Limit", "Orig Credit Limit"))
+    col_salesman = _find(headers, ("Salesman", "Salesman Name", "Sales Rep", "SREP1 Name"))
+    col_location = _find(headers, ("Location", "Place", "Branch Location"))
+
+    core_cols = {x for x in (col_customer, col_invoice, col_invoice_amount, col_outstanding, col_invoice_date,
+                            col_due_date, col_credit_period, col_days_overdue, col_credit_limit, col_original_credit) if x}
+    extra_columns = [h for h in headers if h and h not in core_cols]
+    extra_name_map = {
+        "branch": "Branch", "salesman": "Salesman", "salesmanname": "Salesman", "salesrep": "Salesman",
+        "location": "Location", "place": "Location", "partycode": "Customer Code", "customercode": "Customer Code",
+        "poreference": "PO Number", "ponumber": "PO Number", "podate": "PO Date", "productmanager": "Product Manager",
+        "itemcode": "Item Code", "itemdescription": "Item Description", "quantity": "Quantity",
+        "shortage": "Shortage / Deduction?", "deduction": "Shortage / Deduction?",
+    }
+    seen_customer_ids: set[str] = set()
+    seen_invoice_numbers: dict[str, set[str]] = {}
+    for idx, row in enumerate(rows, start=1):
+        customer_name = str(row.get(col_customer) or "").strip()
+        invoice_number = str(row.get(col_invoice) or "").strip()
+        if not customer_name or not invoice_number:
+            skipped += 1; continue
+        try:
+            customer = _get_or_create_customer(db, customer_name)
+            cid = customer["id"]
+            seen_customer_ids.add(cid)
+            seen_invoice_numbers.setdefault(cid, set()).add(invoice_number.lower())
+
+            invoice_amount = _number(row.get(col_invoice_amount)) if col_invoice_amount else Decimal("0")
+            if col_outstanding and row.get(col_outstanding) not in (None, ""):
+                outstanding = _number(row.get(col_outstanding))
+            else:
+                outstanding = invoice_amount
+            outstanding = max(Decimal("0"), outstanding) if abs(outstanding) <= Decimal("0.004") else outstanding
+            due_date = _parse_date(row.get(col_due_date)) if col_due_date else None
+            invoice_date = _parse_date(row.get(col_invoice_date)) if col_invoice_date else None
+            try:
+                credit_period = int(_number(row.get(col_credit_period))) if col_credit_period else 0
+            except (ValueError, TypeError):
+                credit_period = 0
+            days_overdue = int(_number(row.get(col_days_overdue))) if col_days_overdue else max(0, (as_on - due_date).days) if due_date else 0
+
+            existing = _one(db, '''SELECT id,"invoiceAmount" AS "invoiceAmount","outstandingAmount" AS "outstandingAmount",
+                "isPaid" AS "isPaid","extraFields" AS "extraFields",location FROM public."Invoice"
+                WHERE "customerId"=:cid AND lower("invoiceNumber")=lower(:num) LIMIT 1''', {"cid": cid, "num": invoice_number})
+            previous_outstanding = Decimal(str(existing["outstandingAmount"])) if existing else None
+            extras = _json(existing.get("extraFields") if existing else None, {}) or {}
+            for header in extra_columns:
+                value = row.get(header)
+                if value in (None, ""):
+                    continue
+                key_norm = _norm(header)
+                clean_name = extra_name_map.get(key_norm, re.sub(r"\s+", " ", str(header).strip()))
+                if isinstance(value, (datetime, date)):
+                    value = value.strftime("%d/%m/%Y")
+                elif isinstance(value, str):
+                    value = value.strip()
+                if value not in (None, ""):
+                    key = clean_name
+                    if key in extras and extras[key] != value:
+                        key = f"{clean_name} (2)"
+                    extras[key] = value
+            if col_salesman and row.get(col_salesman):
+                extras["Salesman"] = str(row[col_salesman]).strip()
+            if col_location and row.get(col_location):
+                extras["Location"] = str(row[col_location]).strip()
+            location = str(row.get(col_location) or extras.get("Location") or extras.get("Branch") or "").strip() or None
+            salesman = str(row.get(col_salesman) or extras.get("Salesman") or "").strip()
+
+            # Master data takes precedence over a manual/inferred paid flag. Remove only
+            # placeholder payments created by a previous upload or the explicit mark-paid action.
+            if existing and outstanding > Decimal("0.004") and bool(existing["isPaid"]):
+                db.execute(text('''DELETE FROM public."Payment" WHERE "invoiceId"=:iid AND
+                    (source::text='MANUAL' AND note='Marked as paid manually')'''), {"iid": existing["id"]})
+                db.execute(text('UPDATE public."Customer" SET "isPaid"=false,"updatedAt"=now() WHERE id=:cid'), {"cid": cid})
+            elif existing and outstanding > Decimal("0.004"):
+                db.execute(text('''DELETE FROM public."Payment" WHERE "invoiceId"=:iid AND
+                    (source::text='MANUAL' AND note='Marked as paid manually')'''), {"iid": existing["id"]})
+
+            iid = existing["id"] if existing else _id()
+            params = {"id": iid, "num": invoice_number, "invdate": invoice_date, "due": due_date,
+                      "period": credit_period, "amount": invoice_amount, "outstanding": outstanding,
+                      "days": max(0, days_overdue), "paid": outstanding <= Decimal("0.004"),
+                      "note": None, "extra": json.dumps(extras), "snapshot": snapshot_id,
+                      "cid": cid, "location": location}
+            if existing:
+                db.execute(text('''UPDATE public."Invoice" SET "invoiceNumber"=:num,"invoiceDate"=:invdate,"dueDate"=:due,
+                    "creditPeriod"=:period,"invoiceAmount"=:amount,"prevOutstanding"=:prev,"outstandingAmount"=:outstanding,
+                    "daysOverdue"=:days,"isPaid"=:paid,"extraFields"=CAST(:extra AS jsonb),"snapshotId"=:snapshot,
+                    location=COALESCE(:location,location),"updatedAt"=now() WHERE id=:id'''), {**params, "prev": previous_outstanding, "outstanding": outstanding})
+            else:
+                db.execute(text('''INSERT INTO public."Invoice" (id,"invoiceNumber","invoiceDate","dueDate","creditPeriod","invoiceAmount",
+                    "outstandingAmount","daysOverdue","isPaid",note,"extraFields","createdAt","updatedAt","customerId","prevOutstanding",snapshotId,location)
+                    VALUES (:id,:num,:invdate,:due,:period,:amount,:outstanding,:days,:paid,:note,CAST(:extra AS jsonb),now(),now(),:cid,NULL,:snapshot,:location)'''), params)
+
+            if existing and previous_outstanding is not None and previous_outstanding > outstanding + Decimal("0.01"):
+                reduction = previous_outstanding - outstanding
+                already_paid_row = _one(db, 'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:iid', {"iid": iid})
+                already_paid = Decimal(str(already_paid_row["total"] or 0))
+                previously_accounted = max(Decimal("0"), already_paid - (Decimal(str(existing["invoiceAmount"] or invoice_amount)) - previous_outstanding))
+                to_create = max(Decimal("0"), reduction - previously_accounted)
+                if to_create > Decimal("0.01"):
+                    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+                        VALUES (:id,:amount,:date,CAST('SNAPSHOT_INFERRED' AS public."PaymentSource"),:note,now(),:iid)'''),
+                        {"id": _id(), "amount": to_create, "date": as_on,
+                         "note": f"Payment inferred from upload (outstanding reduced from {previous_outstanding} to {outstanding}) [snapshot:{snapshot_id}]", "iid": iid})
+                    inferred_payments += 1
+
+            if outstanding <= Decimal("0.004"):
+                db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'), {"id": iid})
+            if salesman:
+                _link_staff(db, cid, salesman, "SALES_TEAM")
+            if col_credit_limit and row.get(col_credit_limit) not in (None, ""):
+                db.execute(text('UPDATE public."Customer" SET "creditLimit"=:v,"updatedAt"=now() WHERE id=:id'), {"v": _number(row[col_credit_limit]), "id": cid})
+            if col_original_credit and row.get(col_original_credit) not in (None, ""):
+                db.execute(text('UPDATE public."Customer" SET "originalCreditLimit"=:v,"updatedAt"=now() WHERE id=:id'), {"v": _number(row[col_original_credit]), "id": cid})
+            imported += 1
         except Exception as exc:
-            skipped+=1; errors.append({"row":index,"error":str(exc)[:300]})
-    if snapshot_id:
-        db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'),{"count":imported,"id":snapshot_id})
-    _audit(db,user,"DATA_UPLOAD",f"{file.filename}: imported={imported}, skipped={skipped}"); db.commit()
-    return {"imported":imported,"skipped":skipped,"failed":len(errors),"reasons":errors[:100],"filename":file.filename}
+            skipped += 1
+            errors.append({"row": idx, "error": str(exc)[:300]})
+
+    # Infer closed/disappeared invoices only for likely full-master uploads, mirroring
+    # Collections' safeguards: >=3 distinct customers, otherwise use previous snapshot scope.
+    customer_ids_to_check: set[str] = set()
+    if len(seen_customer_ids) >= 3:
+        family_rows = _rows(db, 'SELECT id,"parentId" AS parent_id FROM public."Customer" WHERE "parentId" IS NOT NULL')
+        family_managed = {r["id"] for r in family_rows} | {r["parent_id"] for r in family_rows if r["parent_id"]}
+        active_rows = _rows(db, '''SELECT DISTINCT c.id FROM public."Customer" c JOIN public."Invoice" i ON i."customerId"=c.id
+            WHERE c."isPaid"=false AND i."isPaid"=false''')
+        customer_ids_to_check = {r["id"] for r in active_rows if r["id"] not in family_managed}
+    elif seen_customer_ids and previous_snapshot:
+        prev_rows = _rows(db, 'SELECT DISTINCT "customerId" AS id FROM public."Invoice" WHERE "snapshotId"=:sid', {"sid": previous_snapshot["id"]})
+        customer_ids_to_check = {r["id"] for r in prev_rows}
+
+    for cid in customer_ids_to_check:
+        seen = seen_invoice_numbers.get(cid, set())
+        if not seen and cid in seen_customer_ids:
+            continue
+        if not seen and cid not in seen_customer_ids and len(seen_customer_ids) < 3:
+            # A customer wholly absent from a small upload is not enough evidence.
+            continue
+        missing = _rows(db, '''SELECT id,"outstandingAmount" AS outstanding FROM public."Invoice"
+            WHERE "customerId"=:cid AND "isPaid"=false AND lower("invoiceNumber")<>ALL(:seen)''',
+            {"cid": cid, "seen": list(seen)})
+        for inv in missing:
+            outstanding = Decimal(str(inv["outstanding"] or 0))
+            if outstanding > Decimal("0.01"):
+                # The current outstanding balance is the amount that becomes paid
+                # when the invoice disappears; prior receipts are already reflected
+                # in that balance and must not be subtracted a second time.
+                to_pay = outstanding
+                if to_pay > Decimal("0.01"):
+                    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+                        VALUES (:id,:amount,:dt,CAST('SNAPSHOT_INFERRED' AS public."PaymentSource"),:note,now(),:iid)'''),
+                        {"id": _id(), "amount": to_pay, "dt": as_on,
+                         "note": f"Invoice disappeared in upload dated {as_on.isoformat()} — inferred as paid [snapshot:{snapshot_id}]", "iid": inv["id"]})
+                    inferred_payments += 1
+                db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:iid'), {"iid": inv["id"]})
+                disappeared_invoices += 1
+        _recalc_customer_paid(db, cid)
+
+    for cid in seen_customer_ids:
+        _recalc_customer_paid(db, cid)
+    db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
+    _audit(db, user, "DATA_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}, inferredPayments={inferred_payments}")
+    db.commit()
+    reconciliation_message = (
+        f"{inferred_payments} payment(s) inferred from balance changes; "
+        f"{disappeared_invoices} disappeared invoice(s) closed."
+    )
+    return {"imported": imported, "skipped": skipped, "failed": len(errors), "reasons": errors[:100],
+            "extraCount": len(extra_columns), "message": reconciliation_message,
+            "inferredPayments": inferred_payments, "disappearedInvoices": disappeared_invoices,
+            "filename": filename, "snapshotId": snapshot_id,
+            "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount,
+                          "outstanding": col_outstanding, "dueDate": col_due_date, "salesman": col_salesman,
+                          "location": col_location, "creditLimit": col_credit_limit}}

@@ -60,16 +60,40 @@ def patch_invoices(body: dict, db: Session = Depends(get_db), user=Depends(_requ
             if not inv: continue
             if not _invoice_visible(db, user, iid): raise HTTPException(404,"Invoice not found")
             if body["isPaid"]:
+                outstanding = Decimal(str(inv.get("outstandingAmount") or 0))
+                placeholder = _one(db, 'SELECT id FROM public."Payment" WHERE "invoiceId"=:iid AND source::text=\'MANUAL\' AND note=\'Marked as paid manually\' LIMIT 1', {"iid": iid})
+                if outstanding > Decimal("0.01") and not placeholder:
+                    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+                        VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": date.today(), "iid": iid})
                 db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'),{"id":iid})
+                db.execute(text('UPDATE public."Customer" SET "isPaid"=true,"updatedAt"=now() WHERE id=:id AND NOT EXISTS (SELECT 1 FROM public."Invoice" WHERE "customerId"=:id AND id<>:iid AND "isPaid"=false)'), {"id": inv["customerId"], "iid": iid})
             else:
-                db.execute(text('UPDATE public."Invoice" SET "isPaid"=false,"updatedAt"=now() WHERE id=:id'),{"id":iid})
+                db.execute(text("""DELETE FROM public.\"Payment\" WHERE \"invoiceId\"=:iid AND source::text='MANUAL' AND note='Marked as paid manually'"""), {"iid": iid})
+                paid = _one(db,'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:iid',{"iid":iid})
+                remaining = max(Decimal("0"), Decimal(str(inv["invoiceAmount"] or 0)) - Decimal(str(paid["total"] or 0)))
+                db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:out,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"out":remaining,"paid":remaining<=Decimal("0.004"),"id":iid})
+                db.execute(text('UPDATE public."Customer" SET "isPaid"=false,"updatedAt"=now() WHERE id=:id'), {"id": inv["customerId"]})
             db.execute(text('INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId") VALUES (:id,:event,:desc,now(),:iid)'),{"id":_id(),"event":"STATUS_UPDATED","desc":f"Marked paid={body['isPaid']} by {user['username'] or user['id']}","iid":iid})
         db.commit(); return {"ok":True,"count":len(ids)}
     iid=body.get("id")
     if not iid: raise HTTPException(400,"Invoice id is required")
     inv=_invoice(db,str(iid))
     if not inv or not _invoice_visible(db, user, iid): raise HTTPException(404,"Invoice not found")
-    fields={"invoiceNumber":"invoiceNumber","invoiceDate":"invoiceDate","dueDate":"dueDate","creditPeriod":"creditPeriod","invoiceAmount":"invoiceAmount","outstandingAmount":"outstandingAmount","daysOverdue":"daysOverdue","isPaid":"isPaid","note":"note","location":"location"}
+    if body.get("isPaid") is True:
+        outstanding = Decimal(str(inv.get("outstandingAmount") or 0))
+        placeholder = _one(db, 'SELECT id FROM public."Payment" WHERE "invoiceId"=:iid AND source::text=\'MANUAL\' AND note=\'Marked as paid manually\' LIMIT 1', {"iid": iid})
+        if outstanding > Decimal("0.01") and not placeholder:
+            db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+                VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": date.today(), "iid": iid})
+        db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'), {"id": iid})
+        db.execute(text('UPDATE public."Customer" SET "isPaid"=true,"updatedAt"=now() WHERE id=:id AND NOT EXISTS (SELECT 1 FROM public."Invoice" WHERE "customerId"=:id AND id<>:iid AND "isPaid"=false)'), {"id": inv["customerId"], "iid": iid})
+    elif body.get("isPaid") is False:
+        db.execute(text("""DELETE FROM public.\"Payment\" WHERE \"invoiceId\"=:iid AND source::text='MANUAL' AND note='Marked as paid manually'"""), {"iid": iid})
+        paid = _one(db,'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:iid',{"iid":iid})
+        remaining = max(Decimal("0"), Decimal(str(inv["invoiceAmount"] or 0)) - Decimal(str(paid["total"] or 0)))
+        db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:out,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'), {"out": remaining,"paid":remaining<=Decimal("0.004"),"id":iid})
+        db.execute(text('UPDATE public."Customer" SET "isPaid"=false,"updatedAt"=now() WHERE id=:id'), {"id": inv["customerId"]})
+    fields={"invoiceNumber":"invoiceNumber","invoiceDate":"invoiceDate","dueDate":"dueDate","creditPeriod":"creditPeriod","invoiceAmount":"invoiceAmount","outstandingAmount":"outstandingAmount","daysOverdue":"daysOverdue","note":"note","location":"location"}
     sets=[]; params={"id":iid}
     for k,col in fields.items():
         if k in body: sets.append(f'"{col}"=:{k}'); params[k]=body[k]

@@ -4,7 +4,7 @@ import DailyTab from './DailyTab';
 import MonthlyTab from './MonthlyTab';
 export default function ForecastPage() {
     const [tab, setTab] = useState('daily');
-    return (<div className="p-4 md:p-5 flex flex-col gap-4 h-full overflow-hidden bg-[#f4f3ef]">
+    return (<div className="forecast-page p-4 md:p-5 flex flex-col gap-4 h-full overflow-hidden bg-[#f4f3ef]">
       <div className="shrink-0">
         <h2 className="text-[15px] font-semibold text-gray-900">Forecast</h2>
       </div>

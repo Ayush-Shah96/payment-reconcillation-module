@@ -84,3 +84,279 @@ html.dark aside[data-no-invert] > div:last-child {
 th {
   text-align: center !important;
 }
+
+/* Mobile layout improvements: preserve the existing desktop experience. */
+@media (max-width: 767px) {
+  html, body, #root {
+    min-height: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  .mobile-app-sidebar {
+    width: min(84vw, 280px) !important;
+    box-shadow: 12px 0 30px rgba(0, 0, 0, 0.2);
+  }
+
+  .app-main {
+    min-height: 0;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app-main > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .app-main > div.h-full.overflow-hidden {
+    height: auto !important;
+    min-height: 100%;
+    overflow: visible !important;
+  }
+
+  .app-main .grid-cols-4:not(.keep-mobile-columns),
+  .app-main .grid-cols-5:not(.keep-mobile-columns),
+  .app-main .grid-cols-6:not(.keep-mobile-columns) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .app-main .grid-cols-3:not(.forecast-summary):not(.keep-mobile-columns) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .app-main input,
+  .app-main select,
+  .app-main textarea {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .app-main button {
+    touch-action: manipulation;
+  }
+
+  .app-main img,
+  .app-main video {
+    max-width: 100%;
+  }
+
+  .app-main .overflow-x-auto {
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app-main .overflow-x-auto > table {
+    min-width: 620px;
+  }
+
+  .forecast-page {
+    padding: 12px !important;
+    height: auto !important;
+    min-height: 100%;
+    overflow: visible !important;
+  }
+
+  .forecast-page > .flex.gap-1 {
+    width: 100%;
+  }
+
+  .forecast-page > .flex.gap-1 button {
+    flex: 1;
+    white-space: nowrap;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .forecast-daily {
+    height: auto !important;
+  }
+
+  .forecast-daily-header {
+    align-items: stretch;
+  }
+
+  .forecast-daily-header > div:last-child {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .forecast-daily-header .grid-cols-3 {
+    flex: 1;
+    min-width: 0;
+    gap: 4px;
+    padding: 5px 6px;
+  }
+
+  .forecast-daily-header .grid-cols-3 span {
+    font-size: 9px;
+    white-space: nowrap;
+  }
+
+  .forecast-daily .px-4.py-3 {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .forecast-calendar {
+    flex: none !important;
+    overflow: hidden;
+  }
+
+  .forecast-calendar-head,
+  .forecast-week-row {
+    grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  }
+
+  .forecast-week-total {
+    display: none !important;
+  }
+
+  .forecast-week-row {
+    min-height: 78px;
+  }
+
+  .forecast-day-cell {
+    flex-direction: column !important;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 4px 1px;
+    min-height: 78px;
+  }
+
+  .forecast-day-number {
+    width: 100% !important;
+    flex: none !important;
+    min-height: 19px;
+    font-size: 16px !important;
+  }
+
+  .forecast-day-values {
+    width: 100% !important;
+    flex: 1;
+    min-height: 34px;
+    padding: 1px 0 !important;
+    gap: 2px !important;
+  }
+
+  .forecast-day-values > div {
+    min-height: 13px;
+  }
+
+  .forecast-day-values span {
+    font-size: 9px !important;
+    line-height: 1.1 !important;
+    max-width: 100%;
+  }
+
+  .forecast-month-picker {
+    padding: 7px;
+    gap: 5px;
+  }
+
+  .forecast-month-picker > button:first-child,
+  .forecast-month-picker > button:last-of-type {
+    display: none;
+  }
+
+  .forecast-month-picker > div:first-of-type {
+    overflow-x: auto;
+    min-width: 0;
+    scroll-snap-type: x proximity;
+  }
+
+  .forecast-month-picker > div:first-of-type > button {
+    scroll-snap-align: center;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .forecast-summary {
+    gap: 6px;
+  }
+
+  .forecast-summary > div {
+    padding: 9px 7px;
+  }
+
+  .forecast-summary > div p:last-child {
+    font-size: 9px;
+    line-height: 1.2;
+  }
+
+  .forecast-chart {
+    overflow-x: auto;
+  }
+
+  .forecast-chart > div {
+    min-width: 420px;
+  }
+}
+
+@media (max-width: 767px) {
+  .whatsapp-modal,
+  .email-modal {
+    padding: 8px !important;
+    align-items: stretch !important;
+  }
+
+  .whatsapp-modal-card,
+  .email-modal-card {
+    width: 100% !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 16px) !important;
+    min-height: 0;
+    border-radius: 12px !important;
+  }
+
+  .whatsapp-modal-content,
+  .email-modal-content {
+    flex-direction: column !important;
+    min-height: 0;
+  }
+
+  .whatsapp-invoice-panel,
+  .email-invoice-panel {
+    width: 100% !important;
+    max-height: 124px;
+    min-height: 100px;
+    flex: 0 0 auto !important;
+    border-right: 0 !important;
+    border-bottom: 1px solid #e0ddd4;
+    overflow-y: auto;
+  }
+
+  .whatsapp-invoice-panel > div:nth-child(2) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+  }
+
+  .whatsapp-message-panel,
+  .email-compose-panel {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 12px !important;
+  }
+
+  .email-compose-panel > .grid.grid-cols-2 {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .email-compose-panel [contenteditable="true"] {
+    max-height: 36vh !important;
+    overflow: auto;
+  }
+
+  .whatsapp-modal-card > .px-5,
+  .email-modal-card > .px-5 {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+}

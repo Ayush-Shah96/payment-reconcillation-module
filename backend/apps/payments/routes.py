@@ -9,6 +9,10 @@ def list_payments(request: Request, db: Session = Depends(get_db), user=Depends(
     q=request.query_params
     page=max(1,int(q.get("page","1") or 1)); page_size=max(1,min(100000,int(q.get("pageSize","200") or 200)))
     clauses=[]; params={"limit":page_size,"offset":(page-1)*page_size}
+    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
+    if scope_sql != "TRUE":
+        clauses.append(scope_sql)
+        params.update(scope_params)
     if q.get("invoiceId"): clauses.append('p."invoiceId"=:iid'); params["iid"]=q.get("invoiceId")
     if q.get("customerId"): clauses.append('i."customerId"=:cid'); params["cid"]=q.get("customerId")
     if q.get("source"): clauses.append('p.source::text=:source'); params["source"]=q.get("source")
@@ -28,12 +32,15 @@ def list_payments(request: Request, db: Session = Depends(get_db), user=Depends(
     summary_clauses=[]; summary_params={}
     if q.get("invoiceId"): summary_clauses.append('p."invoiceId"=:iid'); summary_params["iid"]=q.get("invoiceId")
     if q.get("customerId"): summary_clauses.append('i."customerId"=:cid'); summary_params["cid"]=q.get("customerId")
+    if scope_sql != "TRUE":
+        summary_clauses.append(scope_sql)
+        summary_params.update(scope_params)
     summary_where=('WHERE '+' AND '.join(summary_clauses)) if summary_clauses else ''
     summary=_one(db,f'''SELECT COALESCE(SUM(p.amount),0) AS total,
         COUNT(*) FILTER (WHERE p.source::text='MANUAL') AS manual,
         COUNT(*) FILTER (WHERE p.source::text='SNAPSHOT_INFERRED') AS inferred,
         COUNT(*) FILTER (WHERE p.source::text='FILE_UPLOAD') AS imported
-        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" {summary_where}''',summary_params)
+        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" JOIN public."Customer" c ON c.id=i."customerId" {summary_where}''',summary_params)
     return {"payments":rows,"data":rows,"total":total,"page":page,"pageSize":page_size,"totalPages":(total+page_size-1)//page_size,
             "summary":{"totalReceived":_num(summary["total"]),"manualCount":int(summary["manual"] or 0),
                        "inferredCount":int(summary["inferred"] or 0),"importedCount":int(summary["imported"] or 0)}}
@@ -43,7 +50,7 @@ def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_requ
     iid=body.get("invoiceId") or body.get("invoice_id"); amount=Decimal(str(body.get("amount") or 0))
     if not iid or amount<=0: raise HTTPException(400,"invoiceId and a positive amount are required")
     inv=_invoice(db,str(iid))
-    if not inv: raise HTTPException(404,"Invoice not found")
+    if not inv or not _invoice_visible(db, user, str(iid)): raise HTTPException(404,"Invoice not found")
     pid=_id(); payment_date=body.get("paymentDate") or date.today().isoformat()
     db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
         VALUES (:id,:amount,:date,CAST(:source AS public."PaymentSource"),:note,now(),:iid)'''),
@@ -53,6 +60,8 @@ def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_requ
     db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":remaining,"paid":remaining<=0,"id":iid})
     db.execute(text('INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId") VALUES (:id,\'PAYMENT_RECORDED\',:d,now(),:iid)'),{"id":_id(),"d":f"Payment {amount} recorded","iid":iid})
     db.execute(text('INSERT INTO public."Action" (id,type,status,description,"createdAt","updatedAt","customerId","performedById") VALUES (:id,\'PAYMENT_RECORDED\',\'DONE\',:description,now(),now(),:cid,:uid)'),{"id":_id(),"description":f"Payment of {amount} recorded for invoice {inv['invoiceNumber']}","cid":inv["customerId"],"uid":user["id"]})
+    open_rows = _one(db, 'SELECT COUNT(*) AS n FROM public."Invoice" WHERE "customerId"=:cid AND "isPaid"=false', {"cid": inv["customerId"]})
+    db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:cid'), {"paid": int(open_rows["n"] or 0) == 0, "cid": inv["customerId"]})
     _audit(db,user,"PAYMENT_RECORDED",f"Invoice {iid}, amount {amount}"); db.commit()
     return {"id":pid,"invoiceId":iid,"amount":float(amount),"paymentDate":payment_date,"source":body.get("source") or "MANUAL","note":body.get("note")}
 
@@ -66,12 +75,15 @@ async def delete_payments(request: Request, db: Session = Depends(get_db), user=
             ids=[]
     ids=[str(x) for x in ids if x]
     if not ids: raise HTTPException(400,"Missing ids")
-    rows=_rows(db,'SELECT id,amount,"invoiceId" AS iid FROM public."Payment" WHERE id=ANY(:ids)',{"ids":ids})
+    rows=_rows(db,'SELECT p.id,p.amount,p."invoiceId" AS iid,i."customerId" AS cid FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" WHERE p.id=ANY(:ids)',{"ids":ids})
     if not rows: raise HTTPException(404,"No payments found")
+    if any(not _invoice_visible(db, user, str(p["iid"])) for p in rows): raise HTTPException(404,"Payment not found")
     for p in rows:
         db.execute(text('DELETE FROM public."Payment" WHERE id=:id'),{"id":p["id"]})
         sums=_one(db,'SELECT COALESCE(SUM(amount),0) AS n FROM public."Payment" WHERE "invoiceId"=:iid',{"iid":p["iid"]})
         inv=_one(db,'SELECT "invoiceAmount" AS amount FROM public."Invoice" WHERE id=:iid',{"iid":p["iid"]})
         outstanding=max(Decimal("0"),Decimal(str(inv["amount"] or 0))-Decimal(str(sums["n"] or 0)))
         db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":outstanding,"paid":outstanding<=0,"id":p["iid"]})
+        remaining_customer = _one(db, 'SELECT COUNT(*) FILTER (WHERE "isPaid"=false) AS n FROM public."Invoice" WHERE "customerId"=:cid', {"cid": p["cid"]})
+        db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:id'), {"paid": int(remaining_customer["n"] or 0) == 0, "id": p["cid"]})
     db.commit(); return {"success":True,"deleted":len(rows)}

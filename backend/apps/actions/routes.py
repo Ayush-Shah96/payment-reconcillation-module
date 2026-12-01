@@ -64,6 +64,9 @@ def actions_summary(request: Request, db: Session = Depends(get_db), user=Depend
 
 @router.post("/actions")
 def create_action(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    customer_id = body.get("customerId")
+    if customer_id and (not _customer(db, str(customer_id)) or not _customer_visible(db, user, str(customer_id))):
+        raise HTTPException(404, "Customer not found")
     typ=body.get('type') or 'NOTE_ADDED'
     allowed={'EMAIL_SENT','WHATSAPP_SENT','PAYMENT_RECORDED','COMMITMENT_RECORDED','NOTE_ADDED','SNOOZED','UNSNOOZED','MARKED_PAID','MARKED_UNPAID','AUTO_EMAIL_DUE','AUTO_EMAIL_FOLLOWUP','AUTO_EMAIL_SREP15','AUTO_EMAIL_HEAD20','AUTO_EMAIL_WATCHLIST','CUSTOMER_MERGED'}
     if typ not in allowed: raise HTTPException(400,"Unsupported action type")

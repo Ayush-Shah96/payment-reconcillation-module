@@ -12,8 +12,13 @@ def get_settings(db: Session = Depends(get_db), credentials: HTTPAuthorizationCr
         return {r["key"]:r["value"] for r in rows if r["key"] in public_keys}
     payload=decode_token(credentials.credentials)
     uid=str(payload.get("sub") or "")
-    account=_one(db,'SELECT id,"isActive" AS active FROM public."User" WHERE id=:id',{"id":uid})
+    account=_one(db,'SELECT id,role::text AS role,"isActive" AS active FROM public."User" WHERE id=:id',{"id":uid})
     if not account or not account["active"]: raise HTTPException(401,"Unauthorized")
+    # Integration credentials are only returned to administrators. The rest of
+    # the authenticated application still receives the regular display settings.
+    if account["role"] not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"):
+        secret_markers=("secret", "password", "token", "private_key", "client_secret", "api_key")
+        rows=[r for r in rows if not any(marker in r["key"].lower() for marker in secret_markers)]
     return {r["key"]:r["value"] for r in rows}
 
 @router.post("/settings")
