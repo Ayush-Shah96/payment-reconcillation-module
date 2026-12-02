@@ -1,3 +1,4 @@
+
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
 SQLAlchemy==2.0.40
@@ -7,11 +8,8 @@ pydantic-settings==2.8.1
 python-multipart==0.0.20
 openpyxl==3.1.5
 bcrypt==4.3.0
-alembic==1.15.2  # installed only so the disabled migration tripwire gives a clear error
+alembic==1.15.2
 xlrd==2.0.1
-
-
-asyncpg==1.0.0
-
+asyncpg==0.30.0
 pytest==8.3.5
 httpx==0.28.1
