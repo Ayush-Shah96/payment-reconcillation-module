@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useDebounce } from '@/lib/useDebounce';
-import { formatCurrency, formatDate } from '@/lib/utils';
+import { formatCurrency, formatDate, todayISO } from '@/lib/utils';
 import { fetchJson } from '@/lib/http';
 import { exportToExcel } from '@/lib/excel';
 import { useToast } from '@/lib/toast';
@@ -18,8 +18,8 @@ export default function PaymentsPage() {
     const [loading, setLoading] = useState(true);
     const [showForm, setShowForm] = useState(false);
     const [selectedCustomerId, setSelectedCustomerId] = useState('');
-    const [form, setForm] = useState({ invoiceId: '', amount: '', paymentDate: new Date().toISOString().split('T')[0], note: '' });
-    const defaultDate = new Date().toISOString().split('T')[0];
+    const [form, setForm] = useState({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
+    const defaultDate = todayISO();
     const [saving, setSaving] = useState(false);
     const [search, setSearch] = useState('');
     const debouncedSearch = useDebounce(search, 400);
@@ -142,7 +142,7 @@ export default function PaymentsPage() {
         setShowForm(false);
         setSelectedCustomerId('');
         setDupWarning(false);
-        setForm({ invoiceId: '', amount: '', paymentDate: new Date().toISOString().split('T')[0], note: '' });
+        setForm({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
         toast(`Payment split across invoices (FIFO)${remaining > 0 ? ` — ₹${remaining.toFixed(2)} unallocated` : ''}`);
         await loadPayments(1);
         // Reload invoices too so customer totals are fresh
@@ -170,7 +170,7 @@ export default function PaymentsPage() {
         setShowForm(false);
         setSelectedCustomerId('');
         const savedForm = { ...form };
-        setForm({ invoiceId: '', amount: '', paymentDate: new Date().toISOString().split('T')[0], note: '' });
+        setForm({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
         loadPayments(1);
         toastWithUndo('Payment recorded', async () => {
             const res = await fetch(`/api/payments?invoiceId=${savedForm.invoiceId}`);

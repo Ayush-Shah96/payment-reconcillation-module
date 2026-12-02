@@ -27,6 +27,16 @@ export function formatDate(date) {
     const yy = String(d.getFullYear()).slice(-2);
     return `${dd}-${mmm}-${yy}`;
 }
+// Business dates are defined in IST (matches BUSINESS_TIMEZONE on the backend).
+// Do not derive date-only strings with toISOString(): it returns the UTC date,
+// which is the previous day between 00:00 and 05:30 IST.
+export const BUSINESS_TIMEZONE = 'Asia/Kolkata';
+export function todayISO(date = new Date()) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: BUSINESS_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+export function addDaysISO(days, date = new Date()) {
+    return todayISO(new Date(date.getTime() + days * 86400000));
+}
 // TO mails: prefer the new `toMails` array, then legacy `emails`, then email1/2/3.
 export function getCustomerEmails(c) {
     if (!c)

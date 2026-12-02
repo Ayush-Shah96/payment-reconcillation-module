@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/apiFetch';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useToast } from '@/lib/toast';
 function fmtNum(n, unit) {
@@ -9,14 +10,15 @@ function fmtNum(n, unit) {
     return n.toLocaleString('en-IN');
 }
 function rawNum(n) {
-    return n.toLocaleString('en-IN');
+    return n == null ? '' : n.toLocaleString('en-IN');
 }
-const DEFAULT_SETTINGS = { prepayTreatment: 'zero', avgFactor: 50, displayUnit: 'lakh', weekStartDay: 'sunday' };
+const DEFAULT_SETTINGS = { displayUnit: 'lakh', weekStartDay: 'sunday' };
 const WEEKEND_STRIPE = {
     backgroundImage: 'repeating-linear-gradient(45deg, transparent, transparent 4px, rgba(0,0,0,0.025) 4px, rgba(0,0,0,0.025) 8px)',
 };
 export default function DailyTab() {
     const [data, setData] = useState([]);
+    const [meta, setMeta] = useState(null);
     const [savedSettings, setSavedSettings] = useState(DEFAULT_SETTINGS);
     const [draftSettings, setDraftSettings] = useState(DEFAULT_SETTINGS);
     const [currentMonth, setCurrentMonth] = useState(() => new Date().getMonth());
@@ -58,11 +60,12 @@ export default function DailyTab() {
         setLoading(true);
         setLoadError('');
         try {
-            const res = await fetch(`/api/forecast/daily?month=${monthStr}`, { cache: 'no-store' });
+            const res = await apiFetch(`/api/forecast/daily?month=${monthStr}`, { cache: 'no-store' });
             const json = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(json.detail || json.error || `Forecast request failed (${res.status})`);
             if (!Array.isArray(json.days)) throw new Error('Daily forecast response was invalid.');
             setData(json.days);
+            setMeta(json.meta || null);
             if (json.settings) {
                 setSavedSettings({ ...DEFAULT_SETTINGS, ...json.settings });
                 setDraftSettings({ ...DEFAULT_SETTINGS, ...json.settings });
@@ -74,17 +77,20 @@ export default function DailyTab() {
         }
     }, [monthStr]);
     useEffect(() => { load(); }, [load]);
+    useEffect(() => {
+        const onFocus = () => load();
+        window.addEventListener('focus', onFocus);
+        return () => window.removeEventListener('focus', onFocus);
+    }, [load]);
     const settingsDirty = JSON.stringify(draftSettings) !== JSON.stringify(savedSettings);
     async function saveSettings() {
         setSaving(true);
         try {
             const entries = [
-                { key: 'forecast_prepay_treatment', value: draftSettings.prepayTreatment },
-                { key: 'forecast_avg_factor', value: String(draftSettings.avgFactor) },
                 { key: 'forecast_display_unit', value: draftSettings.displayUnit },
                 { key: 'forecast_week_start_day', value: draftSettings.weekStartDay },
             ];
-            const responses = await Promise.all(entries.map(e => fetch('/api/forecast/daily', {
+            const responses = await Promise.all(entries.map(e => apiFetch('/api/forecast/daily', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(e),
@@ -153,6 +159,7 @@ export default function DailyTab() {
     const isCurrentMonth = currentMonth === now.getMonth() && currentYear === now.getFullYear();
     return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
+      {meta?.latestRunDate && (<div className="text-[11px] text-gray-500 forecast-run-caption">Forecast run dated {meta.latestRunDate} · Excel: {meta.customersWithExcel} customers · last 90 days: {meta.customersWithRecent} · default: {meta.customersUsingDefault}</div>)}
       {/* Header row: month nav (left) | legend + monthly totals (right) | gear (far right) */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 forecast-daily-header">
         <div className="flex items-center gap-2">
@@ -192,32 +199,8 @@ export default function DailyTab() {
 
       {/* Settings panel */}
       {showSettings && (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm shrink-0 divide-y divide-[#f0efe9]">
-          {/* Prepayment treatment */}
-          <div className="px-4 py-3 flex items-center justify-between">
-            <div>
-              <p className="text-[12.5px] font-medium text-gray-900">Prepayment treatment</p>
-              <p className="text-[11px] text-gray-400">How to count prepayments (negative latency days)</p>
-            </div>
-            <div className="flex items-center gap-2 bg-[#f4f3ef] rounded-lg p-0.5">
-              <button onClick={() => setDraftSettings(s => ({ ...s, prepayTreatment: 'zero' }))} className={`px-3 py-1 text-[12px] font-medium rounded-md transition-all ${draftSettings.prepayTreatment === 'zero' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-                Treat as 0
-              </button>
-              <button onClick={() => setDraftSettings(s => ({ ...s, prepayTreatment: 'negative' }))} className={`px-3 py-1 text-[12px] font-medium rounded-md transition-all ${draftSettings.prepayTreatment === 'negative' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-                Keep negative
-              </button>
-            </div>
-          </div>
-
-          {/* Avg Factor */}
-          <div className="px-4 py-3 flex items-center justify-between">
-            <div>
-              <p className="text-[12.5px] font-medium text-gray-900">Average Factor</p>
-              <p className="text-[11px] text-gray-400">Global % applied to customers with no payment history</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <input type="range" min="0" max="100" step="5" value={draftSettings.avgFactor} onChange={e => setDraftSettings(s => ({ ...s, avgFactor: parseInt(e.target.value) || 0 }))} className="w-28 accent-[#1b4f99]"/>
-              <span className="w-10 text-right text-[13px] font-semibold text-gray-800 tabular-nums">{draftSettings.avgFactor}%</span>
-            </div>
+          <div className="px-4 py-3 bg-blue-50/70 text-[11px] leading-5 text-blue-900">
+            Payment behaviour comes only from the imported Customer Avg Payment Date Excel file. Expected collection date = Invoice Date + Excel average days-to-pay. This preserves early-payment patterns. Customers without a usable Excel value use a 15-day delay after due date. Actual payment records are used only for Collected totals.
           </div>
 
           {/* Display unit */}
@@ -311,16 +294,16 @@ export default function DailyTab() {
                     const ringCls = today ? 'ring-2 ring-[#1b4f99] ring-inset z-10' : '';
                     return (<div key={di} className={`forecast-day-cell flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
                       {/* Date — left half */}
-                      <div className={`forecast-day-number w-1/2 flex flex-col items-center justify-center gap-1 font-extrabold leading-none
-                        ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`}>
-                        <span style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>{parseInt(dd.date.slice(-2))}</span>
-                        <span className="forecast-variance font-semibold" title="Collected versus forecast">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(0)}%` : '—'}</span>
+                      <div className={`forecast-day-number w-1/2 flex items-center justify-center font-extrabold leading-none
+                        ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`} style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>
+                        {parseInt(dd.date.slice(-2))}
                       </div>
-                      {/* Due, Forecast and Collected are stacked beside the date. */}
+                      {/* All three measures are shown for every date. */}
                       <div className="forecast-day-values w-1/2 flex flex-col py-0.5 pr-1 gap-0">
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={`Due: ${rawNum(dd.dueAmount)}`}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : `Forecast: ${rawNum(dd.forecastAmount)}`}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : `Collected: ${rawNum(dd.collectedAmount)}`}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={rawNum(dd.dueAmount)}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
+                        <div className="forecast-variance">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
                       </div>
                     </div>);
                 })}

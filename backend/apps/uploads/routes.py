@@ -577,6 +577,12 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
     db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
     _audit(db, user, "DATA_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}, inferredPayments={inferred_payments}")
     db.commit()
+    from apps.analytics.forecast_runs import create_forecast_run
+    try:
+        forecast_run = create_forecast_run(db, user, trigger="OUTSTANDING_UPLOAD", snapshot_id=snapshot_id)
+    except Exception as exc:  # the upload is already saved; report the forecast failure rather than fail the upload
+        db.rollback()
+        forecast_run = {"error": str(exc)}
     reconciliation_message = (
         f"{inferred_payments} payment(s) inferred from balance changes; "
         f"{disappeared_invoices} disappeared invoice(s) closed."
@@ -584,7 +590,7 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
     return {"imported": imported, "skipped": skipped, "failed": len(errors), "reasons": errors[:100],
             "extraCount": len(extra_columns), "message": reconciliation_message,
             "inferredPayments": inferred_payments, "disappearedInvoices": disappeared_invoices,
-            "filename": filename, "snapshotId": snapshot_id,
+            "filename": filename, "snapshotId": snapshot_id, "forecastRun": forecast_run,
             "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount,
                           "outstanding": col_outstanding, "dueDate": col_due_date, "salesman": col_salesman,
                           "location": col_location, "creditLimit": col_credit_limit}}
@@ -670,4 +676,10 @@ async def upload_customer_average_payment_days(file: UploadFile = File(...),
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
            f"Imported {len(records)} customer average payment-day records")
     db.commit()
-    return {"rows": records, "meta": payload["meta"]}
+    from apps.analytics.forecast_runs import create_forecast_run
+    try:
+        forecast_run = create_forecast_run(db, user, trigger="EXCEL_UPLOAD")
+    except Exception as exc:
+        db.rollback()
+        forecast_run = {"error": str(exc)}
+    return {"rows": records, "meta": payload["meta"], "forecastRun": forecast_run}

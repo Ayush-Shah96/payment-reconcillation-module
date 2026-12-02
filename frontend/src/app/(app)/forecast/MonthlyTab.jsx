@@ -1,10 +1,10 @@
 'use client';
+import { apiFetch } from '@/lib/apiFetch';
 import { useEffect, useState, useRef } from 'react';
 import { formatCurrency } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
 const FORMULA_META = {
-    per_customer: { label: 'Smart Per-Customer', desc: 'Invoice dueDate + customer pay pattern days = expected payment date. If it falls in this month → counted at full outstanding. Explicit commitments for the month also counted. Portfolio avg used for customers with no own history.', color: '#1b4f99' },
-    hist_blend: { label: 'Historical Blend', desc: 'Blends weighted historical average (by outstanding) into the smart forecast. Weight% controls the blend fraction.', color: '#7c3aed' },
+    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using the imported Excel customer average only: Invoice Date + average days-to-pay. Early-payment patterns are preserved. Customers without a usable Excel value use a 15-day delay after due date.', color: '#1b4f99' },
     due_flat: { label: 'Due This Month (Flat)', desc: 'All invoices with dueDate in this month × flat weight. Simple fallback — disable when Smart Per-Customer is ON to avoid double-counting.', color: '#f59e0b' },
     overdue_flat: { label: 'Overdue Balance (Flat)', desc: 'All currently overdue invoices × flat weight. Disable when Smart is ON.', color: '#dc2626' },
     commitments_flat: { label: 'Commitments (Flat)', desc: 'Total committed payment amounts for this month × flat weight. Replaces base if larger.', color: '#16a34a' },
@@ -73,7 +73,7 @@ export default function MonthlyTab() {
         setLoading(true);
         setLoadError('');
         try {
-            const response = await fetch('/api/analytics/forecast', { cache: 'no-store' });
+            const response = await apiFetch('/api/analytics/forecast', { cache: 'no-store' });
             const payload = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(payload.detail || payload.error || `Forecast request failed (${response.status})`);
             if (!payload || !Array.isArray(payload.rows)) throw new Error('Forecast API returned an unexpected response.');
@@ -113,7 +113,7 @@ export default function MonthlyTab() {
         Object.entries(projections).forEach(([k, v]) => { if (v)
             nums[k] = parseFloat(v) || 0; });
         try {
-            const response = await fetch('/api/analytics/forecast', {
+            const response = await apiFetch('/api/analytics/forecast', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ projections: nums }),
             });
@@ -181,17 +181,15 @@ export default function MonthlyTab() {
         parseFloat(projections[d.month] || '0') || 0,
     ]), 1);
     const currentMonthLabel = new Date().toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
-    const currentMonthIndex = forecast.findIndex(row => row.month === currentMonthLabel);
-    const summaryMonths = forecast.slice(currentMonthIndex >= 0 ? currentMonthIndex : 0, (currentMonthIndex >= 0 ? currentMonthIndex : 0) + 3);
-    const totalDue = summaryMonths.reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
-    const totalCollected = summaryMonths.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
-    const totalForecast = summaryMonths.reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
+    const totalDue = filtered.filter(row => row.isFuture || row.month === currentMonthLabel).reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
+    const totalCollected = filtered.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
+    const totalForecast = filtered.filter(row => row.isFuture).reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
     return (<div className="flex flex-col gap-4 min-w-0">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       <div className="grid grid-cols-3 gap-2 forecast-summary">
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">Current and upcoming due</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Expected future collections</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
       </div>
       {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
       <MonthPicker data={forecast} selectedMonths={selectedMonths} toggleMonth={toggleMonth} setSelectedMonths={setSelectedMonths}/>
@@ -353,7 +351,7 @@ function FormulaEditor({ initialCfg, onSaved }) {
     async function save() {
         setSaving(true);
         try {
-            const response = await fetch('/api/analytics/forecast', {
+            const response = await apiFetch('/api/analytics/forecast', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ formulaCfg: cfg }),
             });
@@ -386,7 +384,11 @@ function FormulaEditor({ initialCfg, onSaved }) {
           <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-2.5">Data Components — click to toggle</p>
           <div className="flex gap-2 flex-wrap">
             {cfg.components.map(comp => {
-            const meta = FORMULA_META[comp.key];
+            const meta = FORMULA_META[comp.key] || {
+                label: String(comp.label || comp.key || 'Other component'),
+                desc: 'Saved forecast component from an older configuration.',
+                color: '#64748b',
+            };
             return (<div key={comp.key} className={`flex items-center gap-0 rounded-lg border overflow-hidden transition-all ${comp.enabled ? 'border-transparent shadow-sm' : 'border-[#e0ddd4] opacity-60'}`} style={comp.enabled ? { borderColor: meta.color + '60' } : {}}>
                   <button onClick={() => toggleComponent(comp.key)} title={meta.desc} className="flex items-center gap-2 px-3 py-2 text-[12px] font-medium transition-colors" style={comp.enabled ? { background: meta.color + '15', color: meta.color } : { background: '#f4f3ef', color: '#9ca3af' }}>
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ background: comp.enabled ? meta.color : '#d1d5db' }}/>

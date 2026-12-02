@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
 import { useToast } from '@/lib/toast';
+import { todayISO, addDaysISO } from '@/lib/utils';
 import { CustomerCombobox } from '@/components/CustomerCombobox';
 const isOverdue = (r) => !r.isDone && new Date(r.dueAt) < new Date();
 const isDueToday = (r) => {
@@ -14,7 +15,7 @@ export default function RemindersPage() {
     const [loading, setLoading] = useState(true);
     const [showDone, setShowDone] = useState(false);
     const [addingFor, setAddingFor] = useState('');
-    const defaultDue = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+    const defaultDue = addDaysISO(7);
     const [form, setForm] = useState({ customerId: '', title: '', note: '', dueAt: defaultDue });
     const [saving, setSaving] = useState(false);
     const [filter, setFilter] = useState('all');
@@ -77,7 +78,7 @@ export default function RemindersPage() {
             {reminders.length} total
           </p>
         </div>
-        <button onClick={() => { setAddingFor('new'); setForm(f => ({ ...f, dueAt: new Date().toISOString().split('T')[0] })); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white rounded-lg text-[12px] font-medium transition-colors">
+        <button onClick={() => { setAddingFor('new'); setForm(f => ({ ...f, dueAt: todayISO() })); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white rounded-lg text-[12px] font-medium transition-colors">
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
           New Reminder
         </button>

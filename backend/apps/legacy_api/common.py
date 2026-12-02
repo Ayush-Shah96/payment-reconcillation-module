@@ -18,6 +18,15 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from zoneinfo import ZoneInfo
+
+from config.settings import settings as app_settings
+
+
+def business_today() -> date:
+    """Today's date in the configured business timezone (BUSINESS_TIMEZONE, normally Asia/Kolkata)."""
+    return datetime.now(ZoneInfo(app_settings.business_timezone)).date()
+
 
 from infrastructure.database.session import get_db
 from config.security import create_token, decode_token
@@ -30,7 +39,8 @@ EXPECTED_TABLES = {
     "Commitment", "Customer", "CustomerStaff", "EmailTemplate", "Invoice",
     "InvoiceAudit", "Payment", "Reminder", "ReportConfig", "SalesmanMapping",
     "Session", "Snapshot", "Staff", "User", "UserActionLog",
-    "VerificationToken", "_SalesmenVisibility", "_prisma_migrations",
+    "VerificationToken", "ForecastRun", "ForecastPrediction", "_SalesmenVisibility", "_prisma_migrations",
+    "CollectionsForecastRun", "CollectionsForecastLine",
 }
 
 def _id() -> str:
@@ -89,9 +99,16 @@ def _require_user(request: Request, credentials: HTTPAuthorizationCredentials | 
     # An administrator's signed impersonation cookie may temporarily select a
     # target account while preserving the real bearer token for exit.
     impersonation = request.cookies.get("impersonate_token")
+    payload = None
     if impersonation:
-        payload = decode_token(impersonation)
-    else:
+        # A stale/invalid impersonation cookie must not mask a valid login
+        # bearer token. This can happen when an impersonation session expires
+        # or the browser retains its cookie after a frontend sign-out.
+        try:
+            payload = decode_token(impersonation)
+        except HTTPException:
+            payload = None
+    if payload is None:
         if not credentials:
             raise HTTPException(401, "Unauthorized")
         payload = decode_token(credentials.credentials)
@@ -142,7 +159,7 @@ def _customer_payload(db, c):
         "daysOverdue" AS "daysOverdue","isPaid" AS "isPaid",note,"extraFields" AS "extraFields",location
         FROM public."Invoice" WHERE "customerId"=:cid ORDER BY "dueDate" NULLS LAST,"invoiceDate" DESC''', {"cid": c["id"]})
     total = sum((_num(i["outstandingAmount"]) for i in invoices if not i["isPaid"]), 0.0)
-    overdue = sum((_num(i["outstandingAmount"]) for i in invoices if not i["isPaid"] and i["dueDate"] and i["dueDate"].date() < date.today()), 0.0)
+    overdue = sum((_num(i["outstandingAmount"]) for i in invoices if not i["isPaid"] and i["dueDate"] and i["dueDate"].date() < business_today()), 0.0)
     payments = _rows(db, '''SELECT p.id,p.amount,p."paymentDate" AS "paymentDate",p.source::text AS source,p.note,
         p."invoiceId" AS "invoiceId" FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
         WHERE i."customerId"=:cid ORDER BY p."paymentDate" DESC''', {"cid": c["id"]})

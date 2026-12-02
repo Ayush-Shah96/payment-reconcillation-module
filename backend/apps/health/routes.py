@@ -8,5 +8,5 @@ router = APIRouter(tags=['Health'])
 def schema_health(db: Session = Depends(get_db)):
     rows=_rows(db,"SELECT tablename FROM pg_tables WHERE schemaname='public'")
     actual={r["tablename"] for r in rows}
-    missing=sorted(EXPECTED_TABLES-actual); extra=sorted(actual-EXPECTED_TABLES)
+    optional={"CollectionsForecastRun","CollectionsForecastLine"}; missing=sorted((EXPECTED_TABLES-actual)-optional); extra=sorted(actual-EXPECTED_TABLES)
     return {"ok":not missing and not extra,"expectedTableCount":23,"actualTableCount":len(actual),"missingTables":missing,"extraTables":extra}

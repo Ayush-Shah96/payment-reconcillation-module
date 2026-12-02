@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { safeJson } from '@/lib/http';
 import { useToast } from '@/lib/toast';
+import { todayISO } from '@/lib/utils';
 import { jsPDF } from 'jspdf';
 const REPORTS = [
     { key: 'overdue', label: 'Overdue Invoices', desc: 'All overdue invoices grouped by customer with aging buckets', color: 'border-l-red-500', tag: 'Collections', tagCls: 'bg-red-50 text-red-700 border-red-100' },
@@ -34,8 +35,8 @@ export default function ReportsPage() {
     const [stmtCustomerId, setStmtCustomerId] = useState('');
     const [stmtLoading, setStmtLoading] = useState(false);
     const [companyName, setCompanyName] = useState('Your Company');
-    const defaultFrom = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-    const defaultTo = new Date().toISOString().split('T')[0];
+    const defaultFrom = todayISO().slice(0, 8) + '01';
+    const defaultTo = todayISO();
     const [realisFrom, setRealisFrom] = useState(defaultFrom);
     const [realisTo, setRealisTo] = useState(defaultTo);
     const [realisLoading, setRealisLoading] = useState(false);
@@ -97,7 +98,7 @@ export default function ReportsPage() {
                     setLoading(null);
                     return;
                 }
-                XLSX.writeFile(wb, `Full_Collections_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                XLSX.writeFile(wb, `Full_Collections_Report_${todayISO()}.xlsx`);
                 setLoading(null);
                 return;
             }
@@ -197,7 +198,7 @@ export default function ReportsPage() {
                     ws['!cols'] = [{ wch: 3 }, { wch: 30 }, { wch: 18 }, { wch: 16 }, { wch: 18 }, { wch: 14 }];
                     XLSX.utils.book_append_sheet(wb, ws, srepName.slice(0, 31));
                 }
-                XLSX.writeFile(wb, `SRep_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                XLSX.writeFile(wb, `SRep_Report_${todayISO()}.xlsx`);
                 setLoading(null);
                 return;
             }
@@ -262,7 +263,7 @@ export default function ReportsPage() {
                 ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } }];
                 ws['!cols'] = [{ wch: 30 }, { wch: 18 }, { wch: 18 }, { wch: 18 }];
                 XLSX.utils.book_append_sheet(wb, ws, 'Customer Summary');
-                XLSX.writeFile(wb, `Customer_Summary_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                XLSX.writeFile(wb, `Customer_Summary_${todayISO()}.xlsx`);
                 setLoading(null);
                 return;
             }

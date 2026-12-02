@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
-import { formatCurrency, formatDate } from '@/lib/utils';
+import { formatCurrency, formatDate, todayISO, addDaysISO } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
 import { CustomerCombobox } from '@/components/CustomerCombobox';
 const STATUS_CONFIG = {
@@ -21,7 +21,7 @@ export default function FollowUpPage() {
     const [addingReminder, setAddingReminder] = useState(false);
     const [addingCommitment, setAddingCommitment] = useState(false);
     const [customers, setCustomers] = useState([]);
-    const defaultDue = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
+    const defaultDue = addDaysISO(7);
     const [editingReminder, setEditingReminder] = useState(null);
     const [reminderForm, setReminderForm] = useState({
         customerId: '', title: '', note: '',
@@ -276,11 +276,11 @@ export default function FollowUpPage() {
             <input type="checkbox" checked={showFulfilledCommitments} onChange={e => setShowFulfilledCommitments(e.target.checked)} className="accent-[#1b4f99]"/>
             Fulfilled commitments
           </label>
-          <button onClick={() => { setAddingCommitment(true); setCommitmentForm(f => ({ ...f, promisedDate: new Date().toISOString().split('T')[0] })); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1b4f99] hover:bg-[#163d80] text-white rounded-lg text-[12px] font-medium transition-colors">
+          <button onClick={() => { setAddingCommitment(true); setCommitmentForm(f => ({ ...f, promisedDate: todayISO() })); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1b4f99] hover:bg-[#163d80] text-white rounded-lg text-[12px] font-medium transition-colors">
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
             New Commitment
           </button>
-          <button onClick={() => { setAddingReminder(true); setEditingReminder(null); setReminderForm({ customerId: '', title: '', note: '', triggerType: 'fixed_date', dueAt: new Date().toISOString().split('T')[0], triggerOffset: 0, recurrenceEnabled: false, recurrenceType: 'weekly', recurrenceDaysOfWeek: [], recurrenceDayOfMonth: new Date().getDate(), recurrenceInterval: 1, reminderMode: 'ongoing', reminderEndDate: '' }); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white rounded-lg text-[12px] font-medium transition-colors">
+          <button onClick={() => { setAddingReminder(true); setEditingReminder(null); setReminderForm({ customerId: '', title: '', note: '', triggerType: 'fixed_date', dueAt: todayISO(), triggerOffset: 0, recurrenceEnabled: false, recurrenceType: 'weekly', recurrenceDaysOfWeek: [], recurrenceDayOfMonth: new Date().getDate(), recurrenceInterval: 1, reminderMode: 'ongoing', reminderEndDate: '' }); }} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white rounded-lg text-[12px] font-medium transition-colors">
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
             New Reminder
           </button>

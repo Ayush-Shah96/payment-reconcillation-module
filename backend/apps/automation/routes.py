@@ -96,7 +96,7 @@ def run_automation_preset(body: dict, db: Session = Depends(get_db), user=Depend
         invoices=_rows(db,'SELECT id,"invoiceNumber" AS "invoiceNumber","dueDate" AS "dueDate","outstandingAmount" AS "outstandingAmount","daysOverdue" AS "daysOverdue" FROM public."Invoice" WHERE "customerId"=:cid AND "isPaid"=false',{"cid":customer["id"]})
         eligible=[]
         for inv in invoices:
-            days=(date.today()-inv["dueDate"].date()).days if inv.get("dueDate") else int(inv.get("daysOverdue") or 0)
+            days=(business_today()-inv["dueDate"].date()).days if inv.get("dueDate") else int(inv.get("daysOverdue") or 0)
             inv["days"]=days
             if days>=int(cfg.get("days") or 0): eligible.append(inv)
         if not eligible or not customer.get("email1"): continue
@@ -107,7 +107,7 @@ def run_automation_preset(body: dict, db: Session = Depends(get_db), user=Depend
         values={"CUSTOMER_NAME":customer["name"],"CUSTOMER_EMAIL":customer.get("email1") or "","CUSTOMER_PHONE":customer.get("phone") or "",
             "CUSTOMER_TO_EMAILS":customer.get("email1") or "","CUSTOMER_CC_EMAILS":"","TOTAL_OUTSTANDING_AMOUNT":f"₹{total:,.2f}",
             "OVERDUE_AMOUNT":f"₹{overdue:,.2f}","NOT_DUE_AMOUNT":f"₹{not_due:,.2f}","OUTSTANDING_COUNT":str(len(eligible)),
-            "MAX_DAYS_OVERDUE":str(max_days),"TODAY":date.today().strftime("%d/%m/%Y"),"OUR_COMPANY_NAME":settings_map.get("company_name") or "Your Company"}
+            "MAX_DAYS_OVERDUE":str(max_days),"TODAY":business_today().strftime("%d/%m/%Y"),"OUR_COMPANY_NAME":settings_map.get("company_name") or "Your Company"}
         def merge(template_text):
             out=str(template_text or "")
             aliases={"Company Name":"OUR_COMPANY_NAME","COMPANY_NAME":"OUR_COMPANY_NAME","OUTSTANDING_AMT":"TOTAL_OUTSTANDING_AMOUNT","Outstanding_Amt":"TOTAL_OUTSTANDING_AMOUNT","OVERDUE_AMT":"OVERDUE_AMOUNT","DAYS_OVERDUE":"MAX_DAYS_OVERDUE","Customer_Emails":"CUSTOMER_TO_EMAILS","Customer_CC_Emails":"CUSTOMER_CC_EMAILS"}
@@ -141,7 +141,7 @@ def run_automation_rules(body: dict, db: Session = Depends(get_db), user=Depends
     def condition_value(c,field):
         invs=_rows(db,'SELECT id,"invoiceNumber" AS "invoiceNumber","dueDate" AS "dueDate","invoiceDate" AS "invoiceDate","invoiceAmount" AS "invoiceAmount","outstandingAmount" AS "outstandingAmount","daysOverdue" AS "daysOverdue","isPaid" AS "isPaid" FROM public."Invoice" WHERE "customerId"=:cid',{"cid":c["id"]})
         unpaid=[i for i in invs if not i["isPaid"]]
-        for i in unpaid: i["daysOverdue"]=(date.today()-i["dueDate"].date()).days if i.get("dueDate") else int(i.get("daysOverdue") or 0)
+        for i in unpaid: i["daysOverdue"]=(business_today()-i["dueDate"].date()).days if i.get("dueDate") else int(i.get("daysOverdue") or 0)
         overdue=[i for i in unpaid if i["daysOverdue"]>=0]
         total=sum(_num(i["outstandingAmount"]) for i in unpaid); overdue_total=sum(_num(i["outstandingAmount"]) for i in overdue)
         commitments=_rows(db,'SELECT status::text AS status FROM public."Commitment" WHERE "customerId"=:cid',{"cid":c["id"]})
@@ -214,7 +214,7 @@ def run_automation_rules(body: dict, db: Session = Depends(get_db), user=Depends
                         days=max(1,int(value or 7)); db.execute(text('UPDATE public."Customer" SET "isSnoozed"=true,"snoozedUntil"=:until,"updatedAt"=now() WHERE id=:id'),{"until":datetime.now()+timedelta(days=days),"id":c["id"]})
                         atype="SNOOZED"; desc=f'Custom rule "{rule["name"]}" snoozed {days}d'
                     elif kind=="add_note":
-                        note=(c.get("note") or "")+("\n" if c.get("note") else "")+f'[{date.today().strftime("%d/%m/%Y")}] {value or "Flagged by rule: "+rule["name"]}'
+                        note=(c.get("note") or "")+("\n" if c.get("note") else "")+f'[{business_today().strftime("%d/%m/%Y")}] {value or "Flagged by rule: "+rule["name"]}'
                         db.execute(text('UPDATE public."Customer" SET note=:note,"updatedAt"=now() WHERE id=:id'),{"note":note,"id":c["id"]}); atype="NOTE_ADDED"; desc=f'Custom rule "{rule["name"]}" added a note'
                     elif kind=="mark_paid":
                         db.execute(text('UPDATE public."Invoice" SET "isPaid"=true,"outstandingAmount"=0,"updatedAt"=now() WHERE "customerId"=:id AND "isPaid"=false'),{"id":c["id"]}); atype="MARKED_PAID"; desc=f'Custom rule "{rule["name"]}" marked paid'

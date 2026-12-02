@@ -1,4 +1,4 @@
-"""Collections FastAPI application; uses the original 23-table PostgreSQL DB."""
+"""Collections FastAPI application; uses the existing PostgreSQL schema plus immutable forecast snapshot tables."""
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -69,7 +69,7 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("discounting-option",)
     if path.startswith("/master-data/customer-average-payment-days"):
         return ("upload",)
-    if path.startswith("/analytics/forecast") or path.startswith("/forecast/daily"):
+    if path.startswith("/analytics/forecast") or path.startswith("/forecast/daily") or path.startswith("/forecast/accuracy"):
         return ("forecast",)
     if path.startswith("/customers/credit-limits"):
         return ("credit-limit",)
@@ -129,6 +129,14 @@ async def enforce_user_tab_access(request: Request, call_next):
         return await call_next(request)
 
     token = request.cookies.get("impersonate_token")
+    # Prefer a valid impersonation session, but ignore an expired/corrupt cookie
+    # and fall back to the normal bearer token. Otherwise a stale cookie can
+    # force every authenticated API request to return 401.
+    if token:
+        try:
+            decode_token(token)
+        except HTTPException:
+            token = None
     if not token:
         authorization = request.headers.get("authorization", "")
         if authorization.lower().startswith("bearer "):
@@ -180,9 +188,10 @@ def readiness():
             "Commitment", "Customer", "CustomerStaff", "EmailTemplate", "Invoice",
             "InvoiceAudit", "Payment", "Reminder", "ReportConfig", "SalesmanMapping",
             "Session", "Snapshot", "Staff", "User", "UserActionLog",
-            "VerificationToken", "_SalesmenVisibility", "_prisma_migrations",
+            "VerificationToken", "_SalesmenVisibility", "_prisma_migrations", "CollectionsForecastRun", "CollectionsForecastLine",
         }
-        missing, extra = sorted(expected - actual), sorted(actual - expected)
+        optional = {"CollectionsForecastRun", "CollectionsForecastLine"}  # created on first forecast run
+        missing, extra = sorted((expected - actual) - optional), sorted((actual - expected) - optional)
         if missing or extra:
             raise HTTPException(503, {"database": "connected", "schema": "mismatch", "expectedTableCount": 23,
                                       "actualTableCount": len(actual), "missingTables": missing, "extraTables": extra})

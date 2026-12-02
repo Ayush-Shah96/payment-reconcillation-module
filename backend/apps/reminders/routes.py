@@ -17,7 +17,7 @@ def list_reminders(request: Request, db: Session = Depends(get_db), user=Depends
     rows=_rows(db,f'''SELECT r.id,r.title,r.note,r."dueAt" AS "dueAt",r."isDone" AS "isDone",r."customerId" AS "customerId",
         r."createdById" AS "createdById",r."parentId" AS "parentId",r.recurrence,r."triggerOffset" AS "triggerOffset",r."triggerType" AS "triggerType",c.name AS "customerName"
         FROM public."Reminder" r JOIN public."Customer" c ON c.id=r."customerId" WHERE {' AND '.join(clauses)} ORDER BY r."dueAt" ASC''',params)
-    today=date.today(); enriched=[]
+    today=business_today(); enriched=[]
     for reminder in rows:
         recurrence=_json(reminder.get("recurrence"),{}) or {}; matching=[]
         if reminder.get("triggerType")=="relative_to_due_date" and reminder.get("triggerOffset"):
@@ -111,7 +111,7 @@ def update_reminder(body: dict, db: Session = Depends(get_db), user=Depends(_req
     for k,col in (("title","title"),("note","note"),("dueAt","dueAt"),("isDone","isDone")):
         if k in body: sets.append(f'"{col}"=:{k}'); params[k]=body[k]
     if body.get("isDone") is True and existing["triggerType"]=="relative_to_due_date" and existing.get("triggerOffset"):
-        target=date.today()-timedelta(days=int(existing["triggerOffset"]))
+        target=business_today()-timedelta(days=int(existing["triggerOffset"]))
         ids=[r["id"] for r in _rows(db,'SELECT id FROM public."Invoice" WHERE "customerId"=:cid AND "isPaid"=false AND "dueDate"::date=:target',{"cid":existing["customerId"],"target":target})]
         recurrence=_json(existing.get("recurrence"),{}) or {}
         if recurrence.get("mode")=="ongoing":

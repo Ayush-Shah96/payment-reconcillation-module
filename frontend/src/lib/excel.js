@@ -1,5 +1,6 @@
 // Client-side Excel export utility using SheetJS xlsx for styled output
 import * as XLSX from 'xlsx';
+import { todayISO } from './utils';
 const HDR_STYLE = {
     font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
     fill: { fgColor: { rgb: '18181B' } },
@@ -94,7 +95,7 @@ export function exportToExcel(rows, filename, sheetName = 'Sheet1') {
     const ws = buildSheet(headers, dataRows, colWidths);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
-    XLSX.writeFile(wb, `${filename}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `${filename}_${todayISO()}.xlsx`);
 }
 /** Customer-level summary export — multi-sheet */
 export function exportCustomerReport(title, customers, invoices, filename) {
@@ -120,7 +121,7 @@ export function exportCustomerReport(title, customers, invoices, filename) {
         const odRows = overdueInvs.map((i) => [i.customerName, i.invoiceNumber, i.invoiceDate ? new Date(i.invoiceDate) : null, i.dueDate ? new Date(i.dueDate) : null, i.invoiceAmount, i.outstandingAmount, i.daysOverdue]);
         XLSX.utils.book_append_sheet(wb, buildSheet(['Customer', 'Invoice No.', 'Invoice Date', 'Due Date', 'Invoice Amt', 'Outstanding', 'Days O/D'], odRows, [28, 16, 12, 12, 14, 14, 10]), 'Overdue Only');
     }
-    XLSX.writeFile(wb, `${filename}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `${filename}_${todayISO()}.xlsx`);
 }
 /** Watchlist report — overdue + upcoming due */
 export function exportWatchlistReport(overdueCustomers, overdueInvoices, upcomingInvoices, windowDays) {
@@ -135,5 +136,5 @@ export function exportWatchlistReport(overdueCustomers, overdueInvoices, upcomin
         return [c.name, c.invoiceCount, c.totalOutstanding, c.totalOverdue, c.maxDaysOverdue, pp];
     });
     XLSX.utils.book_append_sheet(wb, buildSheet(custHdrs, custRows, [28, 8, 16, 16, 12, 12]), 'Customer Summary');
-    XLSX.writeFile(wb, `collections-watchlist_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `collections-watchlist_${todayISO()}.xlsx`);
 }

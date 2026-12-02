@@ -1,6 +1,6 @@
 'use client';
 import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
-import { formatCurrency, agingBadgeColor, formatDate } from '@/lib/utils';
+import { formatCurrency, agingBadgeColor, formatDate, todayISO } from '@/lib/utils';
 import { EmailModal } from '@/components/dashboard/EmailModal';
 import { WhatsAppModal } from '@/components/dashboard/WhatsAppModal';
 import { CommitmentModal } from '@/components/dashboard/CommitmentModal';
@@ -275,7 +275,7 @@ export default function MonitoringPage() {
           <div className="border-t border-[#e0ddd4] mt-1 pt-1 px-3 pb-2">
             <p className="text-[10px] text-gray-400 font-semibold uppercase tracking-wide mb-1">Custom date</p>
             <div className="flex gap-1">
-              <input type="date" value={snoozeCustomDate} onChange={(e) => setSnoozeCustomDate(e.target.value)} min={new Date().toISOString().split('T')[0]} className="flex-1 border border-[#c5c2ae] rounded px-2 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99]"/>
+              <input type="date" value={snoozeCustomDate} onChange={(e) => setSnoozeCustomDate(e.target.value)} min={todayISO()} className="flex-1 border border-[#c5c2ae] rounded px-2 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99]"/>
               <button disabled={!snoozeCustomDate} onClick={() => {
                 if (!snoozeCustomDate)
                     return;

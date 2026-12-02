@@ -25,7 +25,7 @@ def actions(request: Request, db: Session = Depends(get_db), user=Depends(_requi
 def actions_summary(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
     if user["role"] not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"): raise HTTPException(403,"Forbidden")
     days=max(1,min(365,int(request.query_params.get("days","7") or 7)))
-    since=date.today()-timedelta(days=days-1)
+    since=business_today()-timedelta(days=days-1)
     active=_rows(db,'SELECT id,name,email,username,alias,role::text AS role FROM public."User" WHERE "isActive"=true')
     summary={}
     def display(u,fallback="Unknown User"):

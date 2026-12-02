@@ -64,7 +64,7 @@ def patch_invoices(body: dict, db: Session = Depends(get_db), user=Depends(_requ
                 placeholder = _one(db, 'SELECT id FROM public."Payment" WHERE "invoiceId"=:iid AND source::text=\'MANUAL\' AND note=\'Marked as paid manually\' LIMIT 1', {"iid": iid})
                 if outstanding > Decimal("0.01") and not placeholder:
                     db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
-                        VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": date.today(), "iid": iid})
+                        VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": business_today(), "iid": iid})
                 db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'),{"id":iid})
                 db.execute(text('UPDATE public."Customer" SET "isPaid"=true,"updatedAt"=now() WHERE id=:id AND NOT EXISTS (SELECT 1 FROM public."Invoice" WHERE "customerId"=:id AND id<>:iid AND "isPaid"=false)'), {"id": inv["customerId"], "iid": iid})
             else:
@@ -84,7 +84,7 @@ def patch_invoices(body: dict, db: Session = Depends(get_db), user=Depends(_requ
         placeholder = _one(db, 'SELECT id FROM public."Payment" WHERE "invoiceId"=:iid AND source::text=\'MANUAL\' AND note=\'Marked as paid manually\' LIMIT 1', {"iid": iid})
         if outstanding > Decimal("0.01") and not placeholder:
             db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
-                VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": date.today(), "iid": iid})
+                VALUES (:id,:amount,:paid_at,CAST('MANUAL' AS public."PaymentSource"),'Marked as paid manually',now(),:iid)'''), {"id": _id(), "amount": outstanding, "paid_at": business_today(), "iid": iid})
         db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'), {"id": iid})
         db.execute(text('UPDATE public."Customer" SET "isPaid"=true,"updatedAt"=now() WHERE id=:id AND NOT EXISTS (SELECT 1 FROM public."Invoice" WHERE "customerId"=:id AND id<>:iid AND "isPaid"=false)'), {"id": inv["customerId"], "iid": iid})
     elif body.get("isPaid") is False:
