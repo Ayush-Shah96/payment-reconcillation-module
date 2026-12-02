@@ -328,6 +328,7 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
     const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(new Set(invoices.map(i => i.id)));
     const selectedInvoices = invoices.filter(i => selectedInvoiceIds.has(i.id));
     const [mode, setMode] = useState('ext');
+    const [isExpanded, setIsExpanded] = useState(false);
     const [attachments, setAttachments] = useState([]);
     const attachRef = useRef(null);
     const [scheduleAt, setScheduleAt] = useState('');
@@ -683,14 +684,19 @@ ${cleanBody}
         }
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-md px-3 py-1.5 text-[12.5px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
-    return (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 backdrop-blur-sm email-modal">
-      <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col email-modal-card">
+    return (<div className={`fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm email-modal ${isExpanded ? 'p-0' : 'p-4'}`}>
+      <div className={`bg-white shadow-2xl flex flex-col email-modal-card ${isExpanded ? 'w-screen h-screen max-w-none max-h-none rounded-none' : 'rounded-xl w-full max-w-4xl max-h-[92vh]'}`}>
         <div className="px-5 py-4 border-b border-[#e0ddd4] flex items-center justify-between shrink-0">
           <div>
             <h2 className="font-semibold text-[14px] text-gray-900">Compose Email</h2>
             <p className="text-[12px] text-gray-500">{customer.name} · Outstanding: {formatCurrency(customer.totalOutstanding)}</p>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none px-1">&times;</button>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setIsExpanded((value) => !value)} title={isExpanded ? 'Restore email window' : 'Expand email to full screen'} aria-label={isExpanded ? 'Restore email window' : 'Expand email to full screen'} className="text-gray-500 hover:text-[#1b4f99] border border-[#e0ddd4] rounded-md px-2 py-1 text-[11px] font-medium">
+              {isExpanded ? 'Restore' : 'Expand'}
+            </button>
+            <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl leading-none px-1">&times;</button>
+          </div>
         </div>
 
         <div className="flex border-b border-[#e0ddd4] shrink-0">
@@ -797,7 +803,7 @@ ${cleanBody}
                 <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Body</label>
                 <span className="text-[11px] text-gray-400">Click to edit directly</span>
               </div>
-              <div contentEditable suppressContentEditableWarning onBlur={(e) => { bodyEditedRef.current = true; commitBody(e.currentTarget.innerHTML); }} className="border border-[#c5c2ae] rounded-md overflow-auto max-h-[350px] bg-white p-4 text-[13px] prose prose-sm max-w-none focus:outline-none focus:ring-2 focus:ring-blue-100" dangerouslySetInnerHTML={{ __html: htmlContent }}/>
+              <div contentEditable suppressContentEditableWarning onBlur={(e) => { bodyEditedRef.current = true; commitBody(e.currentTarget.innerHTML); }} className={`border border-[#c5c2ae] rounded-md overflow-auto ${isExpanded ? 'flex-1 min-h-[320px]' : 'max-h-[350px]'} bg-white p-4 text-[13px] prose prose-sm max-w-none focus:outline-none focus:ring-2 focus:ring-blue-100`} dangerouslySetInnerHTML={{ __html: htmlContent }}/>
               <div className="flex items-center gap-2 mt-2">
               <button onClick={copyHtmlTable} className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors ${copied ? 'bg-green-50 text-green-700 border-green-200' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`}>
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

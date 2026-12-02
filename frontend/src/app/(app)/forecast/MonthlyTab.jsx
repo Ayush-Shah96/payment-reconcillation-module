@@ -181,15 +181,17 @@ export default function MonthlyTab() {
         parseFloat(projections[d.month] || '0') || 0,
     ]), 1);
     const currentMonthLabel = new Date().toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
-    const totalDue = filtered.filter(row => row.isFuture || row.month === currentMonthLabel).reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
-    const totalCollected = filtered.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
-    const totalForecast = filtered.filter(row => row.isFuture).reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
+    const currentMonthIndex = forecast.findIndex(row => row.month === currentMonthLabel);
+    const summaryMonths = forecast.slice(currentMonthIndex >= 0 ? currentMonthIndex : 0, (currentMonthIndex >= 0 ? currentMonthIndex : 0) + 3);
+    const totalDue = summaryMonths.reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
+    const totalCollected = summaryMonths.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
+    const totalForecast = summaryMonths.reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
     return (<div className="flex flex-col gap-4 min-w-0">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       <div className="grid grid-cols-3 gap-2 forecast-summary">
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">Current and upcoming due</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Expected future collections</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">This month + next 2 months</p></div>
       </div>
       {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
       <MonthPicker data={forecast} selectedMonths={selectedMonths} toggleMonth={toggleMonth} setSelectedMonths={setSelectedMonths}/>

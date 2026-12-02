@@ -311,16 +311,16 @@ export default function DailyTab() {
                     const ringCls = today ? 'ring-2 ring-[#1b4f99] ring-inset z-10' : '';
                     return (<div key={di} className={`forecast-day-cell flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
                       {/* Date — left half */}
-                      <div className={`forecast-day-number w-1/2 flex items-center justify-center font-extrabold leading-none
-                        ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`} style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>
-                        {parseInt(dd.date.slice(-2))}
+                      <div className={`forecast-day-number w-1/2 flex flex-col items-center justify-center gap-1 font-extrabold leading-none
+                        ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`}>
+                        <span style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>{parseInt(dd.date.slice(-2))}</span>
+                        <span className="forecast-variance font-semibold" title="Collected versus forecast">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(0)}%` : '—'}</span>
                       </div>
-                      {/* All three measures are shown for every date. */}
+                      {/* Due, Forecast and Collected are stacked beside the date. */}
                       <div className="forecast-day-values w-1/2 flex flex-col py-0.5 pr-1 gap-0">
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={rawNum(dd.dueAmount)}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
-                        <div className="forecast-variance">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={`Due: ${rawNum(dd.dueAmount)}`}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : `Forecast: ${rawNum(dd.forecastAmount)}`}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : `Collected: ${rawNum(dd.collectedAmount)}`}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
                       </div>
                     </div>);
                 })}

@@ -11,11 +11,10 @@ import { NoteModal } from '@/components/dashboard/NoteModal';
 import { exportToExcel, exportCustomerReport } from '@/lib/excel';
 import { useToast } from '@/lib/toast';
 import { confirmMarkPaid } from '@/lib/confirmMarkPaid';
-import { fetchJson } from '@/lib/http';
 
 // Keep the last dashboard payload in memory across route/tab unmounts. This avoids
 // re-downloading thousands of rows when users leave Dashboard and return.
-const DASHBOARD_CACHE_TTL_MS = 60_000;
+const DASHBOARD_CACHE_TTL_MS = 15_000;
 const dashboardPayloadCache = new Map();
 // React StrictMode can start the same effect twice in development. Share the
 // in-flight GET (including its parsed JSON) so duplicate mounts do not download
@@ -334,8 +333,8 @@ export default function DashboardPage() {
     // No longer defaulting dueTill — it was a hidden filter that caused stat card mismatches
     useEffect(() => {
         Promise.all([
-            fetchJson('/api/staff', undefined, []),
-            fetchJson('/api/invoices/salesmen', undefined, []),
+            fetch('/api/staff').then(r => r.ok ? r.json() : []),
+            fetch('/api/invoices/salesmen').then(r => r.ok ? r.json() : []),
         ]).then(([rawStaff, salesmen]) => {
             const staff = Array.isArray(rawStaff) ? rawStaff : [];
             setStaffList(staff);
@@ -649,6 +648,7 @@ export default function DashboardPage() {
             case 'invoiceAmount': return dir * (a.invoiceAmount - b.invoiceAmount);
             case 'outstandingAmount': return dir * (a.outstandingAmount - b.outstandingAmount);
             case 'daysOverdue': return dir * (a.daysOverdue - b.daysOverdue);
+            case 'itemDescription': return dir * getInvoiceItemDescription(a).localeCompare(getInvoiceItemDescription(b));
             default: return 0;
         }
     }
@@ -1286,9 +1286,45 @@ function InvSortIcon({ col, current, dir }) {
         return <span className="text-gray-300 ml-0.5 text-[9px]">↕</span>;
     return <span className="text-[#1b4f99] ml-0.5 font-bold text-[9px]">{dir === 'asc' ? '↑' : '↓'}</span>;
 }
+function getInvoiceItemDescription(inv) {
+    const fields = inv?.extraFields && typeof inv.extraFields === 'object' ? inv.extraFields : {};
+    const wanted = ['item description', 'item desc', 'description', 'product description', 'item name', 'product'];
+    const key = Object.keys(fields).find((name) => wanted.includes(String(name).trim().toLowerCase()));
+    const raw = key ? fields[key] : '';
+    return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+function getInvoiceItemCode(inv) {
+    const fields = inv?.extraFields && typeof inv.extraFields === 'object' ? inv.extraFields : {};
+    const key = Object.keys(fields).find((name) => ['item code', 'itemcode', 'product code', 'sku'].includes(String(name).trim().toLowerCase()));
+    return String(key ? fields[key] ?? '' : '').trim();
+}
 function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWhatsApp, setNoteModal, invSortKey, invSortDir, handleInvSort }) {
+    const [itemFilter, setItemFilter] = useState('');
+    const [itemCodeFilter, setItemCodeFilter] = useState('');
+    const itemCodes = [...new Set(invoices.map(getInvoiceItemCode).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const visibleInvoices = invoices.filter((inv) => {
+        const description = getInvoiceItemDescription(inv).toLowerCase();
+        const code = getInvoiceItemCode(inv).toLowerCase();
+        return (!itemFilter || description.includes(itemFilter.trim().toLowerCase()) || code.includes(itemFilter.trim().toLowerCase()))
+            && (!itemCodeFilter || code === itemCodeFilter.toLowerCase());
+    });
     return (<div className="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-      <table className="w-full text-[13px] min-w-[900px]">
+      <div className="flex flex-wrap items-end gap-2 px-3 py-2 border-b border-[#e0ddd4] bg-white sticky top-0 z-10">
+        <div className="min-w-[220px] flex-1 max-w-md">
+          <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-500 mb-1">Filter by Item / Product</label>
+          <input value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} placeholder="Search item description or code..." className="w-full border border-[#c5c2ae] rounded-md px-2.5 py-1.5 text-[12px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]" />
+        </div>
+        <div className="min-w-[170px]">
+          <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-500 mb-1">Item Code</label>
+          <select value={itemCodeFilter} onChange={(e) => setItemCodeFilter(e.target.value)} className="w-full border border-[#c5c2ae] rounded-md px-2.5 py-1.5 text-[12px] bg-[#f4f3ef]">
+            <option value="">All item codes</option>
+            {itemCodes.map((code) => <option key={code} value={code}>{code}</option>)}
+          </select>
+        </div>
+        {(itemFilter || itemCodeFilter) && <button onClick={() => { setItemFilter(''); setItemCodeFilter(''); }} className="px-3 py-1.5 text-[12px] text-[#1b4f99] hover:underline">Clear item filters</button>}
+        <span className="ml-auto text-[11px] text-gray-500">{visibleInvoices.length} of {invoices.length} invoices</span>
+      </div>
+      <table className="w-full text-[13px] min-w-[1120px]">
         <thead className="sticky top-0 z-10">
           <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
             <th className="text-left px-3 py-2.5 font-semibold text-[10px] uppercase tracking-[0.07em] cursor-pointer select-none transition-colors hover:text-gray-700" onClick={() => handleInvSort('customerName')}>
@@ -1296,6 +1332,9 @@ function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWh
             </th>
             <th className="text-left px-3 py-2.5 font-semibold text-[10px] uppercase tracking-[0.07em] cursor-pointer select-none transition-colors hover:text-gray-700" onClick={() => handleInvSort('invoiceNumber')}>
               Invoice # <InvSortIcon col="invoiceNumber" current={invSortKey} dir={invSortDir}/>
+            </th>
+            <th className="text-left px-3 py-2.5 font-semibold text-[10px] uppercase tracking-[0.07em] cursor-pointer select-none transition-colors hover:text-gray-700 min-w-[260px]" onClick={() => handleInvSort('itemDescription')}>
+              Item / Product <InvSortIcon col="itemDescription" current={invSortKey} dir={invSortDir}/>
             </th>
             <th className="text-center px-3 py-2.5 font-semibold text-[10px] uppercase tracking-[0.07em] cursor-pointer select-none transition-colors hover:text-gray-700" onClick={() => handleInvSort('invoiceDate')}>
               Invoice Date <InvSortIcon col="invoiceDate" current={invSortKey} dir={invSortDir}/>
@@ -1317,9 +1356,13 @@ function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWh
           </tr>
         </thead>
         <tbody className="divide-y divide-[#f0efe9]">
-          {loading ? (<tr><td colSpan={9} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={9} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : invoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
+          {loading ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : visibleInvoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices match the item filters</td></tr>) : visibleInvoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
               <td className="px-3 py-2.5 font-semibold text-gray-900">{inv.customerName}</td>
               <td className="px-3 py-2.5 font-mono text-[11.5px] text-[#1b4f99] bg-blue-50/30">{inv.invoiceNumber}</td>
+              <td className="px-3 py-2.5 text-left min-w-[260px]">
+                <div className="font-medium text-gray-800 whitespace-normal break-words">{getInvoiceItemDescription(inv) || <span className="text-gray-400 italic">Item description unavailable</span>}</div>
+                {getInvoiceItemCode(inv) && <div className="text-[10px] text-gray-500 mt-0.5">Code: {getInvoiceItemCode(inv)}</div>}
+              </td>
               <td className="px-3 py-2.5 text-center text-gray-500 text-[12.5px]">{formatDate(inv.invoiceDate)}</td>
               <td className="px-3 py-2.5 text-center text-gray-500 text-[12.5px]">{formatDate(inv.dueDate)}</td>
               <td className="px-3 py-2.5 text-right text-gray-600 tabular-nums">{formatCurrency(inv.invoiceAmount)}</td>
