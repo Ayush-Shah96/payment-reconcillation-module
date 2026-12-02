@@ -6,3 +6,21 @@ node_modules/
 
 *.json
 
+# Ignore all ZIP files
+*.zip
+
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+var/uploads/
+
+
+node_modules/
+dist/
+.env
+.env.local
+*.log

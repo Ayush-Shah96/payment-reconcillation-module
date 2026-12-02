@@ -11,12 +11,13 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 class Settings(BaseSettings):
     app_name: str = "C9 Corporate"
+    port: int = 8080
     environment: str = "development"
     secret_key: str = "development-only-change-me"
     database_url: str = "postgresql+psycopg://DB_USER:DB_PASSWORD@127.0.0.1:5432/collection"
     access_token_minutes: int = 480
     business_timezone: str = "Asia/Kolkata"
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     upload_dir: str = "./var/uploads"
     smtp_host: str | None = None
     smtp_port: int = 587

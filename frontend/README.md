@@ -11,9 +11,9 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://localhost:3000`.
 
-The Vite development server proxies `/api` to `http://127.0.0.1:8000` by default. Start the Python backend first. The browser calls remain on their original `/api/...` paths.
+The Vite development server proxies `/api` to `http://127.0.0.1:8080` by default. Start the Python backend first. The browser calls remain on their original `/api/...` paths.
 
 ## Authentication compatibility
 

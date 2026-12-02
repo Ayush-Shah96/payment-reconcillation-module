@@ -17,14 +17,15 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: '0.0.0.0',
-      port: 5173,
+      port: 3000,
+      strictPort: true,
       proxy: {
         '/api': {
-          target: env.VITE_BACKEND_ORIGIN || 'http://127.0.0.1:8000',
+          target: env.VITE_BACKEND_ORIGIN || 'http://127.0.0.1:8080',
           changeOrigin: true
         }
       }
     },
-    preview: { host: '0.0.0.0' }
+    preview: { host: '0.0.0.0', port: 3000, strictPort: true }
   };
 });

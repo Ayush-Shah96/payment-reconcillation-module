@@ -1,10 +1,14 @@
 """Collections FastAPI application; uses the original 23-table PostgreSQL DB."""
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings, validate_production_settings
 from infrastructure.database.session import engine
+from config.security import decode_token
+from config.tab_access import TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from sqlalchemy import text
+from urllib.parse import parse_qs
 
 from apps.authentication.routes import router as authentication_router
 from apps.administration.routes import router as administration_router
@@ -46,6 +50,118 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
+
+
+# Requests made by more than one page are granted when at least one of those
+# enabled pages needs the shared endpoint. Page routes themselves are guarded
+# in the frontend; exclusive backend modules are guarded here as well.
+def _api_tab_requirements(path: str, method: str, query: str = ""):
+    for prefix in ("/api/v1", "/api"):
+        if path == prefix or path.startswith(prefix + "/"):
+            path = path[len(prefix):] or "/"
+            break
+
+    if path == "/users/me/tab-access":
+        return None
+    if path == "/users/change-password" or path.startswith("/auth/change-password"):
+        return ("settings",)
+    if path.startswith("/analytics/discounting-option"):
+        return ("discounting-option",)
+    if path.startswith("/master-data/customer-average-payment-days"):
+        return ("upload",)
+    if path.startswith("/analytics/forecast") or path.startswith("/forecast/daily"):
+        return ("forecast",)
+    if path.startswith("/customers/credit-limits"):
+        return ("credit-limit",)
+    if path.startswith(("/customers/directory", "/customers/groups", "/customers/staff")):
+        return ("upload",)
+    if path.startswith("/invoices/extra-fields"):
+        return ("settings",)
+    if path.startswith("/invoices/salesmen"):
+        return ("dashboard", "invoices")
+    if path.startswith("/payments"):
+        return ("payments",)
+    if path.startswith("/upload"):
+        # The legacy upload endpoint handles both master-data files and
+        # payment imports. Keep their permissions distinct by upload type.
+        query_values = parse_qs(query)
+        upload_type = (query_values.get("type") or query_values.get("kind") or ["outstanding"])[0].lower()
+        return ("payments",) if upload_type in ("payment", "payments") else ("upload",)
+    if path.startswith("/reminders/unresolved-count"):
+        return ("follow-up",)
+    if path.startswith("/reminders"):
+        return ("follow-up",)
+    if path.startswith("/commitments"):
+        return ("dashboard", "follow-up")
+    if path.startswith("/users"):
+        return ("settings",)
+    if path.startswith(("/auth/impersonate", "/reset", "/seed", "/admin/reset", "/cron/automations")):
+        return ("settings",)
+    if path.startswith("/workflow/notifications"):
+        return ("follow-up",)
+    if path.startswith("/settings"):
+        return ("settings",) if method not in ("GET", "HEAD") else None
+    if path.startswith("/automation"):
+        return ("settings",)
+    if path.startswith(("/reports", "/report-configs", "/analytics/aging", "/analytics/snapshots", "/snapshots")):
+        return ("forecast", "settings")
+    if path.startswith("/stats"):
+        return ("dashboard",)
+    if path.startswith("/customers"):
+        return ("dashboard", "follow-up", "forecast", "invoices", "credit-limit", "settings")
+    if path.startswith("/invoices"):
+        return ("dashboard", "forecast", "invoices", "payments", "settings")
+    if path.startswith("/staff"):
+        return ("dashboard", "upload", "payments", "settings")
+    if path.startswith("/actions") or path.startswith("/email"):
+        return ("dashboard", "follow-up", "invoices", "payments", "settings")
+    if path.startswith("/templates"):
+        return ("dashboard", "follow-up", "invoices", "payments", "settings")
+    return None
+
+
+@app.middleware("http")
+async def enforce_user_tab_access(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    required_tabs = _api_tab_requirements(request.url.path, request.method, request.url.query)
+    if not required_tabs:
+        return await call_next(request)
+
+    token = request.cookies.get("impersonate_token")
+    if not token:
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            token = authorization.split(" ", 1)[1].strip()
+    # Let the route's normal authentication dependency produce its 401 response
+    # when no session token is supplied.
+    if not token:
+        return await call_next(request)
+
+    try:
+        payload = decode_token(token)
+        user_id = str(payload.get("sub") or "")
+        with engine.connect() as connection:
+            account = connection.execute(
+                text('SELECT id,role::text AS role,"isActive" AS active FROM public."User" WHERE id=:id'),
+                {"id": user_id},
+            ).mappings().first()
+            if not account or not account["active"]:
+                return JSONResponse(status_code=401, content={"detail": "Account is inactive or session has expired"})
+            if account["role"] not in ("SUPER_ADMIN", "SUPERADMIN"):
+                setting = connection.execute(
+                    text('SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1'),
+                    {"key": TAB_ACCESS_SETTING_PREFIX + user_id},
+                ).scalar_one_or_none()
+                tabs = normalize_tab_access(setting)
+                if not any(tabs.get(key, False) for key in required_tabs):
+                    return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    except Exception:
+        # Fail closed for a mapped API when permission state cannot be checked.
+        return JSONResponse(status_code=503, content={"detail": "Unable to verify section access"})
+    return await call_next(request)
 
 @app.get("/api/health", tags=["Health"])
 def health():

@@ -240,7 +240,7 @@ export default function FollowUpPage() {
     const totalPending = pendingCommitments.reduce((s, c) => s + c.amount, 0);
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-y-auto bg-[#f4f3ef]">
       {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2">
+      <div className="followup-kpis grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2">
         <StatCard label="Active Commitments" value={pendingCommitments.length} sub={`${overdueCommitments.length} past due`} borderClass="border-l-blue-500" valueClass="text-blue-700" onClick={() => setCommitmentFilter(f => f === 'PENDING' ? '' : 'PENDING')} active={commitmentFilter === 'PENDING'}/>
         <StatCard label="Total Committed" value={formatCurrency(totalPending)} sub="pending amount" borderClass="border-l-gray-400" valueClass="text-gray-800"/>
         <StatCard label="Broken" value={brokenCommitments.length} sub="needs follow-up" borderClass="border-l-red-500" valueClass="text-red-700" onClick={() => setCommitmentFilter(f => f === 'BROKEN' ? '' : 'BROKEN')} active={commitmentFilter === 'BROKEN'}/>

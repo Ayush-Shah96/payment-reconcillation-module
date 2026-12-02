@@ -360,3 +360,116 @@ th {
     padding-right: 12px !important;
   }
 }
+
+/* Forecast calendar presentation: preserve desktop layout; enable phone landscape mode. */
+.forecast-fullscreen-button { display: none; }
+.forecast-calendar-fullscreen:fullscreen,
+.forecast-calendar-fullscreen:-webkit-full-screen {
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 12px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #f8f8f5 !important;
+  overflow: auto !important;
+  z-index: 2147483000;
+}
+.forecast-fullscreen-close {
+  align-self: flex-end;
+  flex: none;
+  margin: 0 0 8px auto;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: #18181b;
+  color: white;
+  font-size: 12px;
+}
+.forecast-value { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(8px, 1.05vw, 11px); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.forecast-due { color: #dc2626; }
+.forecast-plan { color: #1d4ed8; }
+.forecast-collected { color: #15803d; }
+.forecast-variance { color: #6b7280; font-size: 8px; line-height: 1.1; text-align: center; }
+
+@media (max-width: 767px) {
+  /* Smaller, denser follow-up KPI tiles on phones only. */
+  .followup-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 5px !important;
+  }
+  .followup-kpis > div {
+    min-width: 0;
+    padding: 6px 7px !important;
+    border-left-width: 3px !important;
+    border-radius: 7px !important;
+  }
+  .followup-kpis > div p:first-child {
+    font-size: 7px !important;
+    letter-spacing: .035em !important;
+    line-height: 1.15 !important;
+    margin-bottom: 3px !important;
+  }
+  .followup-kpis > div p:nth-child(2) {
+    font-size: 12px !important;
+  }
+  .followup-kpis > div p:last-child {
+    font-size: 8px !important;
+    margin-top: 3px !important;
+    line-height: 1.1 !important;
+  }
+
+  .forecast-fullscreen-button { display: inline-flex; }
+  .forecast-daily-header > div:last-child { flex-wrap: wrap; }
+  .forecast-daily-header .grid-cols-3 { min-width: 0; }
+  .forecast-calendar-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 12px;
+  }
+  .forecast-calendar {
+    width: 760px !important;
+    min-width: 760px !important;
+    min-height: 390px !important;
+    height: 430px !important;
+    overflow: hidden !important;
+  }
+  .forecast-calendar-head,
+  .forecast-week-row {
+    grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
+  }
+  .forecast-week-total { display: none !important; }
+  .forecast-week-row { min-height: 0 !important; }
+  .forecast-day-cell { min-height: 0 !important; padding: 5px 3px !important; }
+  .forecast-day-number {
+    width: 34% !important;
+    flex: 0 0 34% !important;
+    min-height: 0 !important;
+    font-size: 22px !important;
+  }
+  .forecast-day-values {
+    width: 66% !important;
+    flex: 0 0 66% !important;
+    gap: 1px !important;
+    padding-right: 2px !important;
+  }
+  .forecast-value { font-size: 10px !important; line-height: 1.25 !important; }
+  .forecast-variance { font-size: 8px !important; }
+  .forecast-calendar-fullscreen:fullscreen,
+  .forecast-calendar-fullscreen:-webkit-full-screen {
+    width: 100vw !important;
+    min-width: 100vw !important;
+    height: 100dvh !important;
+    min-height: 100dvh !important;
+    padding: 8px !important;
+    display: flex !important;
+  }
+  .forecast-calendar-fullscreen .forecast-week-row { min-height: 0 !important; }
+  .forecast-calendar-fullscreen .forecast-day-number { font-size: clamp(20px, 4vh, 34px) !important; }
+  .forecast-calendar-fullscreen .forecast-value { font-size: clamp(10px, 1.6vw, 16px) !important; }
+  .forecast-calendar-fullscreen .forecast-variance { font-size: clamp(8px, 1.1vw, 12px) !important; }
+}

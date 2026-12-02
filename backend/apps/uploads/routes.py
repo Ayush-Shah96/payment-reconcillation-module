@@ -588,3 +588,86 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
             "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount,
                           "outstanding": col_outstanding, "dueDate": col_due_date, "salesman": col_salesman,
                           "location": col_location, "creditLimit": col_credit_limit}}
+
+
+@router.get("/master-data/customer-average-payment-days")
+def get_customer_average_payment_days(db: Session = Depends(get_db), user=Depends(_require_user)):
+    row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
+               {"key": "customer_average_payment_days"})
+    payload = _json(row.get("value") if row else None, {}) or {}
+    return {"rows": payload.get("rows", []), "meta": payload.get("meta", {})}
+
+
+@router.post("/master-data/customer-average-payment-days")
+async def upload_customer_average_payment_days(file: UploadFile = File(...),
+                                               db: Session = Depends(get_db),
+                                               user=Depends(_require_user)):
+    filename = (file.filename or "").lower()
+    content = await file.read()
+    if not filename.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
+        raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv file.")
+    if not content:
+        raise HTTPException(400, "The uploaded file is empty.")
+    try:
+        if filename.endswith(".csv"):
+            raw = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+        elif filename.endswith(".xls"):
+            import xlrd
+            wb = xlrd.open_workbook(file_contents=content)
+            ws = wb.sheet_by_index(0)
+            raw = [[ws.cell_value(r, c) for c in range(ws.ncols)] for r in range(ws.nrows)]
+        else:
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+            ws = wb.active
+            raw = [list(row) for row in ws.iter_rows(values_only=True)]
+            wb.close()
+    except Exception as exc:
+        raise HTTPException(400, f"Could not parse the spreadsheet: {exc}") from exc
+    raw = [r for r in raw if r and any(v not in (None, "") for v in r)]
+    if len(raw) < 2:
+        raise HTTPException(400, "No customer rows found in the spreadsheet.")
+    header = [re.sub(r"[^a-z0-9]", "", str(v or "").lower()) for v in raw[0]]
+    customer_idx = next((i for i, v in enumerate(header) if "customer" in v or v in ("name", "customername")), None)
+    days_idx = next((i for i, v in enumerate(header) if "avg" in v and ("day" in v or "pay" in v)), None)
+    if customer_idx is None or days_idx is None:
+        raise HTTPException(400, "Could not identify the Customer and average days-to-pay columns.")
+    records, seen, duplicates, skipped = [], set(), 0, 0
+    for values in raw[1:]:
+        name = str(values[customer_idx] or "").strip() if customer_idx < len(values) else ""
+        if not name or name.strip().lower() in ("total", "total / overall", "overall"):
+            skipped += 1
+            continue
+        raw_days = values[days_idx] if days_idx < len(values) else None
+        try:
+            days = float(raw_days) if raw_days not in (None, "") else None
+        except (TypeError, ValueError):
+            days = None
+        norm_name = name.casefold()
+        duplicate = norm_name in seen
+        if duplicate:
+            duplicates += 1
+        seen.add(norm_name)
+        records.append({"customerName": name, "averageDaysToPay": days, "duplicate": duplicate})
+    if not records:
+        raise HTTPException(400, "No valid customer records were found.")
+    payload = {"rows": records, "meta": {
+        "uploadedAt": datetime.utcnow().isoformat() + "Z",
+        "filename": file.filename,
+        "recordCount": len(records),
+        "duplicateCount": duplicates,
+        "skippedRows": skipped,
+    }}
+    value = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    existing = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=:key LIMIT 1',
+                     {"key": "customer_average_payment_days"})
+    if existing:
+        db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'),
+                   {"value": value, "id": existing["id"]})
+    else:
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'),
+                   {"id": _id(), "key": "customer_average_payment_days", "value": value})
+    _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
+           f"Imported {len(records)} customer average payment-day records")
+    db.commit()
+    return {"rows": records, "meta": payload["meta"]}

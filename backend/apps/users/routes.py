@@ -1,8 +1,84 @@
 """Implemented users API handlers using the original 23-table PostgreSQL schema."""
 from fastapi import APIRouter
+import json
+from config.tab_access import TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Users'])
+
+
+def _may_manage_tab_access(db, actor, target_id):
+    """Enforce the same ownership boundary as user editing."""
+    if actor["role"] not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"):
+        raise HTTPException(403, "Administrator access required")
+    target = _one(db, '''SELECT id,role::text AS role,"createdById" AS creator
+        FROM public."User" WHERE id=:id''', {"id": target_id})
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target["role"] in ("SUPER_ADMIN", "SUPERADMIN"):
+        raise HTTPException(403, "Super Admin accounts always retain full access")
+    if actor["role"] == "ADMIN" and target.get("creator") != actor["id"]:
+        raise HTTPException(403, "You can only manage access for users you created")
+    if target["id"] == actor["id"]:
+        raise HTTPException(403, "You cannot change your own tab access")
+    return target
+
+
+def _get_tab_access(db, target_id, target_role=None):
+    if target_role in ("SUPER_ADMIN", "SUPERADMIN"):
+        return {item["key"]: True for item in TAB_ACCESS_ITEMS}
+    return normalize_tab_access(_setting(db, TAB_ACCESS_SETTING_PREFIX + str(target_id)))
+
+
+@router.get("/users/app-access")
+def list_users_for_app_access(db: Session = Depends(get_db), user=Depends(_require_user)):
+    if user["role"] in ("SUPER_ADMIN", "SUPERADMIN"):
+        clause = 'role::text NOT IN (\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        params = {}
+    elif user["role"] == "ADMIN":
+        clause = '"createdById"=:uid AND role::text NOT IN (\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        params = {"uid": user["id"]}
+    else:
+        raise HTTPException(403, "Administrator access required")
+    return _rows(db, f'''SELECT id,name,username,email,role::text AS role
+        FROM public."User" WHERE {clause} ORDER BY name''', params)
+
+
+@router.get("/users/me/tab-access")
+def get_my_tab_access(db: Session = Depends(get_db), user=Depends(_require_user)):
+    tabs = _get_tab_access(db, user["id"], user["role"])
+    return {"userId": user["id"], "tabs": tabs, "items": list(TAB_ACCESS_ITEMS),
+            "isSuperAdmin": user["role"] in ("SUPER_ADMIN", "SUPERADMIN")}
+
+
+@router.get("/users/{target_id}/tab-access")
+def get_user_tab_access(target_id: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    target = _may_manage_tab_access(db, user, target_id)
+    return {"userId": target["id"], "tabs": _get_tab_access(db, target["id"], target["role"]),
+            "items": list(TAB_ACCESS_ITEMS)}
+
+
+@router.put("/users/{target_id}/tab-access")
+def update_user_tab_access(target_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    target = _may_manage_tab_access(db, user, target_id)
+    submitted = body.get("tabs")
+    if not isinstance(submitted, dict):
+        raise HTTPException(400, "A tabs permission object is required")
+    tabs = normalize_tab_access(submitted)
+    key = TAB_ACCESS_SETTING_PREFIX + str(target["id"])
+    value = json.dumps(tabs, separators=(",", ":"))
+    existing = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": key})
+    if existing:
+        db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'),
+                   {"value": value, "id": existing["id"]})
+    else:
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'),
+                   {"id": _id(), "key": key, "value": value})
+    enabled = [item["label"] for item in TAB_ACCESS_ITEMS if tabs[item["key"]]]
+    _audit(db, user, "USER_TAB_ACCESS_UPDATED", f"Updated tab access for {target['id']}: {', '.join(enabled) or 'no tabs'}")
+    db.commit()
+    return {"success": True, "userId": target["id"], "tabs": tabs}
+
 
 @router.get("/users")
 def list_users(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):

@@ -122,13 +122,19 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
             invoices = _rows(db, '''SELECT i.id,i."customerId" AS "customerId",i."dueDate" AS "dueDate",
                 i."outstandingAmount" AS outstanding FROM public."Invoice" i
                 WHERE i."customerId"=ANY(:ids) AND i."isPaid"=false''', {"ids": customer_ids})
-            payments = _rows(db, '''SELECT p.amount,p."paymentDate" AS "paymentDate",
-                i."customerId" AS "customerId",p."invoiceId" AS "invoiceId"
-                FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
-                WHERE i."customerId"=ANY(:ids)''', {"ids": customer_ids})
             commitments = _rows(db, '''SELECT "customerId" AS "customerId","invoiceId" AS "invoiceId",
                 amount,"promisedDate" AS "promisedDate" FROM public."Commitment"
                 WHERE "customerId"=ANY(:ids) AND status::text IN ('PENDING','PARTIAL','FULFILLED')''', {"ids": customer_ids})
+        # Historical collections must include every payment in the caller's
+        # visible customer scope, including customers now marked fully paid.
+        # Do not nest this under `if customer_ids`: a portfolio with no currently
+        # unpaid customers can still have valid collected history.
+        payments = _rows(db, f'''SELECT p.amount,p."paymentDate" AS "paymentDate",
+            i."customerId" AS "customerId",p."invoiceId" AS "invoiceId"
+            FROM public."Payment" p
+            JOIN public."Invoice" i ON i.id=p."invoiceId"
+            JOIN public."Customer" c ON c.id=i."customerId"
+            WHERE {scope_sql}''', scope_params)
 
     setting_rows = _rows(db, 'SELECT key,value FROM public."AppSetting" WHERE key IN (\'analytics_projections\',\'forecast_formula\')')
     setting_map = {r["key"]: _json(r.get("value"), {}) for r in setting_rows}
@@ -337,6 +343,167 @@ def save_analytics_forecast(body: dict, db: Session = Depends(get_db), user=Depe
     return {"success": True}
 
 
+@router.get("/analytics/discounting-option/preferences")
+def get_discounting_option_preferences(db: Session = Depends(get_db), user=Depends(_require_user)):
+    key = f"discounting_option_preferences:{user['id']}"
+    row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": key})
+    value = _json(row.get("value") if row else None, {}) or {}
+    return {"selectedCustomerIds": value.get("selectedCustomerIds", []),
+            "discounts": value.get("discounts", {})}
+
+
+@router.put("/analytics/discounting-option/preferences")
+def save_discounting_option_preferences(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    selected = body.get("selectedCustomerIds", [])
+    discounts = body.get("discounts", {})
+    if not isinstance(selected, list) or not isinstance(discounts, dict):
+        raise HTTPException(400, "Selected customers and discount options must be valid lists and objects.")
+    selected = list(dict.fromkeys(str(x) for x in selected if x))
+    discounts = {str(k): str(v)[:500] for k, v in discounts.items() if k}
+    key = f"discounting_option_preferences:{user['id']}"
+    value = json.dumps({"selectedCustomerIds": selected, "discounts": discounts}, separators=(",", ":"))
+    existing = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": key})
+    if existing:
+        db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'),
+                   {"value": value, "id": existing["id"]})
+    else:
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'),
+                   {"id": _id(), "key": key, "value": value})
+    db.commit()
+    return {"success": True, "selectedCustomerIds": selected, "discounts": discounts}
+
+
+@router.get("/analytics/discounting-option")
+def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Customer-level outstanding by due month for the current month and the next three calendar months.
+
+    Month buckets use the CURRENT outstanding amount of unpaid invoices whose
+    due date falls in each month. They are not historical month-end balances;
+    the legacy schema does not preserve immutable invoice balances per month.
+    Average pay days is an amount-weighted average of payment date minus due
+    date across all visible invoices with positive payment amounts.
+    """
+    today = _business_today()
+    current_month = date(today.year, today.month, 1)
+    month_defs = []
+    for offset in (0, 1, 2, 3):
+        index = current_month.year * 12 + current_month.month - 1 + offset
+        year, month0 = divmod(index, 12)
+        month = month0 + 1
+        start = date(year, month, 1)
+        next_index = year * 12 + month
+        next_year, next_month0 = divmod(next_index, 12)
+        end_exclusive = date(next_year, next_month0 + 1, 1)
+        month_defs.append({
+            "key": f"{year:04d}-{month:02d}",
+            "label": start.strftime("%b %Y"),
+            "start": start,
+            "endExclusive": end_exclusive,
+        })
+
+    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
+    if scope_sql == "FALSE":
+        return {"months": [{"key": m["key"], "label": m["label"]} for m in month_defs], "rows": [],
+                "totals": {m["key"]: 0 for m in month_defs},
+                "definitions": {
+                    "outstanding": "Current unpaid invoice balances grouped by invoice due month.",
+                    "momGrowth": "Latest month outstanding compared with the previous month.",
+                    "averagePayDays": "Amount-weighted average days from invoice due date to payment date; negative means early payment.",
+                }}
+
+    first_month = month_defs[0]["start"]
+    last_month_end = month_defs[-1]["endExclusive"]
+    outstanding_rows = _rows(db, f'''SELECT c.id AS "customerId", c.name AS "customerName",
+            to_char(date_trunc('month', i."dueDate")::date, 'YYYY-MM') AS "monthKey",
+            COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false), 0) AS outstanding
+        FROM public."Customer" c
+        LEFT JOIN public."Invoice" i ON i."customerId"=c.id
+          AND i."dueDate">=:month_start AND i."dueDate"<:month_end
+          AND i."outstandingAmount">0
+        WHERE {scope_sql}
+        GROUP BY c.id, c.name, date_trunc('month', i."dueDate")''',
+        {**scope_params, "month_start": first_month, "month_end": last_month_end})
+
+    payday_rows = _rows(db, f'''SELECT i."customerId" AS "customerId",
+            SUM((p."paymentDate"::date - i."dueDate"::date) * p.amount) AS weighted_days,
+            SUM(p.amount) AS paid_amount
+        FROM public."Payment" p
+        JOIN public."Invoice" i ON i.id=p."invoiceId"
+        JOIN public."Customer" c ON c.id=i."customerId"
+        WHERE {scope_sql}
+          AND i."dueDate" IS NOT NULL
+          AND p.amount>0
+        GROUP BY i."customerId"''', scope_params)
+
+    by_customer = {}
+    for row in outstanding_rows:
+        cid = row["customerId"]
+        entry = by_customer.setdefault(cid, {
+            "customerId": cid,
+            "customerName": row["customerName"],
+            "outstandingByMonth": {m["key"]: 0.0 for m in month_defs},
+            "averagePayDays": None,
+        })
+        key = row.get("monthKey")
+        if key in entry["outstandingByMonth"]:
+            entry["outstandingByMonth"][key] += _num(row.get("outstanding"))
+
+    for row in payday_rows:
+        entry = by_customer.get(row["customerId"])
+        # Keep the report focused on customers with outstanding in the three
+        # displayed months, while using the full visible payment history.
+        if entry is None:
+            continue
+        paid_amount = _num(row.get("paid_amount"))
+        if paid_amount > 0:
+            entry["averagePayDays"] = round(_num(row.get("weighted_days")) / paid_amount)
+
+    # Imported Customer Avg Payment Date values are the preferred delay-days
+    # source for the Discount Option view; calculated payment history remains
+    # the fallback for customers not present in the uploaded master data.
+    avg_days_setting = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
+                             {"key": "customer_average_payment_days"})
+    avg_days_payload = _json(avg_days_setting.get("value") if avg_days_setting else None, {}) or {}
+    imported_days = {str(r.get("customerName") or "").strip().casefold(): r.get("averageDaysToPay")
+                     for r in avg_days_payload.get("rows", []) if r.get("customerName")}
+    for entry in by_customer.values():
+        imported = imported_days.get(str(entry.get("customerName") or "").strip().casefold())
+        if imported is not None:
+            entry["averagePayDays"] = round(_num(imported), 2)
+
+    month_keys = [m["key"] for m in month_defs]
+    previous_key, latest_key = month_keys[-2], month_keys[-1]
+    rows = []
+    for entry in by_customer.values():
+        month_values = entry["outstandingByMonth"]
+        previous_amount = month_values[previous_key]
+        latest_amount = month_values[latest_key]
+        if previous_amount > 0:
+            mom_growth = round(((latest_amount - previous_amount) / previous_amount) * 100, 2)
+        elif latest_amount > 0:
+            mom_growth = None  # Growth from a zero base is undefined.
+        else:
+            mom_growth = 0.0
+        entry["last3MonthsTotal"] = round(sum(month_values.values()), 2)
+        entry["momGrowthPct"] = mom_growth
+        entry["outstandingByMonth"] = {k: round(v, 2) for k, v in month_values.items()}
+        rows.append(entry)
+
+    rows.sort(key=lambda x: (-x["last3MonthsTotal"], str(x["customerName"]).lower()))
+    totals = {key: round(sum(r["outstandingByMonth"][key] for r in rows), 2) for key in month_keys}
+    return {
+        "months": [{"key": m["key"], "label": m["label"]} for m in month_defs],
+        "rows": rows,
+        "totals": totals,
+        "definitions": {
+            "outstanding": "Current outstanding on unpaid invoices, grouped by invoice due month. These are not historical month-end balances.",
+            "momGrowth": f"(Latest month outstanding - previous month outstanding) / previous month outstanding × 100; latest month is {month_defs[-1]['label']}.",
+            "averagePayDays": "Amount-weighted average of payment date minus invoice due date across all visible payment history; negative values indicate early payment.",
+        },
+        "meta": {"businessDate": today.isoformat(), "customerCount": len(rows)},
+    }
+
+
 @router.get("/analytics/snapshots")
 def analytics_snapshots(db: Session = Depends(get_db), user=Depends(_require_user)):
     snapshots = _rows(db, 'SELECT id,label,"asOn" AS "asOn" FROM public."Snapshot" ORDER BY "asOn"')
@@ -393,7 +560,7 @@ def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends
         history = _rows(db, f'''SELECT p.amount,p."paymentDate" AS "paymentDate",i."customerId" AS "customerId",
             i."dueDate" AS "dueDate" FROM public."Payment" p
             JOIN public."Invoice" i ON i.id=p."invoiceId" JOIN public."Customer" c ON c.id=i."customerId"
-            WHERE i."isPaid"=false AND (:hide_negative=false OR i."outstandingAmount">=0) AND {scope_sql}''',
+            WHERE (:hide_negative=false OR i."outstandingAmount">=0) AND {scope_sql}''',
             {**scope_params, "hide_negative": hide_negative})
 
     if hide_negative:
@@ -443,10 +610,21 @@ def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends
             amount = _num(inv["outstanding"])
             if pattern is not None:
                 expected = due + timedelta(days=effective_pattern)
-                if month_start <= expected <= month_end:
+                # Carry an expected payment date that has already passed into
+                # the first day of the selected calendar month. Otherwise an
+                # overdue invoice silently disappears from the daily forecast.
+                if expected < month_start:
+                    expected = month_start
+                if expected <= month_end:
                     key = expected.isoformat(); forecast_map[key] = forecast_map.get(key, 0) + amount
             else:
-                key = due.isoformat(); forecast_map[key] = forecast_map.get(key, 0) + amount * (settings["avgFactor"] / 100)
+                # No customer payment pattern: use the configured fallback
+                # factor, but do not leave overdue balances on dates outside
+                # the selected month.
+                forecast_date = max(due, month_start)
+                if forecast_date <= month_end:
+                    key = forecast_date.isoformat()
+                    forecast_map[key] = forecast_map.get(key, 0) + amount * (settings["avgFactor"] / 100)
 
     days = []
     for day_num in range(1, month_end.day + 1):
@@ -454,7 +632,7 @@ def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends
         is_past, is_today = current < today, current == today
         days.append({"date": key, "dueAmount": round(due_map.get(key, 0)),
             "collectedAmount": round(collected_map[key]) if key in collected_map else None,
-            "forecastAmount": round(forecast_map.get(key, 0)) if not is_past and not is_today else None,
+            "forecastAmount": round(forecast_map.get(key, 0)),
             "isPast": is_past, "isToday": is_today})
     return {"days": days, "settings": settings}
 
@@ -479,7 +657,28 @@ def forecast_daily_update(body: dict, db: Session = Depends(get_db), user=Depend
 @router.post("/usage/heartbeat")
 def usage_heartbeat(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     seconds=max(0,min(3600,int(body.get("seconds") or body.get("activeSeconds") or 0)))
-    if not seconds: return {"ok":True,"added":0}
+    app_path=str(body.get("app") or "/dashboard")
+    app_key=next((key for prefix,key in [
+        ("/follow-up","Follow-ups"),("/commitments","Follow-ups"),("/reminders","Follow-ups"),
+        ("/forecast","Forecast"),("/reports","Forecast"),("/analytics","Forecast"),
+        ("/discounting-option","Discount Option"),("/payments","Payments"),("/invoices","Invoices"),
+        ("/customers","Invoices"),("/credit-limit","Credit Limit"),("/upload","Master Data"),
+        ("/settings","Settings"),("/automation","Settings"),("/monitoring","Dashboard"),("/dashboard","Dashboard")
+    ] if app_path == prefix or app_path.startswith(prefix + "/")), "Other")
+    app_row=_one(db,'SELECT id,value FROM public."AppSetting" WHERE key=\'usage_app_daily_json\' LIMIT 1')
+    app_usage=_json(app_row.get("value") if app_row else None,{}) or {}
+    app_usage_key=f"{user['id']}|{date.today().isoformat()}|{app_key}"
+    app_usage[app_usage_key]=int(app_usage.get(app_usage_key,0) or 0)+1
+    app_cutoff=(date.today()-timedelta(days=365)).isoformat()
+    app_usage={k:v for k,v in app_usage.items() if len(k.split('|',2))==3 and k.split('|',2)[1]>=app_cutoff}
+    app_value=json.dumps(app_usage)
+    if app_row:
+        db.execute(text('UPDATE public."AppSetting" SET value=:v,"updatedAt"=now() WHERE id=:id'),{"v":app_value,"id":app_row["id"]})
+    else:
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,\'usage_app_daily_json\',:v,now())'),{"id":_id(),"v":app_value})
+    if not seconds:
+        db.commit()
+        return {"ok":True,"added":0}
     row=_one(db,'SELECT id,value FROM public."AppSetting" WHERE key=\'usage_daily_json\' LIMIT 1')
     usage=_json(row.get("value") if row else None,{}) or {}
     key=f"{user['id']}|{date.today().isoformat()}"

@@ -5,16 +5,31 @@ export const DEFAULT_TEMPLATES = {
 
 We hope this message finds you well.
 
-This is a friendly reminder that you have outstanding invoice(s) with a total due amount of *₹{{TOTAL_OUTSTANDING_AMOUNT}}*.
+This is a friendly reminder that you have outstanding invoice(s) with a total due amount of ₹{{OVERDUE_TABLE_TOTAL}}.
 
 {{OVERDUE_TABLE}}
 
 We kindly request you to arrange payment at the earliest. If you have already made the payment, please share the transaction details so we can update our records.
 
-For any queries, please feel free to reach us.
+For any queries, please feel free to reach us.`,
+    },
+    email_ext_notdue: {
+        subject: 'Outstanding and Upcoming Invoice Payments — {{OUR_COMPANY_NAME}}',
+        body: `Dear {{CUSTOMER_NAME}},
 
-Warm regards,
-{{OUR_COMPANY_NAME}} Collections Team`,
+We hope this message finds you well.
+
+This is a courteous reminder that the following invoice(s) are currently overdue, with an outstanding total of ₹{{OVERDUE_TABLE_TOTAL}}.
+
+{{OVERDUE_TABLE}}
+
+In addition, the following invoice(s) are upcoming and will require payment by their respective due dates. The total amount of these future payments is ₹{{NON_OVERDUE_TABLE_TOTAL}}.
+
+{{NON_OVERDUE_TABLE}}
+
+We request you to kindly arrange settlement of the overdue invoices at the earliest and ensure that upcoming payments are made by their respective due dates. If any payment has already been made, please share the transaction details so that we may update our records accordingly.
+
+Should you require any clarification, please feel free to contact us.`,
     },
     email_int: {
         subject: 'Internal Follow-up — {{CUSTOMER_NAME}} Outstanding',

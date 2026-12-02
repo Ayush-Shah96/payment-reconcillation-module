@@ -23,9 +23,9 @@ def actions(request: Request, db: Session = Depends(get_db), user=Depends(_requi
 
 @router.get("/actions/summary")
 def actions_summary(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
-    if user["role"]!="SUPER_ADMIN": raise HTTPException(403,"Forbidden")
-    days=max(1,min(365,int(request.query_params.get("days","14") or 14)))
-    since=date.today()-timedelta(days=days)
+    if user["role"] not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"): raise HTTPException(403,"Forbidden")
+    days=max(1,min(365,int(request.query_params.get("days","7") or 7)))
+    since=date.today()-timedelta(days=days-1)
     active=_rows(db,'SELECT id,name,email,username,alias,role::text AS role FROM public."User" WHERE "isActive"=true')
     summary={}
     def display(u,fallback="Unknown User"):
@@ -60,6 +60,20 @@ def actions_summary(request: Request, db: Session = Depends(get_db), user=Depend
         if uid not in summary: summary[uid]={"_name":"Unknown User","_email":"","_role":"","days":{}}
         bucket=summary[uid]["days"].setdefault(day,{})
         bucket["TIME_USED_SECONDS"]=bucket.get("TIME_USED_SECONDS",0)+int(seconds or 0)
+    app_row=_one(db,'SELECT value FROM public."AppSetting" WHERE key=\'usage_app_daily_json\' LIMIT 1')
+    app_usage=_json(app_row.get("value") if app_row else None,{}) or {}
+    for key,count in app_usage.items():
+        try: uid,day,app_key=key.split("|",2)
+        except ValueError: continue
+        if day < since.isoformat(): continue
+        if uid not in summary: summary[uid]={"_name":"Unknown User","_email":"","_role":"","days":{}}
+        summary[uid].setdefault("_apps",{})[app_key]=summary[uid].setdefault("_apps",{}).get(app_key,0)+int(count or 0)
+    for uid, item in summary.items():
+        item["_emailsSent"] = sum(
+            int(count or 0) for day_data in item.get("days", {}).values()
+            for action, count in day_data.items()
+            if action in ("EMAIL_SENT", "AUTO_EMAIL_DUE", "AUTO_EMAIL_FOLLOWUP", "AUTO_EMAIL_SREP15", "AUTO_EMAIL_HEAD20", "AUTO_EMAIL_WATCHLIST")
+        )
     return summary
 
 @router.post("/actions")

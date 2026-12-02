@@ -6,7 +6,8 @@ import { useCompanyName } from '@/hooks/useCompanyName';
 import { useToast } from '@/lib/toast';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 const MODES = [
-    { key: 'ext', label: 'Format 1' },
+    { key: 'ext', label: 'Format 1 – Overdue' },
+    { key: 'ext_notdue', label: 'Format 1 – Overdue + Future Payments' },
     { key: 'int', label: 'Format 2' },
     { key: 'esc', label: 'Format 3' },
     { key: 'f4', label: 'Format 4' },
@@ -52,6 +53,8 @@ const TOKEN_ALIASES_OLD = {
     Customer_CC_Emails: 'CUSTOMER_CC_EMAILS',
     'Overdue table': 'OVERDUE_TABLE',
     'Not Due Table': 'NOT_DUE_TABLE',
+    NON_OVERDUE_TABLE: 'NOT_DUE_TABLE',
+    NON_OVERDUE_TABLE_TOTAL: 'NOT_DUE_TABLE_TOTAL',
     'All Outstanding Table': 'ALL_OUTSTANDING_TABLE',
 };
 function canonicalizeTokens(text) {
@@ -90,7 +93,7 @@ function pad(str, len, right = false) {
     return right ? s.padStart(len) : s.padEnd(len);
 }
 function buildInvoiceTextTable(invoices) {
-    const rows = invoices.filter((i) => !i.isPaid).slice(0, 20);
+    const rows = invoices.filter((i) => !i.isPaid);
     const totalAmt = rows.reduce((s, i) => s + i.invoiceAmount, 0);
     const totalOut = rows.reduce((s, i) => s + i.outstandingAmount, 0);
     const enabledCols = getEnabledColumns('external');
@@ -197,7 +200,10 @@ function escapeHtml(s) {
 // ── Scalar token values (chips, no tables) ─────────────────────────────────────
 function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap, staffNameEmailMap, roleStaffMap) {
     const unpaid = selectedInvoices.filter(i => !i.isPaid);
-    const notDueAmt = unpaid.filter(i => i.daysOverdue < 0).reduce((s, i) => s + i.outstandingAmount, 0);
+    const overdueRows = unpaid.filter(i => i.daysOverdue >= 0);
+    const notDueRows = unpaid.filter(i => i.daysOverdue < 0);
+    const overdueTableTotal = overdueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
+    const notDueTableTotal = notDueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
     return {
         CUSTOMER_NAME: customer.name,
         CUSTOMER_TO_EMAILS: getCustomerEmails(customer).join(', '),
@@ -207,8 +213,10 @@ function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap
         EMAIL2: customer.email2 || '',
         EMAIL3: customer.email3 || '',
         TOTAL_OUTSTANDING_AMOUNT: formatCurrency(customer.totalOutstanding),
-        OVERDUE_AMOUNT: formatCurrency(customer.totalOverdue),
-        NOT_DUE_AMOUNT: formatCurrency(notDueAmt),
+        OVERDUE_AMOUNT: formatCurrency(overdueTableTotal),
+        OVERDUE_TABLE_TOTAL: formatCurrency(overdueTableTotal),
+        NOT_DUE_AMOUNT: formatCurrency(notDueTableTotal),
+        NOT_DUE_TABLE_TOTAL: formatCurrency(notDueTableTotal),
         OUTSTANDING_COUNT: String(unpaid.length),
         MAX_DAYS_OVERDUE: String(customer.maxDaysOverdue),
         TODAY: new Date().toLocaleDateString('en-IN'),
@@ -537,9 +545,10 @@ ${bodyHtml}
         // For non-custom modes, reconstruct from raw template text with pipe table
         if (mode !== 'custom') {
             const tpl = savedTemplates.find(t => t.key === `email_${mode}`);
-            if (tpl?.body) {
+            const templateBody = tpl?.body ?? DEFAULT_TEMPLATES[`email_${mode}`]?.body;
+            if (templateBody) {
                 const values = buildTokenValues(customer, selectedInvoices, companyName, map, nameMap, rMap);
-                let text = resolveTokens(withNotDueTable(canonicalizeTokens(tpl.body)), values);
+                let text = resolveTokens(withNotDueTable(canonicalizeTokens(templateBody)), values);
                 for (const def of TABLE_TOKEN_DEFS) {
                     text = text.split(def.token).join(buildTextTableBlock(def.kind, selectedInvoices));
                 }

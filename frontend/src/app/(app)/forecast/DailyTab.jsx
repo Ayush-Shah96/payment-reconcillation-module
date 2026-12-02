@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useToast } from '@/lib/toast';
 function fmtNum(n, unit) {
     if (unit === 'crore')
@@ -25,6 +25,33 @@ export default function DailyTab() {
     const [loadError, setLoadError] = useState('');
     const [saving, setSaving] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
+    const calendarRef = useRef(null);
+    const [calendarFullscreen, setCalendarFullscreen] = useState(false);
+    async function openLandscapeCalendar() {
+        const el = calendarRef.current;
+        if (!el) return;
+        try {
+            if (el.requestFullscreen) await el.requestFullscreen();
+            try { await window.screen.orientation?.lock?.('landscape'); } catch (_) { /* orientation lock is browser/device dependent */ }
+            setCalendarFullscreen(true);
+        } catch (error) {
+            toast('Full-screen is not available in this browser. Try rotating your device.', 'error');
+        }
+    }
+    async function closeLandscapeCalendar() {
+        try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (_) {}
+        try { window.screen.orientation?.unlock?.(); } catch (_) {}
+        setCalendarFullscreen(false);
+    }
+    useEffect(() => {
+        const onFullscreenChange = () => {
+            const active = document.fullscreenElement === calendarRef.current;
+            setCalendarFullscreen(active);
+            if (!active) { try { window.screen.orientation?.unlock?.(); } catch (_) {} }
+        };
+        document.addEventListener('fullscreenchange', onFullscreenChange);
+        return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+    }, []);
     const { toast } = useToast();
     const monthStr = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
     const load = useCallback(async () => {
@@ -146,13 +173,17 @@ export default function DailyTab() {
           {/* 2-row 3-column legend + totals table */}
           {data.length > 0 && (<div className="grid grid-cols-3 gap-x-3 gap-y-0.5 border border-[#e0ddd4]/50 rounded-lg px-3 py-1">
               <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-rose-500"/> Due</span>
-              <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-green-600"/> Collected</span>
               <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-blue-600"/> Forecast</span>
+              <span className="flex items-center gap-1 text-[11px] font-medium text-gray-500 justify-self-center"><span className="w-2 h-2 rounded-sm bg-green-600"/> Collected</span>
               <span className="text-[12px] text-rose-600 font-semibold tabular-nums text-center">{fmtNum(data.reduce((s, d) => s + d.dueAmount, 0), displayUnit)}</span>
+              <span className="text-[12px] text-blue-700 font-semibold tabular-nums text-center">{fmtNum(data.reduce((s, d) => s + (d.forecastAmount || 0), 0), displayUnit)}</span>
               <span className="text-[12px] text-green-700 font-semibold tabular-nums text-center">{fmtNum(data.reduce((s, d) => s + (d.collectedAmount || 0), 0), displayUnit)}</span>
-              <span className="text-[12px] text-blue-700 font-semibold tabular-nums text-center">{fmtNum(data.filter(d => !d.isPast || d.isToday).reduce((s, d) => s + (d.forecastAmount || 0), 0), displayUnit)}</span>
             </div>)}
           {/* Square gear button */}
+          <button onClick={openLandscapeCalendar} className="forecast-fullscreen-button flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[#c5c2ae] text-gray-600 hover:bg-[#f4f3ef] text-[11px] font-medium" title="Open landscape full-screen calendar">
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg>
+            <span>Landscape / Enlarge</span>
+          </button>
           <button onClick={() => setShowSettings(!showSettings)} className={`w-8 h-8 flex items-center justify-center rounded-lg border transition-colors ${showSettings ? 'bg-[#1b4f99] text-white border-[#1b4f99]' : 'border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-600'}`}>
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
           </button>
@@ -227,8 +258,10 @@ export default function DailyTab() {
           </div>
         </div>)}
 
-      {/* Calendar */}
-      <div className="forecast-calendar flex-1 flex flex-col bg-white border border-[#e0ddd4] rounded-xl overflow-hidden shadow-sm min-h-0">
+      {/* Calendar: horizontally scrollable on phones; one tap opens landscape full-screen */}
+      <div className="forecast-calendar-scroll">
+      <div ref={calendarRef} className={`forecast-calendar flex-1 flex flex-col bg-white border border-[#e0ddd4] rounded-xl overflow-hidden shadow-sm min-h-0 ${calendarFullscreen ? 'forecast-calendar-fullscreen' : ''}`}>
+        {calendarFullscreen && <button onClick={closeLandscapeCalendar} className="forecast-fullscreen-close">Exit full screen ✕</button>}
         {/* Day headers */}
         <div className="grid grid-cols-8 bg-[#f4f3ef] border-b border-[#e0ddd4] shrink-0 forecast-calendar-head">
           {DAY_HEADERS.map(d => (<div key={d} className="px-1 sm:px-2 py-2 text-[9px] sm:text-[11px] font-semibold uppercase tracking-wide text-gray-500 text-center">{d}</div>))}
@@ -258,7 +291,7 @@ export default function DailyTab() {
                 if (!d)
                     return s;
                 const past = d.isPast && !d.isToday;
-                if (!past && d.forecastAmount !== null)
+                if (d.forecastAmount !== null)
                     return s + d.forecastAmount;
                 return s;
             }, 0);
@@ -282,20 +315,12 @@ export default function DailyTab() {
                         ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`} style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>
                         {parseInt(dd.date.slice(-2))}
                       </div>
-                      {/* Amounts — right half */}
+                      {/* All three measures are shown for every date. */}
                       <div className="forecast-day-values w-1/2 flex flex-col py-0.5 pr-1 gap-0">
-                        <div className="flex-1 flex items-center justify-center min-w-0">
-                          {dd.dueAmount > 0 ? (<span className="text-[clamp(19px,2.5vh,31px)] leading-tight truncate font-semibold text-red-600" title={rawNum(dd.dueAmount)}>
-                              {fmtNum(dd.dueAmount, displayUnit)}
-                            </span>) : null}
-                        </div>
-                        <div className="flex-1 flex items-center justify-center min-w-0">
-                          {past && dd.collectedAmount !== null && dd.collectedAmount > 0 ? (<span className="text-[clamp(19px,2.5vh,31px)] leading-tight truncate text-green-700 font-semibold" title={rawNum(dd.collectedAmount)}>
-                              {fmtNum(dd.collectedAmount, displayUnit)}
-                            </span>) : !past && dd.forecastAmount !== null && dd.forecastAmount > 0 ? (<span className="text-[clamp(19px,2.5vh,31px)] leading-tight truncate text-blue-700 font-semibold" title={rawNum(dd.forecastAmount)}>
-                              {fmtNum(dd.forecastAmount, displayUnit)}
-                            </span>) : null}
-                        </div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={rawNum(dd.dueAmount)}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
+                        <div className="forecast-variance">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
                       </div>
                     </div>);
                 })}
@@ -320,6 +345,7 @@ export default function DailyTab() {
               </div>);
         }))}
         </div>
+      </div>
       </div>
     </div>);
 }

@@ -8,14 +8,11 @@ import { ALL_COLUMNS, getEnabledColumns, setEnabledColumns, getAllColumnDefs, ex
 import { useEffectiveSession } from '@/lib/effective-session';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 const baseTabs = [
-    { key: 'company', label: 'Company' },
     { key: 'email', label: 'Email Setup' },
     { key: 'templates', label: 'Templates' },
     { key: 'users', label: 'Users' },
-    { key: 'activity', label: 'Usage Logs', superAdminOnly: true },
-    { key: 'history', label: 'Upload History' },
-    { key: 'sidebar', label: 'Sidebar', superAdminOnly: true },
-    { key: 'manual', label: 'User Manual' },
+    { key: 'activity', label: 'Usage Logs', adminOnly: true },
+    { key: 'app-access', label: 'App Access', adminOnly: true },
     { key: 'profile', label: 'My Profile' },
 ];
 export default function SettingsPage() {
@@ -26,23 +23,15 @@ export default function SettingsPage() {
     const [savedSettings, setSavedSettings] = useState({});
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
-    const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'company');
+    const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'email');
     const isDirty = JSON.stringify(settings) !== JSON.stringify(savedSettings);
     useUnsavedWarning(isDirty);
     const { effectiveUser, isImpersonating } = useEffectiveSession();
     const userRole = isImpersonating ? effectiveUser?.role : session?.user?.role;
-    const isSuperAdmin = userRole === 'SUPER_ADMIN';
+    const isSuperAdmin = userRole === 'SUPER_ADMIN' || userRole === 'SUPERADMIN';
     const isAdmin = userRole === 'ADMIN';
     const canManageUsers = userRole === 'ADMIN' || isSuperAdmin;
-    const filteredTabs = baseTabs.filter(t => {
-        if (t.key === 'users')
-            return canManageUsers;
-        if (t.superAdminOnly)
-            return isSuperAdmin;
-        if (t.adminOnly)
-            return isAdmin || isSuperAdmin;
-        return true;
-    });
+    const filteredTabs = baseTabs.filter(t => !t.adminOnly || isAdmin || isSuperAdmin);
     function handleTabChange(key) {
         setActiveTab(key);
         router.replace(`/settings?tab=${key}`, { scroll: false });
@@ -64,16 +53,18 @@ export default function SettingsPage() {
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
     return (<div className="flex h-full overflow-hidden">
-      {/* Sidebar nav */}
-      <div className="w-44 border-r border-[#e0ddd4] bg-[#f4f3ef] flex flex-col py-4 px-2 shrink-0">
-        {filteredTabs.map((t) => (<button key={t.key} onClick={() => handleTabChange(t.key)} className={`text-left px-3 py-2 rounded-md text-[12.5px] font-medium transition-colors mb-0.5 ${activeTab === t.key ? 'bg-white shadow-sm text-gray-900 border border-[#e0ddd4]' : 'text-gray-500 hover:text-gray-800 hover:bg-white/60'}`}>
-            {t.label}
-          </button>))}
-      </div>
-
+      {/* Settings tabs — horizontal navigation */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <div className="shrink-0 border-b border-[#e0ddd4] bg-white px-3 md:px-5">
+          <div className="flex items-center gap-1 overflow-x-auto py-2">
+            {filteredTabs.map((t) => (<button key={t.key} onClick={() => handleTabChange(t.key)} className={`whitespace-nowrap px-3.5 py-2 rounded-lg text-[12px] font-medium transition-colors ${activeTab === t.key ? 'bg-[#18181b] text-white' : 'text-gray-500 hover:text-gray-800 hover:bg-[#f4f3ef]'}`}>
+              {t.label}
+            </button>))}
+          </div>
+        </div>
       {/* Main content */}
-      <main className="flex-1 overflow-y-auto p-6">
-        <div className={activeTab === 'users' || activeTab === 'history' || activeTab === 'templates' ? 'space-y-5' : 'max-w-2xl space-y-5'}>
+      <main className="flex-1 overflow-y-auto p-4 md:p-6">
+        <div className={['users','templates','activity','app-access'].includes(activeTab) ? 'space-y-5' : 'max-w-2xl space-y-5'}>
 
           {activeTab === 'company' && (<>
             <Section title="Company Information" desc="Appears in reports, email signatures, and the sidebar.">
@@ -171,12 +162,15 @@ export default function SettingsPage() {
               </Section>
             </>)}
 
-          {activeTab === 'users' && (<Section title="User Management" desc="Manage system users and their roles.">
+          {activeTab === 'users' && (<Section title="User Management" desc="Manage system users, roles, and the sidebar sections each user can access.">
               <UsersTab />
             </Section>)}
 
-          {activeTab === 'activity' && (<Section title="Usage Logs" desc="Per-user action summary — emails, WhatsApps, payments, time used in the app, and more.">
+          {activeTab === 'activity' && (isAdmin || isSuperAdmin) && (<Section title="Usage Logs" desc="Per-user action summary — emails, WhatsApps, payments, time used in the app, and more.">
               <ActivityTab />
+            </Section>)}
+          {activeTab === 'app-access' && (isAdmin || isSuperAdmin) && (<Section title="App Access" desc="Choose which application sections each user can access.">
+              <AppAccessTab currentUserId={session?.user?.id} />
             </Section>)}
 
           {activeTab === 'history' && (<Section title="Upload History" desc="Each outstanding invoice upload creates a snapshot. Delete or rollback uploads here.">
@@ -204,6 +198,7 @@ export default function SettingsPage() {
             </>)}
         </div>
       </main>
+      </div>
     </div>);
 }
 // ── User Manual ────────────────────────────────────────────────────────────────
@@ -519,6 +514,17 @@ function SidebarTab() {
 }
 // ── Users Tab ─────────────────────────────────────────────────────────────────
 const STAFF_ROLES = new Set(['SALESMAN']);
+const TAB_ACCESS_ITEMS = [
+    { key: 'dashboard', label: 'Dashboard' },
+    { key: 'follow-up', label: 'Follow-ups' },
+    { key: 'forecast', label: 'Forecast' },
+    { key: 'discounting-option', label: 'Discounting Option' },
+    { key: 'payments', label: 'Payments' },
+    { key: 'invoices', label: 'Invoices' },
+    { key: 'credit-limit', label: 'Credit Limit' },
+    { key: 'upload', label: 'Master Data' },
+    { key: 'settings', label: 'Settings' },
+];
 function UsersTab() {
     const [users, setUsers] = useState([]);
     const [showForm, setShowForm] = useState(false);
@@ -527,6 +533,11 @@ function UsersTab() {
     const [confirmDelete, setConfirmDelete] = useState(null);
     const [editingUser, setEditingUser] = useState(null);
     const [editForm, setEditForm] = useState({ name: '', username: '', alias: '', email: '', role: '' });
+    const [accessUser, setAccessUser] = useState(null);
+    const [accessTabs, setAccessTabs] = useState({});
+    const [accessLoading, setAccessLoading] = useState(false);
+    const [accessSaving, setAccessSaving] = useState(false);
+    const [accessError, setAccessError] = useState('');
     const [showRoleInfo, setShowRoleInfo] = useState(false);
     const [syncingStaff, setSyncingStaff] = useState(false);
     const [syncResult, setSyncResult] = useState(null);
@@ -630,8 +641,52 @@ function UsersTab() {
     const { data: session } = useSession();
     const { effectiveUser, isImpersonating } = useEffectiveSession();
     const userRole = isImpersonating ? effectiveUser?.role : session?.user?.role;
-    const canManageAll = userRole === 'SUPER_ADMIN';
-    const roles = userRole === 'SUPER_ADMIN'
+    const canManageAll = userRole === 'SUPER_ADMIN' || userRole === 'SUPERADMIN';
+    const actorId = isImpersonating ? effectiveUser?.id : session?.user?.id;
+    const canManageAccessFor = (target) => !!target && target.role !== 'SUPER_ADMIN' && target.role !== 'SUPERADMIN' && target.id !== actorId &&
+        (canManageAll || (userRole === 'ADMIN' && target.createdById === actorId));
+    async function openTabAccess(target) {
+        setAccessUser(target);
+        setAccessTabs({});
+        setAccessLoading(true);
+        setAccessError('');
+        try {
+            const res = await fetch(`/api/users/${encodeURIComponent(target.id)}/tab-access`, { cache: 'no-store' });
+            const data = await safeJson(res, {});
+            if (!res.ok) throw new Error(data.detail || data.error || 'Unable to load tab access');
+            setAccessTabs(data.tabs || {});
+        }
+        catch (error) {
+            setAccessError(error.message || 'Unable to load tab access');
+        }
+        finally {
+            setAccessLoading(false);
+        }
+    }
+    async function saveTabAccess() {
+        if (!accessUser) return;
+        setAccessSaving(true);
+        setAccessError('');
+        try {
+            const res = await fetch(`/api/users/${encodeURIComponent(accessUser.id)}/tab-access`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tabs: accessTabs }),
+            });
+            const data = await safeJson(res, {});
+            if (!res.ok) throw new Error(data.detail || data.error || 'Unable to save tab access');
+            setAccessTabs(data.tabs || accessTabs);
+            setAccessUser(null);
+            loadUsers();
+        }
+        catch (error) {
+            setAccessError(error.message || 'Unable to save tab access');
+        }
+        finally {
+            setAccessSaving(false);
+        }
+    }
+    const roles = canManageAll
         ? ['SUPER_ADMIN', 'ADMIN', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD']
         : ['ADMIN', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD'];
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]';
@@ -751,6 +806,38 @@ function UsersTab() {
           </div>
         </div>)}
 
+      {accessUser && (<div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={() => !accessSaving && setAccessUser(null)}>
+          <div className="w-full max-w-lg rounded-xl border border-[#e0ddd4] bg-white p-5 shadow-xl space-y-4" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[14px] font-semibold text-gray-900">Tab Access</p>
+                <p className="mt-1 text-[12px] text-gray-500">Choose the sections visible to {accessUser.name || accessUser.username || accessUser.email}.</p>
+              </div>
+              <button onClick={() => setAccessUser(null)} disabled={accessSaving} className="text-gray-400 hover:text-gray-700 text-xl leading-none" aria-label="Close">×</button>
+            </div>
+            {accessLoading ? <div className="py-8 text-center text-[12px] text-gray-500">Loading permissions…</div> : <>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-gray-500">Enabled sections appear in the user’s sidebar. Disabled sections are blocked by the page and their protected API areas.</p>
+                  <div className="flex gap-2 shrink-0">
+                    <button onClick={() => setAccessTabs(Object.fromEntries(TAB_ACCESS_ITEMS.map(item => [item.key, true])))} className="text-[10.5px] font-medium text-blue-700 hover:underline">Select all</button>
+                    <button onClick={() => setAccessTabs(Object.fromEntries(TAB_ACCESS_ITEMS.map(item => [item.key, false])))} className="text-[10.5px] font-medium text-gray-500 hover:underline">Clear</button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-[#e7e4dc] bg-[#fafaf7] p-3">
+                  {TAB_ACCESS_ITEMS.map(item => (<label key={item.key} className="flex items-center gap-2.5 rounded-md px-2 py-2 text-[12.5px] text-gray-700 hover:bg-white cursor-pointer">
+                      <input type="checkbox" checked={accessTabs[item.key] === true} onChange={e => setAccessTabs(current => ({ ...current, [item.key]: e.target.checked }))} className="h-4 w-4 accent-[#1b4f99]"/>
+                      <span>{item.label}</span>
+                    </label>))}
+                </div>
+              </>}
+            {accessError && <p className="rounded-lg bg-red-50 px-3 py-2 text-[11.5px] text-red-700">{accessError}</p>}
+            <div className="flex justify-end gap-2 border-t border-[#f0efe9] pt-3">
+              <button onClick={() => setAccessUser(null)} disabled={accessSaving} className="px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg text-gray-600 disabled:opacity-50">Cancel</button>
+              <button onClick={saveTabAccess} disabled={accessLoading || accessSaving || (!!accessError && Object.keys(accessTabs).length === 0)} className="px-4 py-1.5 text-[12px] bg-[#1b4f99] text-white rounded-lg disabled:opacity-50">{accessSaving ? 'Saving…' : 'Save Access'}</button>
+            </div>
+          </div>
+        </div>)}
+
       <div className="border border-[#e0ddd4] rounded-xl overflow-x-auto">
         <table className="w-full text-[13px]">
           <thead>
@@ -786,6 +873,7 @@ function UsersTab() {
                     </div>) : (<div className="flex gap-1 justify-end flex-wrap">
                       <button onClick={() => resetPassword(u.id)} title="Reset password" className="px-1.5 py-1 text-[10px] border border-orange-200 text-orange-600 rounded hover:bg-orange-50">Pwd</button>
                       <button onClick={() => startEdit(u)} title="Edit user" className="px-1.5 py-1 text-[10px] border border-blue-200 text-blue-600 rounded hover:bg-blue-50">Edit</button>
+                      {canManageAccessFor(u) && <button onClick={() => openTabAccess(u)} title="Choose sidebar tabs for this user" className="px-1.5 py-1 text-[10px] border border-violet-200 text-violet-700 rounded hover:bg-violet-50">Tabs</button>}
                       <button onClick={() => setConfirmDelete(u.id)} className="px-1.5 py-1 text-[10px] border border-red-200 text-red-600 rounded hover:bg-red-50">Del</button>
                       {canManageAll && (<button onClick={async () => {
                         await fetch('/api/auth/impersonate', {
@@ -805,6 +893,77 @@ function UsersTab() {
       </div>
       <p className="text-[11px] text-gray-400">{staffTab ? 'Staff Accounts' : 'System Users'} — {filteredUsers.length} user(s)</p>
     </div>);
+}
+// ── App Access Tab ────────────────────────────────────────────────────────────
+const APP_ACCESS_COLUMNS = [
+  ['dashboard','Dashboard'],['follow-up','Follow-ups'],['forecast','Forecast'],
+  ['discounting-option','Discount Option'],['payments','Payments'],['invoices','Invoices'],
+  ['credit-limit','Credit Limit'],['upload','Master Data'],['settings','Settings'],
+];
+function AppAccessTab({ currentUserId }) {
+  const [users, setUsers] = useState([]);
+  const [permissions, setPermissions] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState('');
+  const [error, setError] = useState('');
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const response = await fetch('/api/users/app-access', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Unable to load users');
+      const list = await response.json();
+      setUsers(Array.isArray(list) ? list : []);
+      const values = {};
+      await Promise.all((Array.isArray(list) ? list : []).map(async u => {
+        if (u.role === 'SUPER_ADMIN' || u.role === 'SUPERADMIN') {
+          values[u.id] = Object.fromEntries(APP_ACCESS_COLUMNS.map(([key]) => [key, true]));
+          return;
+        }
+        const res = await fetch(`/api/users/${u.id}/tab-access`, { cache: 'no-store' });
+        if (res.ok) values[u.id] = (await res.json()).tabs || {};
+      }));
+      setPermissions(values);
+    } catch (e) { setError(e.message || 'Unable to load access settings'); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  async function save(user) {
+    setSaving(user.id); setError('');
+    try {
+      const res = await fetch(`/api/users/${user.id}/tab-access`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tabs: permissions[user.id] || {} }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not save app access');
+    } catch (e) { setError(e.message || 'Could not save app access'); }
+    finally { setSaving(''); }
+  }
+  function setCell(uid, key, value) {
+    setPermissions(prev => ({ ...prev, [uid]: { ...(prev[uid] || {}), [key]: value } }));
+  }
+  return <div className="space-y-3">
+    <div className="flex items-center justify-between gap-3"><p className="text-[11px] text-gray-500">Check the applications each user is allowed to open. Changes apply to the sidebar, page routes and mapped APIs.</p><button onClick={load} className="px-3 py-1.5 border rounded-lg text-[11px]">Refresh</button></div>
+    {error && <p className="text-[12px] text-red-600 bg-red-50 rounded p-2">{error}</p>}
+    <div className="border border-[#e0ddd4] rounded-xl overflow-auto max-h-[65vh]">
+      <table className="min-w-[1000px] w-full text-[11px]">
+        <thead className="sticky top-0 bg-[#f0efe9] z-10"><tr><th className="text-left px-3 py-3 min-w-[200px]">User</th>{APP_ACCESS_COLUMNS.map(([key,label]) => <th key={key} className="px-2 py-3 text-center">{label}</th>)}<th className="px-3 py-3">Save</th></tr></thead>
+        <tbody className="divide-y divide-gray-100">
+          {loading ? <tr><td colSpan={APP_ACCESS_COLUMNS.length+2} className="text-center py-8 text-gray-400">Loading users…</td></tr> :
+            users.map(u => {
+              const fixed = ['SUPER_ADMIN','SUPERADMIN'].includes(u.role);
+              const isSelf = currentUserId && u.id === currentUserId;
+              return <tr key={u.id} className="hover:bg-gray-50">
+                <td className="px-3 py-2"><div className="font-medium text-gray-800">{u.name || u.username || u.email}</div><div className="text-[10px] text-gray-400">{u.role}</div></td>
+                {APP_ACCESS_COLUMNS.map(([key]) => <td key={key} className="px-2 py-2 text-center"><input type="checkbox" checked={fixed || !!permissions[u.id]?.[key]} disabled={fixed || isSelf} onChange={e => setCell(u.id,key,e.target.checked)} /></td>)}
+                <td className="px-3 py-2 text-center"><button disabled={fixed || isSelf || saving===u.id} onClick={() => save(u)} className="px-2.5 py-1 rounded bg-[#1b4f99] text-white disabled:opacity-40">{fixed ? 'Full access' : isSelf ? 'Your account' : saving===u.id ? 'Saving…' : 'Save'}</button></td>
+              </tr>;
+            })}
+          {!loading && !users.length && <tr><td colSpan={APP_ACCESS_COLUMNS.length+2} className="text-center py-8 text-gray-400">No users found.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  </div>;
 }
 // ── Usage Logs Tab ────────────────────────────────────────────────────────────
 const ACTION_TYPE_LABELS = {
@@ -852,106 +1011,59 @@ function formatUsageTotal(seconds) {
     return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 function ActivityTab() {
-    const [data, setData] = useState({});
-    const [loading, setLoading] = useState(true);
-    const [days, setDays] = useState(14);
-    const [filterUser, setFilterUser] = useState('');
-    const load = useCallback(async (d = days) => {
-        setLoading(true);
-        const res = await fetch(`/api/actions/summary?days=${d}`);
-        if (res.ok)
-            setData(await res.json());
-        setLoading(false);
-    }, [days]);
-    useEffect(() => { load(); }, [load]);
-    const allRows = [];
-    for (const [uid, u] of Object.entries(data)) {
-        const uData = u;
-        if (filterUser && !uData._name?.toLowerCase().includes(filterUser.toLowerCase()) && !uData._email?.toLowerCase().includes(filterUser.toLowerCase()))
-            continue;
-        const dayEntries = Object.entries(uData.days || {});
-        if (dayEntries.length === 0) {
-            allRows.push({ uid, name: uData._name, email: uData._email, role: uData._role, day: '', counts: {} });
-        }
-        for (const [day, counts] of dayEntries) {
-            allRows.push({ uid, name: uData._name, email: uData._email, role: uData._role, day, firstLogin: uData._firstLogin, lastLogin: uData._lastLogin, counts });
-        }
-    }
-    allRows.sort((a, b) => a.name.localeCompare(b.name) || a.uid.localeCompare(b.uid) || (a.day || '').localeCompare(b.day || ''));
-    // Total active seconds per user across the selected period
-    const usageTotalByUser = {};
-    for (const r of allRows)
-        usageTotalByUser[r.uid] = (usageTotalByUser[r.uid] || 0) + (r.counts[TIME_USED_KEY] || 0);
-    // Action columns exclude the time key; time gets its own column
-    const allTypes = [...new Set(allRows.flatMap(r => Object.keys(r.counts)))].filter(t => t !== TIME_USED_KEY).sort((a, b) => (b === 'LOGIN' || b === 'EMAIL_GENERATED' ? 1 : 0) - (a === 'LOGIN' || a === 'EMAIL_GENERATED' ? 1 : 0) || a.localeCompare(b));
-    return (<div className="space-y-4">
-      <div className="flex items-center gap-3">
-        <input type="text" placeholder="Filter by user…" value={filterUser} onChange={e => setFilterUser(e.target.value)} className="w-56 border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[12.5px] focus:outline-none focus:border-[#1b4f99] bg-[#f4f3ef]"/>
-        <select value={days} onChange={e => setDays(Number(e.target.value))} className="border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[12.5px] focus:outline-none focus:border-[#1b4f99] bg-[#f4f3ef]">
-          <option value={7}>Last 7 days</option>
-          <option value={14}>Last 14 days</option>
-          <option value={30}>Last 30 days</option>
-          <option value={90}>Last 90 days</option>
-          <option value={180}>Last 180 days</option>
-          <option value={365}>Last 365 days</option>
-        </select>
-      </div>
-      {loading ? (<p className="text-[13px] text-gray-400 py-6 text-center">Loading…</p>) : allRows.length === 0 ? (<p className="text-[13px] text-gray-400 py-6 text-center">No activity recorded yet.</p>) : (<div className="border border-[#e0ddd4] rounded-xl overflow-x-auto max-h-[600px] overflow-y-auto">
-          <table className="w-full text-[13px]">
-            <thead className="sticky top-0 z-10">
-              <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-                <th className="text-left px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">User</th>
-                <th className="text-left px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">Date</th>
-                <th className="text-center px-3 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">Time used (min)</th>
-                {allTypes.map(t => (<th key={t} className="text-center px-3 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">{ACTION_TYPE_LABELS[t] || t.replace(/_/g, ' ')}</th>))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f0efe9]">
-              {allRows.map((r, i) => (<tr key={`${r.uid}-${r.day}`} className="hover:bg-[#fafaf7]">
-                  {i === 0 || allRows[i - 1].uid !== r.uid ? (<td className="px-4 py-2.5 border-r border-[#f0efe9]" rowSpan={allRows.filter(x => x.uid === r.uid).length}>
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-full bg-[#1b4f99]/60 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
-                          {(r.name || r.email).charAt(0).toUpperCase()}
-                        </div>
-                        <div>
-                          <p className="font-medium text-gray-900 text-[12.5px] flex items-center gap-1.5">
-                            {r.name || '—'}
-                            {r.role && <span className="text-[9.5px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded-full font-medium">{r.role.replace(/_/g, ' ')}</span>}
-                          </p>
-                          <p className="text-[11px] text-gray-400">{r.email}</p>
-                          {usageTotalByUser[r.uid] > 0 && (<p className="text-[10.5px] text-gray-400 mt-0.5">
-                              <span className="text-gray-500">Time in app ({days}d):</span> {formatUsageTotal(usageTotalByUser[r.uid])}
-                            </p>)}
-                          {r.lastLogin && (<p className="text-[10.5px] text-gray-400 mt-0.5">
-                              <span className="text-gray-500">Last login:</span> {new Date(r.lastLogin).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit' })}
-                            </p>)}
-                          {!r.lastLogin && r.firstLogin && (<p className="text-[10.5px] text-gray-400 mt-0.5">
-                              <span className="text-gray-500">Last login:</span> — (first seen {new Date(r.firstLogin).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})
-                            </p>)}
-                        </div>
-                      </div>
-                    </td>) : null}
-                  <td className="px-4 py-2.5 text-[12px] text-gray-600 whitespace-nowrap">
-                    {r.day
-                    ? new Date(r.day + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })
-                    : <span className="text-gray-300 italic">No activity</span>}
-                  </td>
-                  <td className="px-3 py-2.5 text-center text-[12px] tabular-nums text-gray-700">
-                    {formatUsageMinutes(r.counts[TIME_USED_KEY] || 0)}
-                  </td>
-                  {allTypes.map(t => (<td key={t} className="px-3 py-2.5 text-center">
-                      {r.counts[t] ? (<span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${ACTION_TYPE_COLORS[t] || 'bg-gray-50 text-gray-600'}`}>
-                          {r.counts[t]}
-                        </span>) : (<span className="text-[11px] text-gray-300">—</span>)}
-                    </td>))}
-                </tr>))}
-            </tbody>
-          </table>
-        </div>)}
-    </div>);
+  const [data, setData] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [filterUser, setFilterUser] = useState('');
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/actions/summary?days=7', { cache: 'no-store' });
+      if (!res.ok) throw new Error('Unable to load usage logs');
+      setData(await res.json());
+    } catch { setData({}); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const dates = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - (6-i));
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  });
+  const rows = Object.entries(data).map(([uid, u]) => {
+    const apps = u._apps || {};
+    const mostUsed = Object.entries(apps).sort((a,b) => b[1]-a[1])[0]?.[0] || '—';
+    return { uid, user: u._name || u._email || 'Unknown user', email: u._email || '',
+      days: u.days || {}, emails: Number(u._emailsSent || 0), mostUsed };
+  }).filter(r => !filterUser || `${r.user} ${r.email}`.toLowerCase().includes(filterUser.toLowerCase()))
+    .sort((a,b) => a.user.localeCompare(b.user));
+  return <div className="space-y-3">
+    <div className="flex items-center justify-between gap-3">
+      <p className="text-[11px] text-gray-500">Daily active time for the last seven days, emails sent and most-used app.</p>
+      <div className="flex gap-2"><input value={filterUser} onChange={e=>setFilterUser(e.target.value)} placeholder="Search users..." className="w-48 border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[12px] bg-white"/><button onClick={load} className="px-3 py-1.5 border rounded-lg text-[11px]">Refresh</button></div>
+    </div>
+    <div className="border border-[#e0ddd4] rounded-xl overflow-auto max-h-[65vh]">
+      <table className="min-w-[1050px] w-full text-[11px]">
+        <thead className="sticky top-0 z-10 bg-[#f0efe9]"><tr>
+          <th className="text-left px-3 py-3 min-w-[190px]">User</th>
+          {dates.map(d=><th key={d} className="px-2 py-3 text-center">{new Date(d+'T00:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'short'})}</th>)}
+          <th className="px-3 py-3 text-center">Emails Sent</th><th className="px-3 py-3 text-left">Most Used App</th>
+        </tr></thead>
+        <tbody className="divide-y divide-gray-100">
+          {loading ? <tr><td colSpan={10} className="text-center py-8 text-gray-400">Loading usage logs…</td></tr> :
+            rows.map(r=><tr key={r.uid} className="hover:bg-gray-50">
+              <td className="px-3 py-2"><div className="font-medium text-gray-800">{r.user}</div><div className="text-[10px] text-gray-400">{r.email}</div></td>
+              {dates.map(d=><td key={d} className="px-2 py-2 text-center tabular-nums">{r.days[d]?.TIME_USED_SECONDS ? formatUsageMinutes(r.days[d].TIME_USED_SECONDS) : '—'}</td>)}
+              <td className="px-3 py-2 text-center font-semibold">{r.emails || '—'}</td><td className="px-3 py-2">{r.mostUsed}</td>
+            </tr>)}
+          {!loading && !rows.length && <tr><td colSpan={10} className="text-center py-8 text-gray-400">No usage recorded in the last seven days.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    <p className="text-[10px] text-gray-400">Daily usage is shown in minutes. Most Used App tracking starts after this update is deployed.</p>
+  </div>;
 }
 const MODAL_TEMPLATE_DEFS = [
     { key: 'email_ext', name: 'Format 1', isWhatsapp: false, hint: 'Sent directly to customer for overdue invoices' },
+    { key: 'email_ext_notdue', name: 'Format 1 – Overdue + Future Payments', isWhatsapp: false, hint: 'Includes separate overdue and upcoming invoice totals and tables' },
     { key: 'email_int', name: 'Format 2', isWhatsapp: false, hint: 'Sent to internal team for escalation' },
     { key: 'email_esc', name: 'Format 3', isWhatsapp: false, hint: 'Senior management escalation email' },
     { key: 'email_f4', name: 'Format 4', isWhatsapp: false, hint: 'Gentle reminder to customer' },
@@ -1024,7 +1136,7 @@ function TemplatesTab() {
           Click a token to copy it:
         </p>
         <div className="flex flex-wrap gap-1.5">
-          {[['{{CUSTOMER_NAME}}', '{{CUSTOMER_TO_EMAILS}}', '{{CUSTOMER_CC_EMAILS}}'], ['{{TOTAL_OUTSTANDING_AMOUNT}}', '{{OVERDUE_AMOUNT}}', '{{MAX_DAYS_OVERDUE}}', '{{OVERDUE_TABLE}}', '{{NOT_DUE_TABLE}}', '{{ALL_OUTSTANDING_TABLE}}', '{{TODAY}}'],
+          {[['{{CUSTOMER_NAME}}', '{{CUSTOMER_TO_EMAILS}}', '{{CUSTOMER_CC_EMAILS}}'], ['{{TOTAL_OUTSTANDING_AMOUNT}}', '{{OVERDUE_AMOUNT}}', '{{OVERDUE_TABLE_TOTAL}}', '{{NOT_DUE_AMOUNT}}', '{{NOT_DUE_TABLE_TOTAL}}', '{{NON_OVERDUE_TABLE_TOTAL}}', '{{MAX_DAYS_OVERDUE}}', '{{OVERDUE_TABLE}}', '{{NOT_DUE_TABLE}}', '{{NON_OVERDUE_TABLE}}', '{{ALL_OUTSTANDING_TABLE}}', '{{TODAY}}'],
             ['{{SREP1_EMAIL}}', '{{SREP2_EMAIL}}', '{{SREP3_EMAIL}}', '{{SALESMEN_EMAILS}}'],
             ['{{COLLECTION_HEAD_EMAIL}}', '{{OPS_HEAD_EMAIL}}'],
             ['{{OUR_COMPANY_NAME}}'],

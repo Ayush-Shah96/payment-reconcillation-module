@@ -1,10 +1,12 @@
 'use client';
 import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 // Counts active time in the app: a tick every 30s while the tab is visible,
 // flushed to the server about once a minute (and when the page is hidden/closed).
 const TICK_MS = 30_000;
 const FLUSH_MS = 60_000;
 export function UsageTracker() {
+    const routeLocation = useLocation();
     useEffect(() => {
         let pendingSeconds = 0;
         let lastFlush = Date.now();
@@ -16,7 +18,7 @@ export function UsageTracker() {
             fetch('/api/usage/heartbeat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ seconds }),
+                body: JSON.stringify({ seconds, app: routeLocation.pathname }),
                 keepalive: true, // lets the request finish if the page is closing
             }).catch(() => { });
             lastFlush = Date.now();
@@ -40,6 +42,6 @@ export function UsageTracker() {
             window.removeEventListener('pagehide', flush);
             flush();
         };
-    }, []);
+    }, [routeLocation.pathname]);
     return null;
 }

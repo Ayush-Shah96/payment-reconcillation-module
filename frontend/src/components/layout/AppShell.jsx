@@ -6,22 +6,27 @@ import { cn } from '@/lib/utils';
 import { useState, useEffect } from 'react';
 import { ImpersonationOverlay } from '@/components/ImpersonationOverlay';
 import { useEffectiveSession } from '@/lib/effective-session';
+import { fetchJson } from '@/lib/http';
 const primaryNav = [
-    { href: '/dashboard', label: 'Dashboard', d: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
-    { href: '/monitoring', label: 'Monitoring', d: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z' },
-    { href: '/follow-up', label: 'Follow-ups', d: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
-    { href: '/customers', label: 'Customers', d: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z' },
-    { href: '/invoices', label: 'Invoices', d: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
-    { href: '/payments', label: 'Payments', d: 'M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z' },
-    { href: '/credit-limit', label: 'Credit Limits', d: 'M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z' },
-    { href: '/upload', label: 'Master Data', d: 'M4 7v10c0 2 1 3 3 3h10c2 0 3-1 3-3V7M4 7c0-2 1-3 3-3h10c2 0 3 1 3 3M4 7h16M10 11h4m-4 4h4' },
+    { href: '/dashboard', accessKey: 'dashboard', label: 'Dashboard', d: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a2 2 0 002-2v-4a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 002 2' },
+    { href: '/follow-up', accessKey: 'follow-up', label: 'Follow-ups', d: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4' },
+    { href: '/forecast', accessKey: 'forecast', label: 'Forecast', d: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14' },
+    { href: '/discounting-option', accessKey: 'discounting-option', label: 'Discounting Option', d: 'M3 5h18M6 5v14m12-14v14M4 9h4m8 0h4M4 15h4m8 0h4M9 19h6' },
+    { href: '/payments', accessKey: 'payments', label: 'Payments', d: 'M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6zm7-5a2 2 0 11-4 0 2 2 0 014 0z' },
+    { href: '/invoices', accessKey: 'invoices', label: 'Invoices', d: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
+    { href: '/credit-limit', accessKey: 'credit-limit', label: 'Credit Limit', d: 'M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z' },
+    { href: '/upload', accessKey: 'upload', label: 'Master Data', d: 'M4 7v10c0 2 1 3 3 3h10c2 0 3-1 3-3V7M4 7c0-2 1-3 3-3h10c2 0 3 1 3 3M4 7h16M10 11h4m-4 4h4' },
+    { href: '/settings', accessKey: 'settings', label: 'Settings', d: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4' },
 ];
-const utilityNav = [
-    { href: '/automation', label: 'Automation', d: 'M13 10V3L4 14h7v7l9-11h-7z' },
-    { href: '/forecast', label: 'Forecast', d: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' },
-    { href: '/reports', label: 'Reports', d: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z' },
-    { href: '/analytics', label: 'Analytics', d: 'M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z' },
-    { href: '/settings', label: 'Settings', d: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4' },
+const utilityNav = [];
+const ROUTE_TAB_MAP = [
+    ['/dashboard', 'dashboard'], ['/monitoring', 'dashboard'],
+    ['/follow-up', 'follow-up'], ['/commitments', 'follow-up'], ['/reminders', 'follow-up'],
+    ['/forecast', 'forecast'], ['/reports', 'forecast'], ['/analytics', 'forecast'],
+    ['/discounting-option', 'discounting-option'], ['/payments', 'payments'],
+    ['/invoices', 'invoices'], ['/customers', 'invoices'],
+    ['/credit-limit', 'credit-limit'], ['/upload', 'upload'],
+    ['/settings', 'settings'], ['/automation', 'settings'],
 ];
 function Icon({ d }) {
     return (<svg className="w-[16px] h-[16px] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -37,21 +42,25 @@ export function AppShell({ children }) {
     const [companyName, setCompanyName] = useState('');
     const [logoUrl, setLogoUrl] = useState('');
     const [sidebarVisibility, setSidebarVisibility] = useState({});
+    const [tabAccess, setTabAccess] = useState(null);
+    const [tabAccessLoaded, setTabAccessLoaded] = useState(false);
     const [unresolvedReminders, setUnresolvedReminders] = useState(0);
     useEffect(() => {
         const saved = localStorage.getItem('sidebar-collapsed');
         if (saved === 'true')
             setCollapsed(true);
-        fetch('/api/settings').then(r => r.json()).then(d => {
+        fetchJson('/api/settings', undefined, {}).then(d => {
             setCompanyName(d.company_name || '');
             setLogoUrl(d.logo_url || '');
-            try {
-                setSidebarVisibility(JSON.parse(d.sidebar_visibility || '{}'));
-            }
-            catch { }
-        }).catch(() => { });
+            try { setSidebarVisibility(JSON.parse(d.sidebar_visibility || '{}')); } catch { }
+        });
+        fetch('/api/users/me/tab-access')
+            .then(r => { if (!r.ok) throw new Error('Unable to load tab permissions'); return r.json(); })
+            .then(d => setTabAccess({ tabs: d.tabs || {}, isSuperAdmin: d.isSuperAdmin === true }))
+            .catch(() => setTabAccess({ tabs: {}, isSuperAdmin: false }))
+            .finally(() => setTabAccessLoaded(true));
         const refreshReminderBadge = () => {
-            fetch('/api/reminders/unresolved-count', { cache: 'no-store' })
+            fetch('/api/reminders/unresolved-count')
                 .then(r => r.ok ? r.json() : { count: 0 })
                 .then(d => setUnresolvedReminders(typeof d.count === 'number' ? d.count : 0))
                 .catch(() => { });
@@ -59,7 +68,7 @@ export function AppShell({ children }) {
         refreshReminderBadge();
         const t = setInterval(refreshReminderBadge, 60_000);
         return () => clearInterval(t);
-    }, [pathname]);
+    }, []);
     useEffect(() => {
         setMobileOpen(false);
     }, [pathname]);
@@ -76,10 +85,14 @@ export function AppShell({ children }) {
     const initials = userDisplay.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase();
     const w = collapsed ? 'w-[52px]' : 'w-[220px]';
     const ml = collapsed ? 'lg:ml-[52px]' : 'lg:ml-[220px]';
-    const isSuperAdmin = sessionUser?.role === 'SUPER_ADMIN';
-    const filterNav = (items) => isSuperAdmin ? items : items.filter(i => sidebarVisibility[i.href.replace('/', '')] !== false);
+    const isSuperAdmin = tabAccessLoaded ? tabAccess?.isSuperAdmin === true : (!isImpersonating && ['SUPER_ADMIN', 'SUPERADMIN'].includes(sessionUser?.role));
+    const canAccessTab = (key) => isSuperAdmin || (tabAccessLoaded && tabAccess?.tabs?.[key] === true);
+    const filterNav = (items) => !tabAccessLoaded ? [] : items.filter(i => isSuperAdmin || (canAccessTab(i.accessKey) && sidebarVisibility[i.href.replace('/', '')] !== false));
     const filteredPrimary = filterNav(primaryNav);
     const filteredUtility = filterNav(utilityNav);
+    const activeRouteTab = ROUTE_TAB_MAP.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1];
+    const routeAccessDenied = !!activeRouteTab && !canAccessTab(activeRouteTab);
+    const fallbackItem = filteredPrimary[0];
     function NavItem({ href, label, d, badge }) {
         const active = pathname === href || pathname.startsWith(`${href}/`);
         const showBadge = !!badge && badge > 0;
@@ -164,7 +177,17 @@ export function AppShell({ children }) {
           <span className="ml-3 text-[13px] font-semibold text-gray-800">Collections ERP</span>
         </div>
         <main className="app-main flex-1 overflow-hidden flex flex-col">
-          {children}
+          {!tabAccessLoaded ? (
+            <div className="flex-1 grid place-items-center text-[13px] text-gray-500">Checking your section access…</div>
+          ) : routeAccessDenied ? (
+            <div className="flex-1 grid place-items-center p-6 text-center">
+              <div className="max-w-md">
+                <div className="text-[14px] font-semibold text-gray-800">Access not assigned</div>
+                <p className="mt-2 text-[12.5px] text-gray-500">Your account does not have permission to open this section. Contact your administrator to request access.</p>
+                {fallbackItem && <Link href={fallbackItem.href} className="inline-flex mt-4 px-3 py-2 rounded-lg bg-[#1b4f99] text-white text-[12px] font-medium">Open {fallbackItem.label}</Link>}
+              </div>
+            </div>
+          ) : children}
         </main>
       </div>
       <ImpersonationOverlay />
