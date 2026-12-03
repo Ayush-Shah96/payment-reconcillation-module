@@ -181,15 +181,19 @@ def _visible_salesman_names(db, user):
     # Return names visible to a SALESMAN login; None means unrestricted.
     if user.get("role") != "SALESMAN":
         return None
-    users = _rows(db, "SELECT id,alias,name,\"reportingToId\" AS reporting_to_id FROM public.\"User\" WHERE role::text='SALESMAN' AND \"isActive\"=true")
+    # Inactive salesmen are loaded too: a mapping to a salesman who has left
+    # the company must keep showing that salesman's invoices, forecast and
+    # companies to the successor. Only active logins take part in the
+    # reporting-line traversal below.
+    users = _rows(db, "SELECT id,alias,name,\"isActive\" AS is_active,\"reportingToId\" AS reporting_to_id FROM public.\"User\" WHERE role::text='SALESMAN'")
     mappings = _rows(db, "SELECT \"handlerId\" AS handler_id,\"salesmanId\" AS salesman_id FROM public.\"SalesmanMapping\"")
     by_id = {str(row["id"]): row for row in users}
-    if str(user["id"]) not in by_id:
+    if not by_id.get(str(user["id"]), {}).get("is_active"):
         return []
     juniors = {}
     for row in users:
         manager = row.get("reporting_to_id")
-        if manager:
+        if manager and row.get("is_active"):
             juniors.setdefault(str(manager), []).append(str(row["id"]))
     scope = [str(user["id"])]
     seen = set(scope)

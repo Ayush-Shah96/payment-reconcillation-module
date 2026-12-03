@@ -63,12 +63,6 @@ def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_requ
     open_rows = _one(db, 'SELECT COUNT(*) AS n FROM public."Invoice" WHERE "customerId"=:cid AND "isPaid"=false', {"cid": inv["customerId"]})
     db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:cid'), {"paid": int(open_rows["n"] or 0) == 0, "cid": inv["customerId"]})
     _audit(db,user,"PAYMENT_RECORDED",f"Invoice {iid}, amount {amount}"); db.commit()
-    # Capture the new verified receipt and refresh only the current/future forecast version.
-    try:
-        from apps.analytics.forecast_runs import create_forecast_run
-        create_forecast_run(db, user, trigger="PAYMENT_RECORDED")
-    except Exception:
-        db.rollback()
     return {"id":pid,"invoiceId":iid,"amount":float(amount),"paymentDate":payment_date,"source":body.get("source") or "MANUAL","note":body.get("note")}
 
 @router.delete("/payments")
@@ -93,11 +87,4 @@ async def delete_payments(request: Request, db: Session = Depends(get_db), user=
         remaining_customer = _one(db, 'SELECT COUNT(*) FILTER (WHERE "isPaid"=false) AS n FROM public."Invoice" WHERE "customerId"=:cid', {"cid": p["cid"]})
         db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:id'), {"paid": int(remaining_customer["n"] or 0) == 0, "id": p["cid"]})
     db.commit()
-    # Persist the revised collection snapshot for today; earlier calendar dates
-    # continue to read their previously stored versions.
-    try:
-        from apps.analytics.forecast_runs import create_forecast_run
-        create_forecast_run(db, user, trigger="PAYMENT_DELETED")
-    except Exception:
-        db.rollback()
     return {"success":True,"deleted":len(rows)}

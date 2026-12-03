@@ -27,6 +27,9 @@ export default function DailyTab() {
     const [loadError, setLoadError] = useState('');
     const [saving, setSaving] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
+    const [dayDetail, setDayDetail] = useState(null);
+    const [dayLoading, setDayLoading] = useState(false);
+    const [dayError, setDayError] = useState('');
     const calendarRef = useRef(null);
     const [calendarFullscreen, setCalendarFullscreen] = useState(false);
     async function openLandscapeCalendar() {
@@ -82,6 +85,22 @@ export default function DailyTab() {
         window.addEventListener('focus', onFocus);
         return () => window.removeEventListener('focus', onFocus);
     }, [load]);
+    async function openDay(isoDate) {
+        setDayLoading(true);
+        setDayError('');
+        setDayDetail({ date: isoDate, lines: [], loading: true });
+        try {
+            const res = await apiFetch(`/api/forecast/day?date=${isoDate}`, { cache: 'no-store' });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(json.detail || `Could not load the day (${res.status})`);
+            setDayDetail(json);
+        } catch (err) {
+            setDayError(err?.message || 'Could not load the day.');
+            setDayDetail(null);
+        } finally {
+            setDayLoading(false);
+        }
+    }
     const settingsDirty = JSON.stringify(draftSettings) !== JSON.stringify(savedSettings);
     async function saveSettings() {
         setSaving(true);
@@ -158,9 +177,10 @@ export default function DailyTab() {
     const now = new Date();
     const isCurrentMonth = currentMonth === now.getMonth() && currentYear === now.getFullYear();
     return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
+      {dayDetail && <DayDetailModal detail={dayDetail} loading={dayLoading} error={dayError} onClose={() => { setDayDetail(null); setDayError(''); }} />}
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
-      {meta?.latestRunDate && (<div className="text-[11px] text-gray-500 forecast-run-caption">Forecast run dated {meta.latestRunDate} · Excel: {meta.customersWithExcel} customers · payment history: {meta.customersWithRecent} · default: {meta.customersUsingDefault}</div>)}
-      {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Each outstanding upload saves a new forecast version. Earlier dates keep their saved forecast and collected values; only the upload date and future dates use the new version. Past dates without a saved run are reconstructed estimates.</div>)}
+      {meta?.latestRunDate ? (<div className="text-[11px] text-gray-500 forecast-run-caption">Latest outstanding upload: {meta.latestRunDate} · customers with an average-days delay: {meta.customersWithExcel ?? 0} · customers without one (no forecast): {meta.customersUsingDefault ?? 0}</div>) : (<div role="status" className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">No outstanding upload found. Upload the daily Outstanding file to see Due, and a second day's upload to see Collected.</div>)}
+      {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Due comes from each day's outstanding upload. Collected is the fall in outstanding since the previous upload, so it starts from the second upload. Forecast uses the Customer Average Payment Days Excel. Earlier dates keep the forecast they were made with.</div>)}
       {/* Header row: month nav (left) | legend + monthly totals (right) | gear (far right) */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 forecast-daily-header">
         <div className="flex items-center gap-2">
@@ -201,7 +221,7 @@ export default function DailyTab() {
       {/* Settings panel */}
       {showSettings && (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm shrink-0 divide-y divide-[#f0efe9]">
           <div className="px-4 py-3 bg-blue-50/70 text-[11px] leading-5 text-blue-900">
-            The uploaded Customer Avg Payment Date Excel is the minimum delay after due date. Verified payment history can increase this delay but never shorten it. Customers missing both sources use a 15-day default. Each outstanding upload stores an immutable forecast version and verified daily collections. Earlier dates keep their saved values; the latest upload refreshes the current and future forecast. Dates before the first saved run are reconstructed estimates, not original predictions.
+            Due: the outstanding of invoices due on each date, taken from that day's outstanding upload (the latest upload for future dates). Collected: the amount by which each invoice's outstanding fell since the previous upload; invoices that disappeared count in full. Forecast: each open invoice is expected on its due date plus its customer's average delay from the Customer Avg Payment Date Excel, or the day after the upload if that date has passed. Customers missing from the Excel get no forecast. Each day keeps the forecast made with the upload before it, so past forecasts do not change when new files arrive.
           </div>
 
           {/* Display unit */}
@@ -293,7 +313,7 @@ export default function DailyTab() {
                     const today = dd.isToday;
                     const bgCls = today ? 'bg-blue-50' : past ? 'bg-green-50/60' : 'bg-white';
                     const ringCls = today ? 'ring-2 ring-[#1b4f99] ring-inset z-10' : '';
-                    return (<div key={di} className={`forecast-day-cell flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
+                    return (<div key={di} onClick={() => openDay(dd.date)} className={`forecast-day-cell cursor-pointer hover:brightness-95 flex flex-row items-stretch border-r border-[#f0efe9] last:border-r-0 ${bgCls} ${ringCls} min-h-0 ${isWeekend && !today ? 'bg-opacity-60' : ''}`} style={isWeekend && !today ? WEEKEND_STRIPE : undefined}>
                       {/* Date — left half */}
                       <div className={`forecast-day-number w-1/2 flex items-center justify-center font-extrabold leading-none
                         ${today ? 'text-[#1b4f99]' : past ? 'text-gray-500' : 'text-gray-800'}`} style={{ fontSize: 'clamp(28px, 4.4vh, 52px)' }}>
@@ -301,10 +321,9 @@ export default function DailyTab() {
                       </div>
                       {/* All three measures are shown for every date. */}
                       <div className="forecast-day-values w-1/2 flex flex-col py-0.5 pr-1 gap-0">
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={rawNum(dd.dueAmount)}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
-                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
-                        <div className="forecast-variance">{dd.isPast && dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className={`forecast-value forecast-due ${dd.dueEstimated ? 'italic opacity-80' : ''}`} title={dd.dueAmount == null ? 'No outstanding upload for this date' : (dd.dueEstimated ? 'Estimated from invoice due dates (no upload for this day): ' : '') + rawNum(dd.dueAmount)}>{dd.dueAmount == null ? '—' : (dd.dueEstimated ? '~' : '') + fmtNum(dd.dueAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className={`forecast-value forecast-plan ${dd.forecastEstimated ? 'italic opacity-80' : ''}`} title={dd.forecastAmount == null ? 'No forecast' : (dd.forecastEstimated ? 'Rebuilt from the database for a past day with no upload: ' : '') + rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : (dd.forecastEstimated ? '~' : '') + fmtNum(dd.forecastAmount, displayUnit)}</span></div>
+                        <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : (dd.collectedFrom === 'payments' ? 'Recorded payments for this day (invoices that dropped out of an upload): ' : 'Collected: ') + rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
                       </div>
                     </div>);
                 })}
@@ -330,6 +349,64 @@ export default function DailyTab() {
         }))}
         </div>
       </div>
+      </div>
+    </div>);
+}
+
+
+function fullInr(value) {
+    const n = Number(value || 0);
+    return '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+}
+
+function dayLabel(iso) {
+    const [y, m, d] = String(iso).split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function DayDetailModal({ detail, loading, error, onClose }) {
+    const lines = detail?.lines || [];
+    return (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}
+        className="bg-white rounded-xl shadow-xl border border-[#e0ddd4] w-full max-w-[920px] max-h-[85vh] flex flex-col">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#ece9de]">
+          <div>
+            <h3 className="text-[15px] font-semibold text-gray-900">Expected receipts · {detail?.date ? dayLabel(detail.date) : ''}</h3>
+            <p className="text-[11.5px] text-gray-500 mt-0.5">{detail?.source || ''}{detail?.estimated ? ' · estimate' : ''}</p>
+          </div>
+          <button onClick={onClose} className="text-gray-500 hover:text-gray-800 text-[18px] leading-none px-2">×</button>
+        </div>
+        <div className="px-5 py-3 flex items-center gap-6 border-b border-[#f3f1ea]">
+          <div><p className="text-[11px] text-gray-500">Forecast for the day</p><p className="text-[16px] font-semibold text-blue-700 tabular-nums">{loading ? '…' : fullInr(detail?.total)}</p></div>
+          <div><p className="text-[11px] text-gray-500">Invoices</p><p className="text-[16px] font-semibold text-gray-900 tabular-nums">{loading ? '…' : lines.length}</p></div>
+        </div>
+        <div className="overflow-auto px-5 py-3">
+          {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
+          {!error && loading && <p className="text-[12px] text-gray-500 py-6 text-center">Loading invoices…</p>}
+          {!error && !loading && lines.length === 0 && <p className="text-[12px] text-gray-500 py-6 text-center">No invoice is forecast to be received on this day.</p>}
+          {!error && !loading && lines.length > 0 && (<table className="min-w-full text-[12px]">
+            <thead className="text-gray-500 text-left sticky top-0 bg-white">
+              <tr>
+                <th className="py-1.5 pr-3 font-medium">Customer</th>
+                <th className="py-1.5 pr-3 font-medium">Invoice</th>
+                <th className="py-1.5 pr-3 font-medium">Due date</th>
+                <th className="py-1.5 pr-3 font-medium text-right">Delay (days)</th>
+                <th className="py-1.5 pr-3 font-medium">Basis</th>
+                <th className="py-1.5 font-medium text-right">Expected amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => (<tr key={`${l.invoiceNumber}-${i}`} className="border-t border-[#f0efe9]">
+                <td className="py-1.5 pr-3 text-gray-900">{l.customerName || '—'}</td>
+                <td className="py-1.5 pr-3 tabular-nums text-gray-700">{l.invoiceNumber || '—'}</td>
+                <td className="py-1.5 pr-3 tabular-nums text-gray-600">{l.dueDate || '—'}</td>
+                <td className="py-1.5 pr-3 text-right tabular-nums text-gray-600">{l.delayDays ?? '—'}</td>
+                <td className="py-1.5 pr-3 text-gray-500">{l.basis}</td>
+                <td className="py-1.5 text-right tabular-nums font-semibold text-gray-900">{fullInr(l.outstanding)}</td>
+              </tr>))}
+            </tbody>
+          </table>)}
+        </div>
       </div>
     </div>);
 }

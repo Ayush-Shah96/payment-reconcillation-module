@@ -26,6 +26,7 @@ from apps.staff.routes import router as staff_router
 from apps.users.routes import router as users_router
 from apps.analytics.routes import router as analytics_router
 from apps.uploads.routes import router as uploads_router
+from apps.reconciliation.routes import router as reconciliation_router
 from apps.settings.routes import router as settings_router
 from apps.workflow.routes import router as workflow_router
 from apps.health.routes import router as health_router
@@ -69,7 +70,11 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("discounting-option",)
     if path.startswith("/master-data/customer-average-payment-days"):
         return ("upload",)
-    if path.startswith("/analytics/forecast") or path.startswith("/forecast/daily") or path.startswith("/forecast/accuracy"):
+    if path.startswith("/reconciliation/upload"):
+        return ("upload",)
+    if path.startswith("/reconciliation"):
+        return ("reconciliation",)
+    if path.startswith("/analytics/forecast") or path.startswith("/forecast/day") or path.startswith("/forecast/accuracy"):
         return ("forecast",)
     if path.startswith("/customers/credit-limits"):
         return ("credit-limit",)
@@ -207,7 +212,7 @@ routers = [
     authentication_router, administration_router, customers_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, health_router,
+    analytics_router, uploads_router, settings_router, workflow_router, health_router, reconciliation_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

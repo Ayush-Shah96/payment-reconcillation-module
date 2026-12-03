@@ -7,6 +7,7 @@ TAB_ACCESS_ITEMS = (
     {"key": "dashboard", "label": "Dashboard", "path": "/dashboard"},
     {"key": "follow-up", "label": "Follow-ups", "path": "/follow-up"},
     {"key": "forecast", "label": "Forecast", "path": "/forecast"},
+    {"key": "reconciliation", "label": "Reconcillation", "path": "/reconciliation"},
     {"key": "discounting-option", "label": "Discounting Option", "path": "/discounting-option"},
     {"key": "payments", "label": "Payments", "path": "/payments"},
     {"key": "invoices", "label": "Invoices", "path": "/invoices"},

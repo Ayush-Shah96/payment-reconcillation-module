@@ -3,6 +3,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useToast } from '@/lib/toast';
 import { extractEmails, BLANK_LOCATION, BLANK_LOCATION_LABEL } from '@/lib/utils';
+import BankStatementUpload from '@/components/reconciliation/BankStatementUpload';
 const TABS = [
     {
         key: 'outstanding', label: 'Outstanding Invoices', desc: 'Upload AR outstanding / invoice data snapshot',
@@ -19,6 +20,10 @@ const TABS = [
     {
         key: 'avg-payment-date', label: 'Customer Avg Payment Date', desc: 'Upload and review customer average payment delay days',
         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v14H4V6a1 1 0 011-1z"/></svg>,
+    },
+    {
+        key: 'statements', label: 'Bank Statements', desc: 'Upload bank account statements for the Reconcillation page',
+        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 10l9-6 9 6M5 10v8m4-8v8m6-8v8m4-8v8M3 20h18" /></svg>,
     },
 ];
 const COLUMNS = {
@@ -292,6 +297,7 @@ export default function MasterDataPage() {
           </div>
         </div>)}
 
+      {activeTab === 'statements' && (<div className="flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /></div>)}
       {activeTab === 'people' && (<div className="flex-1 min-h-0 overflow-y-auto">
           <PeopleDirectoryTab />
         </div>)}

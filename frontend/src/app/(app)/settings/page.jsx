@@ -7,6 +7,7 @@ import { useUnsavedWarning } from '@/hooks/useUnsavedWarning';
 import { ALL_COLUMNS, getEnabledColumns, setEnabledColumns, getAllColumnDefs, extraFieldColumnId, getColumnDef, EXT_PREFIX } from '@/lib/invoiceColumns';
 import { useEffectiveSession } from '@/lib/effective-session';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
+import { SalesmanMultiSelect } from '@/components/settings/SalesmanMultiSelect';
 const baseTabs = [
     { key: 'email', label: 'Email Setup' },
     { key: 'templates', label: 'Templates' },
@@ -436,6 +437,7 @@ const SIDEBAR_ITEMS = [
     { key: 'customers', label: 'Customers', group: 'Operations' },
     { key: 'invoices', label: 'Invoices', group: 'Operations' },
     { key: 'payments', label: 'Payments', group: 'Operations' },
+    { key: 'reconciliation', label: 'Reconcillation', group: 'Operations' },
     { key: 'credit-limit', label: 'Credit Limits', group: 'Operations' },
     { key: 'upload', label: 'Master Data', group: 'Operations' },
     { key: 'automation', label: 'Automation', group: 'Platform' },
@@ -518,6 +520,7 @@ const TAB_ACCESS_ITEMS = [
     { key: 'dashboard', label: 'Dashboard' },
     { key: 'follow-up', label: 'Follow-ups' },
     { key: 'forecast', label: 'Forecast' },
+    { key: 'reconciliation', label: 'Reconcillation' },
     { key: 'discounting-option', label: 'Discounting Option' },
     { key: 'payments', label: 'Payments' },
     { key: 'invoices', label: 'Invoices' },
@@ -549,6 +552,50 @@ function UsersTab() {
         fetchJson(`/api/users?tab=${tab}`, undefined, []).then(setUsers);
     }, [staffTab]);
     useEffect(() => { loadUsers(); }, [loadUsers]);
+    // Salesman mapping (Staff Accounts only): which salesmen's invoices,
+    // forecast and companies each staff login can see. Keyed by login id.
+    const [mappingsByUser, setMappingsByUser] = useState({});
+    const [savingMappingFor, setSavingMappingFor] = useState('');
+    const loadMappings = useCallback(() => {
+        fetchJson('/api/users/mappings', { cache: 'no-store' }, []).then((rows) => {
+            const next = {};
+            (Array.isArray(rows) ? rows : []).forEach((r) => {
+                next[r.userId] = {
+                    reportingToId: r.reportingToId || null,
+                    mappedSalesmenIds: Array.isArray(r.mappedSalesmenIds) ? r.mappedSalesmenIds : [],
+                };
+            });
+            setMappingsByUser(next);
+        });
+    }, []);
+    useEffect(() => { if (staffTab) loadMappings(); }, [staffTab, loadMappings]);
+    // Every salesman login except the row itself. Inactive (left/on leave)
+    // salesmen stay selectable, because that is the handover case.
+    function salesmanOptionsFor(self) {
+        return users
+            .filter((x) => x.role === 'SALESMAN' && x.id !== self.id)
+            .map((x) => ({
+                value: x.id,
+                label: `${x.alias || x.name || x.username || 'Unnamed'}${x.isActive ? '' : ' (inactive)'}`,
+            }));
+    }
+    async function saveSalesmanMapping(target, nextIds) {
+        const previous = mappingsByUser[target.id] || { reportingToId: null, mappedSalesmenIds: [] };
+        setMappingsByUser((cur) => ({ ...cur, [target.id]: { ...previous, mappedSalesmenIds: nextIds } }));
+        setSavingMappingFor(target.id);
+        // reportingToId is sent back unchanged: the server clears it when omitted.
+        const res = await fetch('/api/users/mappings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: target.id, reportingToId: previous.reportingToId, mappedSalesmenIds: nextIds }),
+        });
+        const data = await safeJson(res, {});
+        setSavingMappingFor('');
+        if (!res.ok) {
+            setMappingsByUser((cur) => ({ ...cur, [target.id]: previous }));
+            alert(data.detail || data.error || 'Failed to save salesman mapping');
+        }
+    }
     useEffect(() => {
         function handleClick(e) {
             if (infoRef.current && !infoRef.current.contains(e.target)) {
@@ -574,7 +621,7 @@ function UsersTab() {
             }
         }
         else
-            alert(data.error || 'Failed to create user');
+            alert(data.detail || data.error || 'Failed to create user');
     }
     async function deleteUser(id) {
         const res = await fetch(`/api/users?id=${id}`, { method: 'DELETE' });
@@ -619,7 +666,7 @@ function UsersTab() {
             }
         }
         else
-            alert(data.error || 'Failed to update user');
+            alert(data.detail || data.error || 'Failed to update user');
     }
     async function resetPassword(userId) {
         const newPwd = prompt('Enter new password:');
@@ -688,7 +735,7 @@ function UsersTab() {
     }
     const roles = canManageAll
         ? ['SUPER_ADMIN', 'ADMIN', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD']
-        : ['ADMIN', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD'];
+        : ['USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD'];
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]';
     return (<div className="space-y-4">
       {/* Subtabs */}
@@ -772,9 +819,17 @@ function UsersTab() {
       {/* Edit User Modal */}
       {editingUser && (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setEditingUser(null)}>
           <div className="bg-white rounded-xl border border-[#e0ddd4] shadow-xl p-5 w-full max-w-md mx-4 space-y-3" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <p className="font-semibold text-gray-900 text-[13px]">Edit User</p>
-              <p className="text-[11.5px] text-gray-500 truncate ml-2">{editingUser.email}</p>
+            <div className="flex items-center justify-between gap-2 border-b border-[#f0efe9] pb-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-gray-900 text-[13px]">Edit User</p>
+                <p className="text-[11.5px] text-gray-500 truncate">{editingUser.email}</p>
+              </div>
+              <div className="flex gap-2 shrink-0">
+                <button onClick={() => setEditingUser(null)} className="px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-[#f4f3ef] text-gray-600">Cancel</button>
+                <button onClick={saveEdit} disabled={saving} className="px-4 py-1.5 bg-[#1b4f99] text-white text-[12px] rounded-lg disabled:opacity-60">
+                  {saving ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
             </div>
             {[{ key: 'name', label: 'Full Name', type: 'text' }, { key: 'username', label: 'Username', type: 'text' }, { key: 'alias', label: 'Alias', type: 'text' }, { key: 'email', label: 'Email', type: 'text' }].map((f) => {
                 const isStaff = STAFF_ROLES.has(editingUser.role);
@@ -796,12 +851,6 @@ function UsersTab() {
               <select value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value })} className="w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white">
                 {roles.map((r) => <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>)}
               </select>
-            </div>
-            <div className="flex gap-2 pt-1">
-              <button onClick={() => setEditingUser(null)} className="px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-[#f4f3ef] text-gray-600">Cancel</button>
-              <button onClick={saveEdit} disabled={saving} className="px-4 py-1.5 bg-[#1b4f99] text-white text-[12px] rounded-lg disabled:opacity-60">
-                {saving ? 'Saving…' : 'Save Changes'}
-              </button>
             </div>
           </div>
         </div>)}
@@ -842,12 +891,12 @@ function UsersTab() {
         <table className="w-full text-[13px]">
           <thead>
             <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', 'Actions'].map((h) => (<th key={h} className="text-left px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">{h}</th>))}
+              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', ...(staffTab ? ['Mapped Salesmen'] : []), 'Actions'].map((h) => (<th key={h} className="text-left px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em]">{h}</th>))}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#f0efe9]">
             {filteredUsers.length === 0 ? (<tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-[13px] text-gray-400">
+                <td colSpan={staffTab ? 8 : 7} className="px-4 py-8 text-center text-[13px] text-gray-400">
                   {staffTab ? 'No staff accounts yet. Use "Sync Staff" to auto-create from people directory, or "Add User" to create manually.' : 'No system users found.'}
                 </td>
               </tr>) : filteredUsers.map((u) => (<tr key={u.id} className={`hover:bg-[#fafaf7] ${confirmDelete === u.id ? 'bg-red-50' : ''}`}>
@@ -863,6 +912,9 @@ function UsersTab() {
                     {u.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
+                {staffTab && (<td className="px-4 py-2.5 min-w-[220px]">
+                  <SalesmanMultiSelect options={salesmanOptionsFor(u)} selected={mappingsByUser[u.id]?.mappedSalesmenIds || []} onChange={(ids) => saveSalesmanMapping(u, ids)} disabled={savingMappingFor === u.id}/>
+                </td>)}
                 <td className="px-4 py-2.5 text-right whitespace-nowrap">
                   {editingUser?.id === u.id ? (<div className="flex gap-1">
                       <button onClick={saveEdit} disabled={saving} className="px-2 py-1 text-[11px] bg-blue-600 text-white rounded hover:bg-blue-700">Save</button>
@@ -896,7 +948,7 @@ function UsersTab() {
 }
 // ── App Access Tab ────────────────────────────────────────────────────────────
 const APP_ACCESS_COLUMNS = [
-  ['dashboard','Dashboard'],['follow-up','Follow-ups'],['forecast','Forecast'],
+  ['dashboard','Dashboard'],['follow-up','Follow-ups'],['forecast','Forecast'],['reconciliation','Reconcillation'],
   ['discounting-option','Discount Option'],['payments','Payments'],['invoices','Invoices'],
   ['credit-limit','Credit Limit'],['upload','Master Data'],['settings','Settings'],
 ];

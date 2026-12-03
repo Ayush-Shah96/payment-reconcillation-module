@@ -104,262 +104,10 @@ def _month_shift(value, months):
     return date(year, month0 + 1, 1)
 
 
-def _forecast_customer_name_key(value):
-    """Normalize Excel and database customer names, ignoring punctuation and spacing."""
-    value = str(value or "").replace("\\u00a0", " ").casefold()
-    return re.sub(r"[^a-z0-9]", "", value)
-
-
-def _forecast_source_data(db, user, today, scope_sql=None, scope_params=None, payments_start=None, payments_end=None):
-    '''Load open invoices, actual collections, commitments and imported Excel averages.
-
-    The imported customer Excel is the minimum promised delay after due date.
-    Verified payment history may increase that delay, but can never shorten the
-    Excel minimum. Customers missing from Excel use verified payment history;
-    customers missing both use the system default.
-    The optional payment date window applies only to actual Collected values.
-    '''
-    if scope_sql is None:
-        scope_sql, scope_params = _customer_scope_sql(db, user, "c")
-    scope_params = scope_params or {}
-    if scope_sql == "FALSE":
-        return {"customers": [], "invoices": [], "payments": [], "commitments": [],
-                "patterns": {}, "portfolioDays": FORECAST_DEFAULT_DELAY_DAYS,
-                "customersWithExcel": 0, "customersUsingFallback": 0,
-                "excelRecordCount": 0, "unlinkedCommitments": []}
-
-    customers = _rows(db, f'''SELECT c.id,c.name FROM public."Customer" c WHERE {scope_sql}''', scope_params)
-    customer_ids = [r["id"] for r in customers]
-    if not customer_ids:
-        return {"customers": [], "invoices": [], "payments": [], "commitments": [],
-                "patterns": {}, "portfolioDays": FORECAST_DEFAULT_DELAY_DAYS,
-                "customersWithExcel": 0, "customersUsingFallback": 0,
-                "excelRecordCount": 0, "unlinkedCommitments": []}
-
-    invoices = _rows(db, f'''SELECT i.id,i."customerId" AS "customerId",i."invoiceNumber" AS "invoiceNumber",
-            i."invoiceDate" AS "invoiceDate",i."dueDate" AS "dueDate",i."creditPeriod" AS "creditPeriod",
-            i."invoiceAmount" AS "invoiceAmount",i."outstandingAmount" AS outstanding,
-            i."isPaid" AS "isPaid",c.name AS "customerName"
-        FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND i."isPaid"=false AND COALESCE(i."outstandingAmount",0)>0
-          AND i."dueDate" IS NOT NULL''', scope_params)
-
-    payment_window_sql = ""
-    payment_window_params = dict(scope_params)
-    if payments_start is not None:
-        payment_window_sql += ' AND p."paymentDate">=:payments_start'
-        payment_window_params["payments_start"] = payments_start
-    if payments_end is not None:
-        payment_window_sql += ' AND p."paymentDate"<:payments_end'
-        payment_window_params["payments_end"] = payments_end
-    payments = _rows(db, f'''SELECT p.amount,p."paymentDate" AS "paymentDate",p.source::text AS source,
-            i."customerId" AS "customerId",p."invoiceId" AS "invoiceId",i."invoiceDate" AS "invoiceDate"
-        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
-        JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND COALESCE(p.source::text, '') <> 'SNAPSHOT_INFERRED'{payment_window_sql}''', payment_window_params)
-    # Full history is independent of current open invoices and the reporting window.
-    # Fully paid invoices are essential evidence of customer payment behaviour.
-    pattern_payments = _rows(db, f'''SELECT p.amount,p."paymentDate" AS "paymentDate", p."invoiceId" AS "invoiceId",
-            i."customerId" AS "customerId",i."dueDate" AS "dueDate"
-        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
-        JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND i."dueDate" IS NOT NULL
-          AND COALESCE(p.source::text, '') <> 'SNAPSHOT_INFERRED'
-          AND COALESCE(p.amount,0)>0 AND p."paymentDate" IS NOT NULL''', scope_params)
-
-    commitments = _rows(db, f'''SELECT cm.id,cm."customerId" AS "customerId",
-            cm."invoiceId" AS "invoiceId",cm.amount,cm."promisedDate" AS "promisedDate",
-            cm.status::text AS status
-        FROM public."Commitment" cm JOIN public."Customer" c ON c.id=cm."customerId"
-        WHERE {scope_sql} AND cm.status::text IN ('PENDING','PARTIAL')
-          AND cm."promisedDate" IS NOT NULL''', scope_params)
-
-    avg_days_setting = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
-                             {"key": "customer_average_payment_days"})
-    avg_days_payload = _json(avg_days_setting.get("value") if avg_days_setting else None, {}) or {}
-    imported_by_name = {}
-    excel_record_count = 0
-    for row in avg_days_payload.get("rows", []) if isinstance(avg_days_payload, dict) else []:
-        name = _forecast_customer_name_key(row.get("customerName"))
-        try:
-            value = float(row.get("averageDaysToPay")) if row.get("averageDaysToPay") not in (None, "") else None
-        except (TypeError, ValueError):
-            value = None
-        if name and value is not None:
-            imported_by_name.setdefault(name, []).append(value)
-            excel_record_count += 1
-    # Duplicate Excel customer rows are averaged rather than silently selecting one.
-    imported_by_name = {name: sum(values) / len(values) for name, values in imported_by_name.items() if values}
-
-    # Amount-weighted customer latency: Due Date -> Payment Date.
-    weighted_history = {}
-    for pay in pattern_payments:
-        paid = _as_date(pay.get("paymentDate"))
-        due = _as_date(pay.get("dueDate"))
-        amount = max(0.0, _num(pay.get("amount")))
-        if paid and due and amount > 0:
-            bucket = weighted_history.setdefault(pay["customerId"], [0.0, 0.0])
-            bucket[0] += (paid - due).days * amount
-            bucket[1] += amount
-
-    patterns = {}
-    for customer in customers:
-        cid = customer["id"]
-        history = weighted_history.get(cid)
-        history_days = (history[0] / history[1]) if history and history[1] > 0 else None
-        excel_days = imported_by_name.get(_forecast_customer_name_key(customer.get("name")))
-        if excel_days is not None:
-            # Excel is the source-of-truth minimum: payment behaviour may prove
-            # the customer takes longer, but must never pull the forecast earlier.
-            effective_days = max(float(excel_days), float(history_days)) if history_days is not None else float(excel_days)
-            patterns[cid] = {"averageDaysToPay": effective_days,
-                             "source": "excel_minimum" if history_days is not None else "excel"}
-        elif history_days is not None:
-            patterns[cid] = {"averageDaysToPay": history_days, "source": "payment_history"}
-        else:
-            patterns[cid] = {"averageDaysToPay": None, "source": "system_default"}
-
-    return {"customers": customers, "invoices": invoices, "payments": payments,
-            "commitments": commitments, "patterns": patterns, "patternPayments": pattern_payments,
-            "portfolioDays": FORECAST_DEFAULT_DELAY_DAYS,
-            "customersWithExcel": sum(1 for x in patterns.values() if x["source"] == "excel"),
-            "customersUsingFallback": sum(1 for x in patterns.values() if x["source"] != "excel"),
-            "excelRecordCount": excel_record_count,
-            "unlinkedCommitments": [c for c in commitments if not c.get("invoiceId")]}
-
-
-def _forecast_invoice_predictions(data, today):
-    # Create invoice-level prediction slices; commitments take priority.
-    commitments_by_invoice = {}
-    for cm in data["commitments"]:
-        if cm.get("invoiceId") and _as_date(cm.get("promisedDate")):
-            commitments_by_invoice.setdefault(cm["invoiceId"], []).append(cm)
-    predictions = []
-    for inv in data["invoices"]:
-        due = _as_date(inv.get("dueDate"))
-        if not due:
-            continue
-        outstanding = max(0.0, _num(inv.get("outstanding")))
-        if outstanding <= 0:
-            continue
-        info = data["patterns"].get(inv["customerId"], {})
-        payment_days = info.get("averageDaysToPay")
-        if payment_days is not None:
-            # Common business definition: expected payment date = due date + latency.
-            latency = round(float(payment_days))
-            normal_date = due + timedelta(days=latency)
-            source = info.get("source", "payment_history")
-        else:
-            latency = FORECAST_DEFAULT_DELAY_DAYS
-            normal_date = due + timedelta(days=latency)
-            source = "system_default"
-        # Overdue: the expected date has already passed, so the amount is expected today.
-        slipped = normal_date < today
-        if slipped:
-            normal_date = today
-        allocated = 0.0
-        active = sorted(commitments_by_invoice.get(inv["id"], []), key=lambda x: _as_date(x.get("promisedDate")) or date.max)
-        for cm in active:
-            promised = _as_date(cm.get("promisedDate"))
-            amount = min(max(0.0, _num(cm.get("amount"))), max(0.0, outstanding - allocated))
-            if amount <= 0 or not promised or promised < today:
-                continue
-            predictions.append({"invoiceId": inv["id"], "customerId": inv["customerId"],
-                "dueDate": due, "predictedDate": promised, "predictedAmount": amount,
-                "source": "commitment", "delayDays": (promised - due).days, "commitmentId": cm["id"], "slipped": False})
-            allocated += amount
-            if allocated >= outstanding:
-                break
-        remainder = max(0.0, outstanding - allocated)
-        if remainder > 0:
-            predictions.append({"invoiceId": inv["id"], "customerId": inv["customerId"],
-                "dueDate": due, "predictedDate": normal_date, "predictedAmount": remainder,
-                "source": source, "delayDays": latency, "commitmentId": None, "slipped": slipped})
-    return predictions
-
-
-def _historical_outstanding_by_month(db, user, months):
-    """Reconstruct month-end exposure with batched invoice/payment reads."""
-    if not months:
-        return {}
-    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
-    last = max(m["end"] for m in months)
-    invoices = _rows(db, f'''SELECT i.id,i."invoiceAmount" AS "invoiceAmount",
-            i."dueDate"::date AS "dueDate"
-        FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND i."dueDate" IS NOT NULL''', scope_params)
-    payments = _rows(db, f'''SELECT p."invoiceId" AS "invoiceId",
-            p."paymentDate"::date AS "paymentDate",p.amount
-        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
-        JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND COALESCE(p.source::text, '') <> 'SNAPSHOT_INFERRED'
-          AND p."paymentDate"::date <= :last_end''', {**scope_params, "last_end": last})
-    paid_by_invoice = {}
-    for payment in payments:
-        paid_by_invoice.setdefault(payment["invoiceId"], []).append(
-            (_as_date(payment["paymentDate"]), max(0.0, _num(payment["amount"]))))
-    result = {}
-    for month in months:
-        month_end = month["end"]
-        total = 0.0
-        for inv in invoices:
-            due = _as_date(inv.get("dueDate"))
-            if not due or due > month_end:
-                continue
-            paid = sum(amount for paid_date, amount in paid_by_invoice.get(inv["id"], [])
-                       if paid_date and paid_date <= month_end)
-            total += max(0.0, _num(inv.get("invoiceAmount")) - paid)
-        result[month["start"]] = total
-    return result
-
-
-def _historical_month_forecast(db, user, months, data):
-    """Reconstruct historical expected collections with a single batched read."""
-    historical = [m for m in months if not m["isFuture"] and not (m["start"] <= _business_today() <= m["end"])]
-    if not historical:
-        return {}
-    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
-    last_end = max(m["end"] for m in historical)
-    invoices = _rows(db, f'''SELECT i.id,i."customerId" AS "customerId",
-            i."dueDate"::date AS "dueDate",i."invoiceAmount" AS "invoiceAmount"
-        FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND i."dueDate" IS NOT NULL''', scope_params)
-    payments = _rows(db, f'''SELECT p."invoiceId" AS "invoiceId",
-            p."paymentDate"::date AS "paymentDate",p.amount
-        FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
-        JOIN public."Customer" c ON c.id=i."customerId"
-        WHERE {scope_sql} AND COALESCE(p.source::text, '') <> 'SNAPSHOT_INFERRED'
-          AND p."paymentDate"::date <= :last_end''', {**scope_params, "last_end": last_end})
-    paid_by_invoice = {}
-    for payment in payments:
-        paid_by_invoice.setdefault(payment["invoiceId"], []).append(
-            (_as_date(payment["paymentDate"]), max(0.0, _num(payment["amount"]))))
-    result = {}
-    for month in historical:
-        total = 0.0
-        for inv in invoices:
-            due = _as_date(inv.get("dueDate"))
-            if not due:
-                continue
-            paid_before = sum(amount for paid_date, amount in paid_by_invoice.get(inv["id"], [])
-                              if paid_date and paid_date < month["start"])
-            balance = max(0.0, _num(inv.get("invoiceAmount")) - paid_before)
-            if balance <= 0:
-                continue
-            pattern = data["patterns"].get(inv["customerId"], {})
-            latency = round(float(pattern["averageDaysToPay"])) if pattern.get("averageDaysToPay") is not None else FORECAST_DEFAULT_DELAY_DAYS
-            expected = due + timedelta(days=latency)
-            if expected < month["start"]:
-                expected = month["start"]
-            if month["start"] <= expected <= month["end"]:
-                total += balance
-        result[month["start"]] = total
-    return result
-
-
 @router.get("/analytics/forecast")
 def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Monthly forecast built from the same invoice-level prediction engine as Daily."""
+    """Monthly view: the monthly sums of the same daily values the Daily tab shows."""
+    from apps.analytics.outstanding_ledger import daily_series, monthly_totals, latest_upload_summary
     today = _business_today()
     try:
         past_count = max(1, min(36, int(request.query_params.get("past", "18"))))
@@ -374,58 +122,11 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
         months.append({"label": first.strftime("%b %y"), "start": first,
                        "end": next_start - timedelta(days=1), "isFuture": first > date(today.year, today.month, 1)})
 
-    from apps.analytics.forecast_runs import ensure_forecast_tables, sync_collected_snapshots
-    ensure_forecast_tables(db)
-    sync_collected_snapshots(db, user)
-    data = _forecast_source_data(db, user, today, payments_start=months[0]["start"],
-                                 payments_end=months[-1]["end"] + timedelta(days=1))
-    predictions = _forecast_invoice_predictions(data, today)
+    series = daily_series(db, user, months[0]["start"], months[-1]["end"], today)
+    totals = monthly_totals(series, months)
 
-    setting_rows = _rows(db, 'SELECT key,value FROM public."AppSetting" WHERE key IN (\'analytics_projections\',\'forecast_formula\')')
+    setting_rows = _rows(db, 'SELECT key,value FROM public."AppSetting" WHERE key=\'analytics_projections\'')
     setting_map = {r["key"]: _json(r.get("value"), {}) for r in setting_rows}
-    saved_cfg = setting_map.get("forecast_formula")
-    saved_components = saved_cfg.get("components") if isinstance(saved_cfg, dict) else None
-    cfg = {str(c.get("key")): c for c in saved_components if isinstance(c, dict)} if isinstance(saved_components, list) else {}
-    for default in _forecast_defaults():
-        cfg.setdefault(default["key"], default)
-
-    def enabled(key):
-        return bool(cfg.get(key, {}).get("enabled", False))
-
-    def weight(key):
-        try:
-            return max(0.0, min(1.0, float(cfg.get(key, {}).get("weight", 0) or 0)))
-        except (TypeError, ValueError):
-            return 0.0
-
-    smart_forecast = {}
-    future_months = [m for m in months if m["isFuture"]]
-    if future_months and enabled("per_customer"):
-        first_future, last_future = future_months[0], future_months[-1]
-        for pred in predictions:
-            expected = pred["predictedDate"]
-            target = first_future if expected < first_future["start"] else last_future if expected > last_future["end"] else next(
-                (m for m in future_months if m["start"] <= expected <= m["end"]), first_future)
-            smart_forecast[target["label"]] = smart_forecast.get(target["label"], 0.0) + pred["predictedAmount"]
-        for cm in data["unlinkedCommitments"]:
-            promised = _as_date(cm.get("promisedDate"))
-            if not promised:
-                continue
-            target = next((m for m in future_months if m["start"] <= promised <= m["end"]), None)
-            if target:
-                smart_forecast[target["label"]] = smart_forecast.get(target["label"], 0.0) + _num(cm.get("amount"))
-
-    payments_by_month = {}
-    scope_sql_collected, scope_params_collected = _customer_scope_sql(db, user, "c")
-    collected_month_rows = _rows(db, f'''SELECT date_trunc('month',s."paymentDate")::date AS month_start,
-            COALESCE(SUM(s.amount),0) AS amount
-        FROM public."CollectionsCollectedSnapshot" s
-        JOIN public."Customer" c ON c.id=s."customerId"
-        WHERE {scope_sql_collected} AND s."paymentDate">=:start AND s."paymentDate"<:end
-        GROUP BY date_trunc('month',s."paymentDate")''',
-        {**scope_params_collected, "start": months[0]["start"], "end": months[-1]["end"] + timedelta(days=1)})
-    payments_by_month = {_as_date(row["month_start"]): _num(row["amount"]) for row in collected_month_rows}
-
     projections = setting_map.get("analytics_projections") if isinstance(setting_map.get("analytics_projections"), dict) else {}
     if user.get("role") == "SALESMAN":
         user_row = _one(db, 'SELECT projections FROM public."User" WHERE id=:id', {"id": user["id"]})
@@ -434,131 +135,25 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
             per_user = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key', {"key": "analytics_projections:" + str(user["id"])})
             projections = _json(per_user.get("value") if per_user else None, {}) or {}
 
-    historical_outstanding = _historical_outstanding_by_month(db, user, [m for m in months if m["end"] < today])
-    historical_forecast = _historical_month_forecast(db, user, months, data)
-
     rows = []
     for month in months:
-        collected = payments_by_month.get(month["start"], 0.0) if not month["isFuture"] else 0.0
-        # Historical exposure is reconstructed from original invoice amounts and verified receipts.
-        is_current_month = month["start"] <= today <= month["end"]
-        if month["isFuture"]:
-            # Future Due is the exposure due in that month only; overdue balances
-            # must not be repeated in every future month.
-            outstanding = sum(_num(i.get("outstanding")) for i in data["invoices"]
-                if _as_date(i.get("dueDate")) and month["start"] <= _as_date(i["dueDate"]) <= month["end"])
-        elif is_current_month:
-            # Current month includes overdue plus invoices due through month-end.
-            outstanding = sum(_num(i.get("outstanding")) for i in data["invoices"]
-                if _as_date(i.get("dueDate")) and _as_date(i["dueDate"]) <= month["end"])
-        else:
-            outstanding = historical_outstanding.get(month["start"], 0.0)
-        forecast = historical_forecast.get(month["start"]) if not month["isFuture"] else 0.0
-        slipped = 0.0
-        is_current_month = month["start"] <= today <= month["end"]
-        if is_current_month:
-            base = sum(p["predictedAmount"] for p in predictions
-                if month["start"] <= p["predictedDate"] <= month["end"]) * weight("per_customer") if enabled("per_customer") else 0.0
-            if enabled("due_flat"):
-                due_total = sum(_num(i["outstanding"]) for i in data["invoices"] if i.get("dueDate") and month["start"] <= _as_date(i["dueDate"]) <= month["end"])
-                base += due_total * weight("due_flat")
-            if enabled("overdue_flat"):
-                overdue_total = sum(_num(i["outstanding"]) for i in data["invoices"] if i.get("dueDate") and _as_date(i["dueDate"]) < month["start"])
-                base += overdue_total * weight("overdue_flat")
-            if enabled("commitments_flat"):
-                committed = sum(_num(c["amount"]) for c in data["commitments"] if month["start"] <= _as_date(c["promisedDate"]) <= month["end"])
-                base = max(base, committed * weight("commitments_flat"))
-            forecast = collected + round(base)
-        if month["isFuture"]:
-            base = smart_forecast.get(month["label"], 0.0) * weight("per_customer") if enabled("per_customer") else 0.0
-            if enabled("due_flat"):
-                due_total = sum(_num(i["outstanding"]) for i in data["invoices"] if i.get("dueDate") and month["start"] <= _as_date(i["dueDate"]) <= month["end"])
-                base += due_total * weight("due_flat")
-            if enabled("overdue_flat"):
-                overdue_total = sum(_num(i["outstanding"]) for i in data["invoices"] if i.get("dueDate") and _as_date(i["dueDate"]) < month["start"])
-                base += overdue_total * weight("overdue_flat")
-            if enabled("commitments_flat"):
-                committed = sum(_num(c["amount"]) for c in data["commitments"] if month["start"] <= _as_date(c["promisedDate"]) <= month["end"])
-                base = max(base, committed * weight("commitments_flat"))
-            forecast = round(base)
-            if future_months and month is future_months[0]:
-                slipped = sum(p["predictedAmount"] for p in predictions if p["predictedDate"] < future_months[0]["start"])
-        rows.append({"month": month["label"], "outstanding": round(outstanding), "collected": round(collected),
-                     "forecast": round(forecast) if forecast is not None else None,
-                     "forecastReconstructed": bool(not month["isFuture"] and not (month["start"] <= today <= month["end"]) and historical_forecast.get(month["start"]) is not None), "slipped": round(slipped),
+        t = totals[month["start"]]
+        rows.append({"month": month["label"], "outstanding": round(t["due"]), "collected": round(t["collected"]),
+                     "forecast": round(t["forecast"]) if t["forecastDays"] else None,
+                     "forecastReconstructed": False, "slipped": 0,
                      "projection": projections.get(month["label"]), "isFuture": month["isFuture"]})
 
-    labels = {"per_customer": "Smart Per-Customer", "due_flat": "Due This Month (Flat)",
-              "overdue_flat": "Overdue Balance (Flat)", "commitments_flat": "Commitments (Flat)"}
-    components = [cfg[d["key"]] for d in _forecast_defaults()]
-    active = [c for c in components if isinstance(c, dict) and c.get("enabled")]
-    formula_parts = [f"{labels.get(c.get('key'), c.get('key'))} ×{round(weight(c.get('key')) * 100)}%" for c in active]
-    warning = "Smart Per-Customer and Flat components are both ON — this may double-count outstanding amounts." if enabled("per_customer") and (enabled("due_flat") or enabled("overdue_flat")) else None
-    # Persist monthly values against the immutable upload forecast version.
-    # Historical months keep their first saved reconstruction; current/future
-    # months are versioned on every new upload.
-    from apps.analytics.forecast_runs import ensure_forecast_tables, create_forecast_run
-    ensure_forecast_tables(db)
-    latest_run = _one(db, '''SELECT id, "runDate" FROM public."CollectionsForecastRun"
-        WHERE "runDate" <= :today ORDER BY "runDate" DESC, "createdAt" DESC LIMIT 1''', {"today": today})
-    if not latest_run:
-        created = create_forecast_run(db, user, trigger="INITIAL_FORECAST", today=today)
-        latest_run = _one(db, '''SELECT id, "runDate" FROM public."CollectionsForecastRun" WHERE id=:id''',
-                           {"id": created["runId"]})
-    run_id = latest_run["id"] if latest_run else None
-    scope_key = str(user.get("id") or "anonymous")
-    if run_id:
-        for month, row in zip(months, rows):
-            params = {"id": _id(), "run_id": run_id, "scope_key": scope_key, "month_start": month["start"],
-                      "label": row["month"], "outstanding": row["outstanding"],
-                      "collected": row["collected"], "forecast": row["forecast"],
-                      "projection": row["projection"], "reconstructed": row["forecastReconstructed"]}
-            if month["isFuture"] or (month["start"] <= today <= month["end"]):
-                db.execute(text('''INSERT INTO public."CollectionsForecastMonth"
-                    (id,"runId","monthStart",label,outstanding,collected,forecast,projection,"isFuture","forecastReconstructed","scopeKey")
-                    VALUES (:id,:run_id,:month_start,:label,:outstanding,:collected,:forecast,:projection,:is_future,:reconstructed,:scope_key)
-                    ON CONFLICT ("runId","monthStart","scopeKey") DO NOTHING'''), {**params, "is_future": month["isFuture"]})
-            else:
-                # Freeze the first historical reconstruction only once.
-                db.execute(text('''INSERT INTO public."CollectionsForecastMonth"
-                    (id,"runId","monthStart",label,outstanding,collected,forecast,projection,"isFuture","forecastReconstructed","scopeKey")
-                    SELECT :id,:run_id,:month_start,:label,:outstanding,:collected,:forecast,:projection,false,:reconstructed,:scope_key
-                    WHERE NOT EXISTS (SELECT 1 FROM public."CollectionsForecastMonth" WHERE "monthStart"=:month_start AND "scopeKey"=:scope_key)
-                    ON CONFLICT ("runId","monthStart","scopeKey") DO NOTHING'''), params)
-        # Collected is an actual-receipt ledger, not a forecast estimate. Refresh
-        # this one column from the durable Payment snapshot while leaving stored
-        # historical Due/Forecast values untouched.
-        for month, row in zip(months, rows):
-            db.execute(text('''UPDATE public."CollectionsForecastMonth"
-                SET collected=:collected
-                WHERE "monthStart"=:month_start AND "scopeKey"=:scope_key'''),
-                {"collected": row["collected"], "month_start": month["start"], "scope_key": scope_key})
-        db.commit()
-        for idx, month in enumerate(months):
-            if month["isFuture"] or (month["start"] <= today <= month["end"]):
-                saved = _one(db, '''SELECT label,outstanding,collected,forecast,projection,"forecastReconstructed"
-                    FROM public."CollectionsForecastMonth" WHERE "runId"=:run_id AND "monthStart"=:month_start AND "scopeKey"=:scope_key''',
-                    {"run_id": run_id, "month_start": month["start"], "scope_key": scope_key})
-            else:
-                saved = _one(db, '''SELECT label,outstanding,collected,forecast,projection,"forecastReconstructed"
-                    FROM public."CollectionsForecastMonth" WHERE "monthStart"=:month_start AND "scopeKey"=:scope_key
-                    ORDER BY "createdAt" ASC LIMIT 1''', {"month_start": month["start"], "scope_key": scope_key})
-            if saved:
-                rows[idx].update({"month": saved["label"], "outstanding": round(_num(saved["outstanding"])),
-                    "collected": round(_num(saved["collected"])),
-                    "forecast": round(_num(saved["forecast"])) if saved["forecast"] is not None else None,
-                    "projection": projections.get(rows[idx]["month"]),
-                    "forecastReconstructed": bool(saved["forecastReconstructed"])})
+    summary = latest_upload_summary(db, user, today)
+    return {"rows": rows, "formulaCfg": {"components": []},
+            "formula": {"summary": "Forecast = each open invoice on its due date plus its customer's Average Payment Days from the Excel (or the day after the upload if already late)",
+                        "components": [], "warning": None},
+            "meta": {"businessDate": today.isoformat(), "latestUpload": summary["latestUpload"],
+                     "invoicesWithoutDelay": summary["invoicesWithoutDelay"],
+                     "amountWithoutDelay": round(summary["amountWithoutDelay"]),
+                     "customersWithoutDelay": summary["customersWithoutDelay"],
+                     "paymentPatternSource": "Customer Average Payment Days Excel only",
+                     "historicalDataMethod": "Each month is the sum of its daily values. Due and Collected come from the daily outstanding uploads. Each day's forecast comes from the latest upload before that day, so past forecasts are not recalculated."}}
 
-    return {"rows": rows, "formulaCfg": {"components": components},
-            "formula": {"summary": "Forecast = " + " + ".join(formula_parts) if formula_parts else "No components enabled",
-                        "components": formula_parts, "warning": warning},
-            "meta": {"businessDate": today.isoformat(), "portfolioPatternDays": data["portfolioDays"],
-                     "customersWithExcel": data["customersWithExcel"],
-                     "customersUsingFallback": data["customersUsingFallback"],
-                     "excelRecordCount": data.get("excelRecordCount", 0),
-                     "paymentPatternSource": "Excel delay is the minimum; verified payment history can increase but never shorten it; otherwise verified history, else 15 days after due",
-                     "historicalDataMethod": "Past month-end exposure is reconstructed as invoice amount less verified payments through month-end; past forecast is reconstructed from the invoice balance at month start and customer payment patterns. These are estimates, not saved historical forecasts."}}
 
 @router.post("/analytics/forecast")
 def save_analytics_forecast(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
@@ -752,23 +347,22 @@ def analytics_snapshots(db: Session = Depends(get_db), user=Depends(_require_use
 
 @router.post("/forecast/recalculate")
 def recalculate_forecast(db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Manually recalculate today's and future forecast using the latest Excel master data."""
-    from apps.analytics.forecast_runs import ensure_forecast_tables, create_forecast_run, sync_collected_snapshots
+    """Apply the current Customer Avg Payment Days Excel to the latest upload only."""
+    from apps.analytics.outstanding_ledger import restamp_latest_avg_days
     try:
-        ensure_forecast_tables(db)
-        sync_collected_snapshots(db, user)
-        result = create_forecast_run(db, user, trigger="MANUAL_FORECAST_RECALCULATION")
-        return {"success": True, "forecastRun": result,
-                "message": "Forecast recalculated using the latest Customer Avg Payment Date Excel and current outstanding data. Historical collected receipts were retained."}
+        count = restamp_latest_avg_days(db)
+        db.commit()
     except Exception as exc:
         db.rollback()
         raise HTTPException(500, f"Forecast recalculation failed: {exc}") from exc
+    return {"success": True, "restampedInvoices": count,
+            "message": "The latest upload now uses the current Customer Avg Payment Days Excel. Earlier days keep the forecasts they were made with."}
 
 
 @router.get("/forecast/daily")
 def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Daily calendar read from stored forecast runs: each day shows the latest run dated on or before it."""
-    from apps.analytics.forecast_runs import read_daily_forecast
+    """Daily calendar: Due from each day's upload, Collected from the fall in outstanding, Forecast from the Excel delays."""
+    from apps.analytics.outstanding_ledger import daily_calendar
     month_param = request.query_params.get("month") or _business_today().strftime("%Y-%m")
     try:
         year, month = map(int, month_param.split("-"))
@@ -780,7 +374,19 @@ def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends
     settings = {"prepayTreatment": _setting(db, "forecast_prepay_treatment", "zero"),
                 "displayUnit": _setting(db, "forecast_display_unit", "lakh"),
                 "weekStartDay": _setting(db, "forecast_week_start_day", "sunday")}
-    return read_daily_forecast(db, user, year, month, settings)
+    return daily_calendar(db, user, year, month, settings, _business_today())
+
+
+@router.get("/forecast/day")
+def forecast_day(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Invoice-wise forecast for one calendar day: what is expected to be received that day."""
+    from apps.analytics.outstanding_ledger import forecast_detail_for_day
+    raw = request.query_params.get("date")
+    try:
+        day = date.fromisoformat(raw or "")
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    return forecast_detail_for_day(db, user, day, _business_today())
 
 
 @router.post("/forecast/daily")

@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { formatCurrency } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
 const FORMULA_META = {
-    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using amount-weighted historical payment latency (Payment Date − Due Date). The uploaded Excel delay is the minimum; verified payment history may increase it but never shorten it. Customers missing both sources use a 15-day delay after due date.', color: '#1b4f99' },
+    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is expected on its due date plus its customer\'s average delay from the Customer Avg Payment Date Excel (or the day after the upload if already late). Customers missing from the Excel get no forecast.', color: '#1b4f99' },
     due_flat: { label: 'Due This Month (Flat)', desc: 'All invoices with dueDate in this month × flat weight. Simple fallback — disable when Smart Per-Customer is ON to avoid double-counting.', color: '#f59e0b' },
     overdue_flat: { label: 'Overdue Balance (Flat)', desc: 'All currently overdue invoices × flat weight. Disable when Smart is ON.', color: '#dc2626' },
     commitments_flat: { label: 'Commitments (Flat)', desc: 'Total committed payment amounts for this month × flat weight. Replaces base if larger.', color: '#16a34a' },
@@ -309,11 +309,10 @@ export default function MonthlyTab() {
           </table>
         </div>
         <div className="px-4 py-2.5 bg-[#f9f9f7] border-t border-[#f0efe9] text-[11px] text-gray-400">
-          Past months keep their first saved reconstruction; current and future month forecasts are saved against each upload version. Verified collections are stored separately from inferred snapshot payments. Projection = your manual target
+          Monthly values are sums of the daily values: Due from each day's outstanding upload, Collected from the fall in outstanding between uploads, and Forecast from the Customer Avg Payment Date Excel. Projection = your manual target
         </div>
       </div>
 
-      <FormulaEditor initialCfg={formulaCfg} onSaved={load}/>
     </div>);
 }
 const DEFAULT_CFG = {

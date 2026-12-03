@@ -5,6 +5,7 @@ from config.tab_access import TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, norma
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Users'])
+CREATABLE_ROLES = {"SUPER_ADMIN","ADMIN","USER","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","SALESMAN","OPS_HEAD"}
 
 
 def _may_manage_tab_access(db, actor, target_id):
@@ -92,16 +93,24 @@ def list_users(request: Request, db: Session = Depends(get_db), user=Depends(_re
 @router.post("/users")
 def create_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     if user["role"] not in ("ADMIN","SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Forbidden")
-    role=str(body.get("role") or "USER").upper()
-    if role not in ("SUPER_ADMIN","ADMIN","USER"): raise HTTPException(400,"Only SUPER_ADMIN, ADMIN or USER accounts can be created")
-    if role != "USER" and user["role"] not in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Only SUPER_ADMIN can create SUPER_ADMIN or ADMIN users")
+    # Same role set the Users tab offers and the edit endpoint accepts.
+    role=str(body.get("role") or "COLLECTION_AGENT").upper()
+    if role not in CREATABLE_ROLES: raise HTTPException(400,"Unsupported user role")
+    if role in ("SUPER_ADMIN","ADMIN") and user["role"] not in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Only SUPER_ADMIN can create SUPER_ADMIN or ADMIN users")
+    username=str(body.get("username") or "").strip() or None
+    email=str(body.get("email") or "").strip().lower() or None
+    if not username and not email: raise HTTPException(400,"Enter a username or email for login")
+    if username and _one(db,'SELECT id FROM public."User" WHERE lower(username)=lower(:u) LIMIT 1',{"u":username}):
+        raise HTTPException(409,f"Username '{username}' is already taken")
+    if email and _one(db,'SELECT id FROM public."User" WHERE lower(email)=lower(:e) LIMIT 1',{"e":email}):
+        raise HTTPException(409,f"Email '{email}' is already in use")
     password=str(body.get("password") or "")
     if len(password)<6: raise HTTPException(400,"Password must be at least 6 characters")
     uid=_id(); hashed=bcrypt.hashpw(password.encode(),bcrypt.gensalt(12)).decode()
     db.execute(text('''INSERT INTO public."User" (id,name,email,username,alias,password,role,"isActive","createdAt","updatedAt","createdById")
         VALUES (:id,:name,:email,:username,:alias,:password,CAST(:role AS public."UserRole"),true,now(),now(),:creator)'''),
-        {"id":uid,"name":body.get("name"),"email":(body.get("email") or "").lower() or None,"username":body.get("username"),"alias":body.get("alias"),"password":hashed,"role":role,"creator":user["id"]})
-    _audit(db,user,"USER_CREATED",f"Created user {body.get('username') or body.get('email')}"); db.commit()
+        {"id":uid,"name":body.get("name"),"email":email,"username":username,"alias":body.get("alias") or None,"password":hashed,"role":role,"creator":user["id"]})
+    _audit(db,user,"USER_CREATED",f"Created user {username or email}"); db.commit()
     created=_one(db,'SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive" FROM public."User" WHERE id=:id',{"id":uid})
     return {"user":created,"clipboardMessage":f"Login: {body.get('username') or body.get('email')}\nPassword: {password}"}
 

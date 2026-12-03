@@ -201,12 +201,18 @@ def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str,
     second_text = " ".join(_norm(x) for x in second if x not in (None, ""))
     split_header = bool(second_text) and not any(isinstance(x, (int, float)) for x in second) and _header_score(second) >= 1
     headers = []
+    seen_headers: set[str] = set()
     for idx, item in enumerate(first):
         top = str(item or "").strip()
         sub = str(second[idx] or "").strip() if split_header and idx < len(second) else ""
         header = " ".join(x for x in (top, sub) if x).strip()
         if not header and idx == 0:
             header = "Branch"
+        # Some reports have two columns called "Amount": the document amount, then the pending balance.
+        # Keep both: the second one is the outstanding (pending) amount.
+        if header.casefold() in seen_headers and header.casefold() == "amount":
+            header = "Pending Amount"
+        seen_headers.add(header.casefold())
         headers.append(header)
     data_start = header_index + (2 if split_header else 1)
     result = []
@@ -497,6 +503,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     }
     seen_customer_ids: set[str] = set()
     seen_invoice_numbers: dict[str, set[str]] = {}
+    ledger_lines: list[dict[str, Any]] = []  # one entry per accepted row, for the daily outstanding ledger
     # Cache lookups for the duration of this upload. Large exports often contain
     # hundreds of invoices for the same customer; querying Customer and Invoice
     # separately for every row made the importer perform thousands of redundant
@@ -614,7 +621,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
                     location=COALESCE(:location,location),"updatedAt"=now() WHERE id=:id'''), {**params, "prev": previous_outstanding, "outstanding": outstanding})
             else:
                 db.execute(text('''INSERT INTO public."Invoice" (id,"invoiceNumber","invoiceDate","dueDate","creditPeriod","invoiceAmount",
-                    "outstandingAmount","daysOverdue","isPaid",note,"extraFields","createdAt","updatedAt","customerId","prevOutstanding",snapshotId,location)
+                    "outstandingAmount","daysOverdue","isPaid",note,"extraFields","createdAt","updatedAt","customerId","prevOutstanding","snapshotId",location)
                     VALUES (:id,:num,:invdate,:due,:period,:amount,:outstanding,:days,:paid,:note,CAST(:extra AS jsonb),now(),now(),:cid,NULL,:snapshot,:location)'''), params)
 
             if existing and previous_outstanding is not None and previous_outstanding > outstanding + Decimal("0.01"):
@@ -660,6 +667,8 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
                 }
             seen_customer_ids.add(cid)
             seen_invoice_numbers.setdefault(cid, set()).add(invoice_number.lower())
+            ledger_lines.append({"customerId": cid, "customerName": customer_name, "invoiceNumber": invoice_number,
+                                 "dueDate": due_date, "outstanding": outstanding, "salesman": salesman})
             imported += 1
         except Exception as exc:
             if row_savepoint.is_active:
@@ -714,17 +723,14 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     for cid in seen_customer_ids:
         _recalc_customer_paid(db, cid)
     db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
+    # Store this day's outstanding in the ledger in the same transaction as the upload.
+    from apps.analytics.outstanding_ledger import record_day
+    forecast_run = record_day(db, as_on, ledger_lines, snapshot_id)
     _audit(db, user, "DATA_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}, inferredPayments={inferred_payments}")
     db.commit()
     committed_at = time.perf_counter()
     logger.info("Upload rows committed: filename=%s imported=%d skipped=%d row_errors=%d db_phase=%.2fs",
                 filename, imported, skipped, len(errors), committed_at - parsed_at)
-    from apps.analytics.forecast_runs import create_forecast_run
-    try:
-        forecast_run = create_forecast_run(db, user, trigger="OUTSTANDING_UPLOAD", snapshot_id=snapshot_id)
-    except Exception as exc:  # the upload is already saved; report the forecast failure rather than fail the upload
-        db.rollback()
-        forecast_run = {"error": str(exc)}
     logger.info("Upload finished: filename=%s total=%.2fs forecast=%s",
                 filename, time.perf_counter() - started_at, "failed" if isinstance(forecast_run, dict) and forecast_run.get("error") else "ok")
     reconciliation_message = (
@@ -820,14 +826,10 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
            f"Imported {len(records)} customer average payment-day records")
     db.commit()
-    # The Excel sheet is the customer-specific minimum payment delay. Create a
-    # fresh immutable forecast version immediately so today's/future dates use it.
-    forecast_run = None
-    try:
-        from apps.analytics.forecast_runs import create_forecast_run
-        forecast_run = create_forecast_run(db, user, trigger="CUSTOMER_AVG_PAYMENT_DAYS_UPLOAD")
-    except Exception as exc:
-        db.rollback()
-        forecast_run = {"error": str(exc)}
-    return {"rows": records, "meta": payload["meta"], "forecastRun": forecast_run,
-            "message": "Customer minimum payment delays saved. A new forecast version was generated."}
+    # Apply the Excel to the latest outstanding upload. Earlier uploads keep the
+    # delays they were made with, so past forecasts do not move.
+    from apps.analytics.outstanding_ledger import restamp_latest_avg_days
+    restamped = restamp_latest_avg_days(db)
+    db.commit()
+    return {"rows": records, "meta": payload["meta"], "restampedInvoices": restamped,
+            "message": "Customer average payment days saved and applied to the latest outstanding upload."}
