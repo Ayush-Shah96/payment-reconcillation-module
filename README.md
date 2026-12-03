@@ -1,4 +1,4 @@
-# Collections — Accounts Receivable & Collections Management
+# Collections — https://9x9mm1k5-3000.inc1.devtunnels.ms
 
 ## 1. What the system is
 
