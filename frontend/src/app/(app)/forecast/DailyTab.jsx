@@ -160,7 +160,7 @@ export default function DailyTab() {
     return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       {meta?.latestRunDate && (<div className="text-[11px] text-gray-500 forecast-run-caption">Forecast run dated {meta.latestRunDate} · Excel: {meta.customersWithExcel} customers · payment history: {meta.customersWithRecent} · default: {meta.customersUsingDefault}</div>)}
-      {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Past forecasts without saved runs are reconstructed estimates from invoice amounts and verified payment records.</div>)}
+      {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Each outstanding upload saves a new forecast version. Earlier dates keep their saved forecast and collected values; only the upload date and future dates use the new version. Past dates without a saved run are reconstructed estimates.</div>)}
       {/* Header row: month nav (left) | legend + monthly totals (right) | gear (far right) */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 forecast-daily-header">
         <div className="flex items-center gap-2">
@@ -201,7 +201,7 @@ export default function DailyTab() {
       {/* Settings panel */}
       {showSettings && (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm shrink-0 divide-y divide-[#f0efe9]">
           <div className="px-4 py-3 bg-blue-50/70 text-[11px] leading-5 text-blue-900">
-            Payment behaviour uses amount-weighted actual payment history (Payment Date − Due Date). Imported Customer Avg Payment Date Excel values are used only when payment history is unavailable; otherwise the system uses a 15-day delay after due date. Past dates use invoice amounts and verified payment records to reconstruct Due and Forecast when an original forecast run is unavailable. Reconstructed forecasts are estimates, not saved historical predictions.
+            The uploaded Customer Avg Payment Date Excel is the minimum delay after due date. Verified payment history can increase this delay but never shorten it. Customers missing both sources use a 15-day default. Each outstanding upload stores an immutable forecast version and verified daily collections. Earlier dates keep their saved values; the latest upload refreshes the current and future forecast. Dates before the first saved run are reconstructed estimates, not original predictions.
           </div>
 
           {/* Display unit */}
@@ -304,7 +304,7 @@ export default function DailyTab() {
                         <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-due" title={rawNum(dd.dueAmount)}>{fmtNum(dd.dueAmount || 0, displayUnit)}</span></div>
                         <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-plan" title={dd.forecastAmount == null ? 'No forecast' : rawNum(dd.forecastAmount)}>{dd.forecastAmount == null ? '—' : fmtNum(dd.forecastAmount, displayUnit)}</span></div>
                         <div className="flex-1 flex items-center justify-center min-w-0"><span className="forecast-value forecast-collected" title={dd.collectedAmount == null ? 'No collection' : rawNum(dd.collectedAmount)}>{dd.collectedAmount == null ? '—' : fmtNum(dd.collectedAmount, displayUnit)}</span></div>
-                        <div className="forecast-variance">{dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
+                        <div className="forecast-variance">{dd.isPast && dd.forecastAmount > 0 && dd.collectedAmount != null ? `${((dd.collectedAmount - dd.forecastAmount) / dd.forecastAmount * 100).toFixed(1)}%` : '—'}</div>
                       </div>
                     </div>);
                 })}

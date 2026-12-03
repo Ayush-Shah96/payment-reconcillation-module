@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import logging
+import math
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -769,7 +770,11 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
         raise HTTPException(400, "No customer rows found in the spreadsheet.")
     header = [re.sub(r"[^a-z0-9]", "", str(v or "").lower()) for v in raw[0]]
     customer_idx = next((i for i, v in enumerate(header) if "customer" in v or v in ("name", "customername")), None)
-    days_idx = next((i for i, v in enumerate(header) if "avg" in v and ("day" in v or "pay" in v)), None)
+    # Accept common spreadsheet labels such as:
+    # "Average delay Date (time taken to pay after due date)".
+    days_idx = next((i for i, v in enumerate(header)
+                     if any(token in v for token in ("avg", "average", "delay"))
+                     and any(token in v for token in ("day", "date", "time", "pay"))), None)
     if customer_idx is None or days_idx is None:
         raise HTTPException(400, "Could not identify the Customer and average days-to-pay columns.")
     records, seen, duplicates, skipped = [], set(), 0, 0
@@ -781,9 +786,14 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
         raw_days = values[days_idx] if days_idx < len(values) else None
         try:
             days = float(raw_days) if raw_days not in (None, "") else None
+            if days is not None and (not math.isfinite(days) or days < 0):
+                days = None
         except (TypeError, ValueError):
             days = None
-        norm_name = name.casefold()
+        if days is None:
+            skipped += 1
+            continue
+        norm_name = _norm(name)
         duplicate = norm_name in seen
         if duplicate:
             duplicates += 1
@@ -810,7 +820,14 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
            f"Imported {len(records)} customer average payment-day records")
     db.commit()
-    # Excel averages are fallback inputs for the next official Outstanding upload
-    # forecast run; importing them must not rewrite today's locked forecast baseline.
-    return {"rows": records, "meta": payload["meta"], "forecastRun": None,
-            "message": "Excel fallback saved. It will be used by the next daily forecast run."}
+    # The Excel sheet is the customer-specific minimum payment delay. Create a
+    # fresh immutable forecast version immediately so today's/future dates use it.
+    forecast_run = None
+    try:
+        from apps.analytics.forecast_runs import create_forecast_run
+        forecast_run = create_forecast_run(db, user, trigger="CUSTOMER_AVG_PAYMENT_DAYS_UPLOAD")
+    except Exception as exc:
+        db.rollback()
+        forecast_run = {"error": str(exc)}
+    return {"rows": records, "meta": payload["meta"], "forecastRun": forecast_run,
+            "message": "Customer minimum payment delays saved. A new forecast version was generated."}

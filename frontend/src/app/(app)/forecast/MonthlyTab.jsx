@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { formatCurrency } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
 const FORMULA_META = {
-    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using amount-weighted historical payment latency (Payment Date − Due Date). The imported Excel average is used only when no usable payment history exists. Customers without either source use a 15-day delay after due date.', color: '#1b4f99' },
+    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using amount-weighted historical payment latency (Payment Date − Due Date). The uploaded Excel delay is the minimum; verified payment history may increase it but never shorten it. Customers missing both sources use a 15-day delay after due date.', color: '#1b4f99' },
     due_flat: { label: 'Due This Month (Flat)', desc: 'All invoices with dueDate in this month × flat weight. Simple fallback — disable when Smart Per-Customer is ON to avoid double-counting.', color: '#f59e0b' },
     overdue_flat: { label: 'Overdue Balance (Flat)', desc: 'All currently overdue invoices × flat weight. Disable when Smart is ON.', color: '#dc2626' },
     commitments_flat: { label: 'Commitments (Flat)', desc: 'Total committed payment amounts for this month × flat weight. Replaces base if larger.', color: '#16a34a' },
@@ -192,13 +192,14 @@ export default function MonthlyTab() {
         <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
       </div>
       {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
+      {!loading && !loadError && forecast.length === 0 && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-[12px] text-amber-800">No monthly rows were returned by the forecast API. Check the backend response and database connection, then retry.</div>}
       <MonthPicker data={forecast} selectedMonths={selectedMonths} toggleMonth={toggleMonth} setSelectedMonths={setSelectedMonths}/>
 
       <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 sm:p-5 shadow-sm min-w-0">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
             <h3 className="font-semibold text-[13px] text-gray-900">Monthly Overview</h3>
-            <p className="text-[11.5px] text-gray-400 mt-0.5">Historical forecast is reconstructed from invoice amounts and verified receipts; future forecast uses current open invoices</p>
+            <p className="text-[11.5px] text-gray-400 mt-0.5">Monthly forecasts are saved by upload version; past values stay fixed while new uploads refresh current and future months</p>
           </div>
           <div className="flex gap-3 flex-wrap justify-end">
             {BARS.map(b => (<div key={b.key} className="flex items-center gap-1.5 text-[11px] text-gray-600">
@@ -308,7 +309,7 @@ export default function MonthlyTab() {
           </table>
         </div>
         <div className="px-4 py-2.5 bg-[#f9f9f7] border-t border-[#f0efe9] text-[11px] text-gray-400">
-          Past Outstanding and Forecast are reconstructed estimates from invoice amounts and verified receipts; current/future exposure uses the live open-invoice ledger. Saved original forecasts are shown where available. Projection = your manual target
+          Past months keep their first saved reconstruction; current and future month forecasts are saved against each upload version. Verified collections are stored separately from inferred snapshot payments. Projection = your manual target
         </div>
       </div>
 

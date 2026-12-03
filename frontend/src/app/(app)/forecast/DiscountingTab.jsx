@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { formatCurrency } from '@/lib/utils';
 
 function money(value) {
   const crores = (Number(value) || 0) / 10000000;
@@ -19,6 +18,9 @@ export default function DiscountingTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -42,11 +44,21 @@ export default function DiscountingTab() {
 
   useEffect(() => { load(); }, [load]);
 
+  const customerOptions = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    return payload.rows.filter(row => !q || String(row.customerName || '').toLowerCase().includes(q));
+  }, [payload.rows, customerSearch]);
+
   const visibleRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return payload.rows;
-    return payload.rows.filter(row => String(row.customerName || '').toLowerCase().includes(q));
-  }, [payload.rows, search]);
+    const selected = new Set(selectedCustomerIds);
+    return payload.rows.filter(row => selected.has(row.customerId));
+  }, [payload.rows, selectedCustomerIds]);
+
+  const toggleCustomer = (customerId) => {
+    setSelectedCustomerIds(current => current.includes(customerId)
+      ? current.filter(id => id !== customerId)
+      : [...current, customerId]);
+  };
 
   return (
     <div className="flex flex-col gap-3 min-h-0">
@@ -54,19 +66,43 @@ export default function DiscountingTab() {
         <div>
           <h3 className="text-[14px] font-semibold text-gray-900">Discounting Option</h3>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            Current unpaid balances grouped by invoice due month. Average pay days uses historical payment behaviour.
+            Choose specific customers and view their outstanding by due month and Excel-based payment days.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <input
-            value={search}
-            onChange={event => setSearch(event.target.value)}
-            placeholder="Search customer..."
-            className="w-full sm:w-56 px-3 py-2 text-[12px] border border-[#e0ddd4] rounded-lg bg-white outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400"
-          />
-          <button onClick={load} className="shrink-0 px-3 py-2 text-[12px] font-medium rounded-lg border border-[#e0ddd4] bg-white text-gray-700 hover:bg-gray-50">
-            Refresh
-          </button>
+          <div className="relative">
+            <button type="button" onClick={() => setPickerOpen(open => !open)}
+              className="min-w-[230px] flex items-center justify-between gap-3 px-3 py-2 text-[12px] border border-[#e0ddd4] rounded-lg bg-white text-gray-700 hover:bg-gray-50">
+              <span>{selectedCustomerIds.length ? `${selectedCustomerIds.length} customer${selectedCustomerIds.length === 1 ? '' : 's'} selected` : 'Select customers...'}</span>
+              <span className="text-gray-400">▾</span>
+            </button>
+            {pickerOpen && (
+              <div className="absolute right-0 top-full mt-1 z-30 w-[300px] max-h-[360px] overflow-hidden rounded-xl border border-[#e0ddd4] bg-white shadow-xl">
+                <div className="p-2 border-b border-[#eeeae1]">
+                  <input value={customerSearch} onChange={event => setCustomerSearch(event.target.value)}
+                    placeholder="Search customers..." autoFocus
+                    className="w-full px-3 py-2 text-[12px] border border-[#e0ddd4] rounded-lg outline-none focus:border-blue-400" />
+                  <div className="flex items-center justify-between mt-2 px-1 text-[11px]">
+                    <button type="button" onClick={() => setSelectedCustomerIds(current => [...new Set([...current, ...customerOptions.map(row => row.customerId)])])} className="text-blue-700 font-semibold">Select shown</button>
+                    <button type="button" onClick={() => setSelectedCustomerIds([])} className="text-gray-500 hover:text-red-600">Clear selection</button>
+                  </div>
+                </div>
+                <div className="overflow-y-auto max-h-[250px] p-1">
+                  {customerOptions.map(row => (
+                    <label key={row.customerId} className="flex items-center gap-2 px-2 py-2 rounded-md hover:bg-[#f7f6f2] cursor-pointer text-[12px]">
+                      <input type="checkbox" checked={selectedCustomerIds.includes(row.customerId)} onChange={() => toggleCustomer(row.customerId)} className="accent-blue-600" />
+                      <span className="truncate text-gray-700">{row.customerName}</span>
+                    </label>
+                  ))}
+                  {!customerOptions.length && <div className="px-3 py-5 text-center text-[11px] text-gray-400">No matching customers</div>}
+                </div>
+                <div className="p-2 border-t border-[#eeeae1] flex justify-end">
+                  <button type="button" onClick={() => setPickerOpen(false)} className="px-3 py-1.5 rounded-md bg-gray-900 text-white text-[11px]">Done</button>
+                </div>
+              </div>
+            )}
+          </div>
+          <button onClick={load} className="shrink-0 px-3 py-2 text-[12px] font-medium rounded-lg border border-[#e0ddd4] bg-white text-gray-700 hover:bg-gray-50">Refresh</button>
         </div>
       </div>
 
@@ -95,7 +131,7 @@ export default function DiscountingTab() {
               {loading ? (
                 <tr><td colSpan={payload.months.length + 4} className="px-4 py-10 text-center text-[12px] text-gray-400">Loading discounting data...</td></tr>
               ) : visibleRows.length === 0 ? (
-                <tr><td colSpan={payload.months.length + 4} className="px-4 py-10 text-center text-[12px] text-gray-400">No outstanding customers found for the selected three months.</td></tr>
+                <tr><td colSpan={payload.months.length + 4} className="px-4 py-10 text-center text-[12px] text-gray-400">Select one or more customers from the dropdown to view their data.</td></tr>
               ) : visibleRows.map(row => (
                 <tr key={row.customerId} className="border-b border-[#f0efe9] last:border-0 hover:bg-[#fbfaf7]">
                   <td className="sticky left-0 z-[1] bg-white px-4 py-3 text-[12px] font-medium text-gray-800">{row.customerName}</td>
@@ -107,12 +143,12 @@ export default function DiscountingTab() {
                     {growthLabel(row.momGrowthPct)}
                   </td>
                   <td className="px-4 py-3 text-right text-[12px] tabular-nums text-gray-700">
-                    {row.averagePayDays === null || row.averagePayDays === undefined ? 'No history' : `${Math.round(Number(row.averagePayDays))} days`}
+                    {row.averagePayDays === null || row.averagePayDays === undefined ? 'Not in Excel' : `${Number(row.averagePayDays).toLocaleString('en-IN', { maximumFractionDigits: 1 })} days`}
                   </td>
                 </tr>
               ))}
             </tbody>
-            {!loading && payload.rows.length > 0 && (
+            {!loading && visibleRows.length > 0 && (
               <tfoot>
                 <tr className="bg-[#f7f6f2] border-t border-[#e8e5dc]">
                   <td className="sticky left-0 bg-[#f7f6f2] px-4 py-3 text-[11px] font-bold text-gray-700">Total</td>
@@ -130,7 +166,7 @@ export default function DiscountingTab() {
       </div>
 
       <p className="text-[10px] leading-relaxed text-gray-400">
-        MoM Growth compares the latest month with the preceding month. Average Pay Days is the amount-weighted average of payment date minus invoice due date; a negative value means payments were made early. Month-wise outstanding is based on current unpaid invoice balances grouped by due month, not a stored historical month-end snapshot.
+        Select customers using the searchable dropdown. Average Pay Days is read directly from the uploaded workbook in Master Data → Customer Avg Payment Date; customers without a matching Excel row show “Not in Excel”. Month-wise outstanding is based on current unpaid invoice balances grouped by invoice due month.
       </p>
     </div>
   );
