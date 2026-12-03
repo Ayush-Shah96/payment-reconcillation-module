@@ -277,7 +277,7 @@ function ForecastSection({ data, formula, formulaCfg: initialFormulaCfg, onRefre
               {saving ? 'Saving…' : 'Save Projections'}
             </button>
           </div>
-          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) {
+          <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) {
         handleProjectionUpload(f);
         e.target.value = '';
     } }}/>

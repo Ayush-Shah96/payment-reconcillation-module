@@ -159,7 +159,8 @@ export default function DailyTab() {
     const isCurrentMonth = currentMonth === now.getMonth() && currentYear === now.getFullYear();
     return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
-      {meta?.latestRunDate && (<div className="text-[11px] text-gray-500 forecast-run-caption">Forecast run dated {meta.latestRunDate} · Excel: {meta.customersWithExcel} customers · last 90 days: {meta.customersWithRecent} · default: {meta.customersUsingDefault}</div>)}
+      {meta?.latestRunDate && (<div className="text-[11px] text-gray-500 forecast-run-caption">Forecast run dated {meta.latestRunDate} · Excel: {meta.customersWithExcel} customers · payment history: {meta.customersWithRecent} · default: {meta.customersUsingDefault}</div>)}
+      {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Past forecasts without saved runs are reconstructed estimates from invoice amounts and verified payment records.</div>)}
       {/* Header row: month nav (left) | legend + monthly totals (right) | gear (far right) */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 forecast-daily-header">
         <div className="flex items-center gap-2">
@@ -200,7 +201,7 @@ export default function DailyTab() {
       {/* Settings panel */}
       {showSettings && (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm shrink-0 divide-y divide-[#f0efe9]">
           <div className="px-4 py-3 bg-blue-50/70 text-[11px] leading-5 text-blue-900">
-            Payment behaviour comes only from the imported Customer Avg Payment Date Excel file. Expected collection date = Invoice Date + Excel average days-to-pay. This preserves early-payment patterns. Customers without a usable Excel value use a 15-day delay after due date. Actual payment records are used only for Collected totals.
+            Payment behaviour uses amount-weighted actual payment history (Payment Date − Due Date). Imported Customer Avg Payment Date Excel values are used only when payment history is unavailable; otherwise the system uses a 15-day delay after due date. Past dates use invoice amounts and verified payment records to reconstruct Due and Forecast when an original forecast run is unavailable. Reconstructed forecasts are estimates, not saved historical predictions.
           </div>
 
           {/* Display unit */}

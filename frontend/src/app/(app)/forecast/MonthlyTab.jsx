@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { formatCurrency } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
 const FORMULA_META = {
-    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using the imported Excel customer average only: Invoice Date + average days-to-pay. Early-payment patterns are preserved. Customers without a usable Excel value use a 15-day delay after due date.', color: '#1b4f99' },
+    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is assigned an expected collection date using amount-weighted historical payment latency (Payment Date − Due Date). The imported Excel average is used only when no usable payment history exists. Customers without either source use a 15-day delay after due date.', color: '#1b4f99' },
     due_flat: { label: 'Due This Month (Flat)', desc: 'All invoices with dueDate in this month × flat weight. Simple fallback — disable when Smart Per-Customer is ON to avoid double-counting.', color: '#f59e0b' },
     overdue_flat: { label: 'Overdue Balance (Flat)', desc: 'All currently overdue invoices × flat weight. Disable when Smart is ON.', color: '#dc2626' },
     commitments_flat: { label: 'Commitments (Flat)', desc: 'Total committed payment amounts for this month × flat weight. Replaces base if larger.', color: '#16a34a' },
@@ -177,18 +177,18 @@ export default function MonthlyTab() {
     ];
     const maxVal = Math.max(...filtered.flatMap(d => [
         d.outstanding, d.collected,
-        d.isFuture ? d.forecast : 0,
+        Number(d.forecast) || 0,
         parseFloat(projections[d.month] || '0') || 0,
     ]), 1);
     const currentMonthLabel = new Date().toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
     const totalDue = filtered.filter(row => row.isFuture || row.month === currentMonthLabel).reduce((sum, row) => sum + (Number(row.outstanding) || 0), 0);
     const totalCollected = filtered.reduce((sum, row) => sum + (Number(row.collected) || 0), 0);
-    const totalForecast = filtered.filter(row => row.isFuture).reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
+    const totalForecast = filtered.filter(row => row.isFuture || row.month === currentMonthLabel).reduce((sum, row) => sum + (Number(row.forecast) || 0), 0);
     return (<div className="flex flex-col gap-4 min-w-0">
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       <div className="grid grid-cols-3 gap-2 forecast-summary">
         <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">Current and upcoming due</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Expected future collections</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Current month + future expected collections</p></div>
         <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
       </div>
       {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
@@ -198,7 +198,7 @@ export default function MonthlyTab() {
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
             <h3 className="font-semibold text-[13px] text-gray-900">Monthly Overview</h3>
-            <p className="text-[11.5px] text-gray-400 mt-0.5">Outstanding exposure, actual collections, forecast & your projections</p>
+            <p className="text-[11.5px] text-gray-400 mt-0.5">Historical forecast is reconstructed from invoice amounts and verified receipts; future forecast uses current open invoices</p>
           </div>
           <div className="flex gap-3 flex-wrap justify-end">
             {BARS.map(b => (<div key={b.key} className="flex items-center gap-1.5 text-[11px] text-gray-600">
@@ -211,14 +211,14 @@ export default function MonthlyTab() {
           <div className="flex items-end gap-2 pb-2 w-full min-w-[420px]" style={{ minHeight: 180 }}>
           {filtered.map(d => {
             const proj = parseFloat(projections[d.month] || '0') || 0;
-            const vals = [d.outstanding, d.collected, d.isFuture ? d.forecast : 0, proj];
+            const vals = [d.outstanding, d.collected, Number(d.forecast) || 0, proj];
             const colors = BARS.map(b => b.color);
             return (<div key={d.month} className="flex flex-col items-center gap-1 flex-1 min-w-0">
                 <div className="flex items-end gap-px w-full justify-center" style={{ height: 144 }}>
                   {vals.map((v, i) => (<div key={i} style={{
                         height: v > 0 ? `${Math.max((v / maxVal) * 144, 3)}px` : '0px',
                         background: colors[i],
-                        opacity: i === 2 && !d.isFuture ? 0 : 1,
+                        opacity: i === 2 && d.forecast == null ? 0 : 1,
                     }} title={`${BARS[i].label}: ${formatCurrency(v)}`} className="flex-1 rounded-t-sm transition-all min-w-[4px] max-w-[18px]"/>))}
                 </div>
                 <span className={`text-[9.5px] text-center whitespace-nowrap ${d.isFuture ? 'text-blue-500 font-medium' : 'text-gray-500'}`}>
@@ -244,7 +244,7 @@ export default function MonthlyTab() {
               {saving ? 'Saving…' : 'Save Projections'}
             </button>
           </div>
-          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) {
+          <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) {
         handleProjectionUpload(f);
         e.target.value = '';
     } }}/>
@@ -276,11 +276,12 @@ export default function MonthlyTab() {
               {filtered.map((d, i) => {
             const proj = projections[d.month];
             const projNum = proj ? parseFloat(proj) || 0 : null;
-            const vs = projNum !== null ? projNum - d.forecast : null;
+            const vs = projNum !== null && d.forecast != null ? projNum - d.forecast : null;
             return (<tr key={i} className={`${d.isFuture ? 'bg-blue-50/20' : 'hover:bg-[#fafaf7]'} transition-colors`}>
                     <td className="px-4 py-2.5 font-semibold text-gray-900">
                       {d.month}
                       {d.isFuture && <span className="ml-2 text-[10px] bg-blue-100 text-blue-600 px-1.5 py-0.5 rounded font-medium">Future</span>}
+                      {d.forecastReconstructed && <span className="ml-2 text-[10px] bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded font-medium">Reconstructed</span>}
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums text-red-600 font-medium">
                       {d.outstanding > 0 ? formatCurrency(d.outstanding) : <span className="text-gray-300">—</span>}
@@ -289,7 +290,7 @@ export default function MonthlyTab() {
                       {!d.isFuture && d.collected > 0 ? formatCurrency(d.collected) : <span className="text-gray-300">—</span>}
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums text-blue-700">
-                      {formatCurrency(d.forecast)}
+                      {d.forecast == null ? '—' : formatCurrency(d.forecast)}
                     </td>
                     <td className="px-4 py-2">
                       <div className="flex justify-end">
@@ -307,7 +308,7 @@ export default function MonthlyTab() {
           </table>
         </div>
         <div className="px-4 py-2.5 bg-[#f9f9f7] border-t border-[#f0efe9] text-[11px] text-gray-400">
-          Outstanding = all unpaid invoices due up to end of that month (overdue + current due) · Forecast = smart formula (see below) · Projection = your manual target
+          Past Outstanding and Forecast are reconstructed estimates from invoice amounts and verified receipts; current/future exposure uses the live open-invoice ledger. Saved original forecasts are shown where available. Projection = your manual target
         </div>
       </div>
 

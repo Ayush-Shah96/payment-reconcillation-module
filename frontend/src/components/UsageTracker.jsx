@@ -13,6 +13,19 @@ export function UsageTracker() {
         const flush = () => {
             if (pendingSeconds <= 0)
                 return;
+            // Heartbeat requires the same bearer session as every protected API.
+            // Avoid noisy 401s while logged out or before sign-in completes.
+            let token = null;
+            try {
+                token = window.localStorage.getItem('collections_access_token');
+            } catch {
+                token = null;
+            }
+            if (!token) {
+                pendingSeconds = 0;
+                lastFlush = Date.now();
+                return;
+            }
             const seconds = pendingSeconds;
             pendingSeconds = 0;
             fetch('/api/usage/heartbeat', {

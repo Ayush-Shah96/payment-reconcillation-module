@@ -1,7 +1,6 @@
 'use client';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { safeJson } from '@/lib/http';
 import { useToast } from '@/lib/toast';
 import { extractEmails, BLANK_LOCATION, BLANK_LOCATION_LABEL } from '@/lib/utils';
 const TABS = [
@@ -67,24 +66,39 @@ function getSampleValue(col, row) {
         return row === 1 ? '500000' : '300000';
     return '';
 }
-async function hasDataRows(file) {
-    const XLSX = await import('xlsx');
-    return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            try {
-                const wb = XLSX.read(e.target?.result, { type: 'array' });
-                const ws = wb.Sheets[wb.SheetNames[0]];
-                const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
-                resolve(rows.filter((r) => r.some((c) => c !== null && c !== undefined && c !== '')).length > 1);
-            }
-            catch {
-                resolve(true);
-            }
+function uploadWithProgress(url, formData, onProgress) {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url);
+        // This app authenticates API requests with a bearer token in localStorage.
+        // XMLHttpRequest does not pass through the fetch() compatibility shim,
+        // so it must attach the token explicitly or /api/upload returns 401.
+        try {
+            const token = window.localStorage.getItem('collections_access_token');
+            if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        } catch {
+            // Let the API return its normal 401 if browser storage is unavailable.
+        }
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable) onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
         };
-        reader.readAsArrayBuffer(file);
+        xhr.onload = () => {
+            let data = {};
+            try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; }
+            catch { data = { detail: xhr.responseText || 'The server returned an unreadable response.' }; }
+            if (xhr.status >= 200 && xhr.status < 300) resolve({ ok: true, data });
+            else reject(new Error(data.detail || data.error || `Upload failed (HTTP ${xhr.status})`));
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading. Check that the backend is running and reachable.'));
+        xhr.onabort = () => reject(new Error('Upload was cancelled.'));
+        xhr.ontimeout = () => reject(new Error('Upload timed out. Please retry; do not refresh while the upload is processing.'));
+        // Allow large workbooks to finish parsing and importing after transfer completes.
+        xhr.timeout = 0;
+        xhr.send(formData);
     });
 }
+
 export default function MasterDataPage() {
     const searchParams = useSearchParams();
     const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'outstanding');
@@ -120,42 +134,29 @@ export default function MasterDataPage() {
         }
     }
     async function handleFile(file) {
-        if (!file.name.match(/\.(xlsx|xls|csv)$/i)) {
-            setUploadState(s => ({ ...s, error: 'Only .xlsx, .xls, and .csv files are supported' }));
+        if (!file.name.match(/\.(xlsx|xlsm|xls|csv)$/i)) {
+            setUploadState(s => ({ ...s, error: 'Only .xlsx, .xlsm, .xls, and .csv files are supported' }));
             return;
         }
         if (file.size < 50) {
             setUploadState(s => ({ ...s, error: 'File appears to be empty.' }));
             return;
         }
-        const hasRows = await hasDataRows(file);
-        if (!hasRows) {
-            setUploadState(s => ({ ...s, error: 'File contains no data rows — only headers or blank file detected.' }));
-            toast('Empty file — no data rows found', 'error');
-            return;
-        }
-        setUploadState({ uploading: true, result: null, error: '' });
+        // Do not parse the workbook in the browser. The backend is the single
+        // source of truth for file validation and parsing; this avoids reading a
+        // large workbook twice and shows progress from the beginning.
+        setUploadState({ uploading: true, progress: 0, result: null, error: '' });
         const fd = new FormData();
         fd.append('file', file);
-        let res;
         try {
-            res = await fetch('/api/upload', { method: 'POST', body: fd });
-        }
-        catch {
-            setUploadState({
-                uploading: false, result: null,
-                error: 'Lost connection to the server during upload. Check the dev server terminal and Settings → Upload History before uploading again.',
+            const { data } = await uploadWithProgress('/api/upload', fd, (progress) => {
+                setUploadState(s => ({ ...s, progress }));
             });
-            return;
-        }
-        const data = await safeJson(res, {});
-        if (!res.ok) {
-            setUploadState({ uploading: false, result: null, error: data.detail || data.error || 'Upload failed' });
-        }
-        else {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            setUploadState({ uploading: false, result: { imported: data.imported || 0, skipped: data.skipped || 0, message: data.message, columnMap: data.columnMap, extraCount: data.extraCount }, error: '' });
+            setUploadState({ uploading: false, progress: 100, result: { imported: data.imported || 0, skipped: data.skipped || 0, message: data.message, columnMap: data.columnMap, extraCount: data.extraCount, reasons: data.reasons || [] }, error: '' });
             toast(`Upload complete — ${data.imported || 0} imported, ${data.skipped || 0} skipped`);
+        }
+        catch (error) {
+            setUploadState({ uploading: false, progress: 0, result: null, error: error.message || 'Upload failed. Check the backend terminal for details.' });
         }
     }
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
@@ -182,23 +183,24 @@ export default function MasterDataPage() {
               <p className="text-[12px] text-gray-500 mb-4">{TABS.find(t => t.key === 'outstanding').desc}</p>
 
               {/* Drop zone */}
-              <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f)
-            handleFile(f); }} onClick={() => fileRef.current?.click()} className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${uploadState.uploading ? 'border-[#1b4f99] bg-blue-50' : 'border-[#c5c2ae] hover:border-[#1b4f99] hover:bg-[#f4f3ef]'}`}>
+              <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && !uploadState.uploading)
+            handleFile(f); }} onClick={() => !uploadState.uploading && fileRef.current?.click()} className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${uploadState.uploading ? 'border-[#1b4f99] bg-blue-50' : 'border-[#c5c2ae] hover:border-[#1b4f99] hover:bg-[#f4f3ef]'}`}>
                 {uploadState.uploading ? (<div className="text-[#1b4f99]">
                     <svg className="w-8 h-8 mx-auto mb-2 animate-spin" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
                     </svg>
-                    <p className="text-[13px] font-medium">Processing file…</p>
+                    <p className="text-[13px] font-medium">{uploadState.progress >= 99 ? 'Importing and validating rows…' : `Uploading… ${uploadState.progress || 0}%`}</p>
+                    <div className="h-1.5 bg-blue-100 rounded-full mt-3 overflow-hidden"><div className="h-full bg-[#1b4f99] transition-all" style={{ width: `${uploadState.progress || 0}%` }}/></div>
                   </div>) : (<>
                     <svg className="w-8 h-8 mx-auto mb-2 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
                     </svg>
                     <p className="text-[13px] font-medium text-gray-700">Drag & drop or click to browse</p>
-                    <p className="text-[11.5px] text-gray-400 mt-1">.xlsx, .xls, .csv</p>
+                    <p className="text-[11.5px] text-gray-400 mt-1">.xlsx, .xlsm, .xls, .csv</p>
                   </>)}
               </div>
-              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) {
+              <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" disabled={uploadState.uploading} onChange={(e) => { const f = e.target.files?.[0]; if (f) {
             handleFile(f);
             e.target.value = '';
         } }}/>
@@ -213,6 +215,7 @@ export default function MasterDataPage() {
                   <p className="font-semibold text-[13px]">✓ Upload successful!</p>
                   <p>{uploadState.result.imported} records imported · {uploadState.result.skipped} skipped{uploadState.result.extraCount ? ` · ${uploadState.result.extraCount} extra columns stored` : ''}</p>
                   {uploadState.result.message && <p className="text-[11.5px] text-green-600">{uploadState.result.message}</p>}
+                  {uploadState.result.reasons?.length > 0 && <details className="text-[11px] text-amber-800"><summary className="cursor-pointer">View {uploadState.result.reasons.length} row error(s)</summary><div className="mt-1 max-h-32 overflow-auto space-y-1">{uploadState.result.reasons.slice(0, 20).map((item, index) => <p key={`${item.row}-${index}`}>Row {item.row}: {item.error}</p>)}</div></details>}
                   {uploadState.result.columnMap && (<div className="border-t border-green-200 pt-2 mt-2">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-green-700 mb-1.5">Column Mapping Detected</p>
                       <div className="grid grid-cols-2 gap-1">
@@ -452,7 +455,7 @@ function CustomerDirectoryTab() {
             Import
           </button>
         </div>
-        <input ref={contactsRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={async (e) => {
+        <input ref={contactsRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f)
                 return;
@@ -846,7 +849,7 @@ function PeopleDirectoryTab() {
             Import Excel
           </button>
         </div>
-        <input ref={peopleRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={async (e) => {
+        <input ref={peopleRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f)
                 return;

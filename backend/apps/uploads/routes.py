@@ -8,7 +8,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import re
+import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -26,6 +28,7 @@ from config.settings import settings as app_settings
 from zoneinfo import ZoneInfo
 
 router = APIRouter(tags=["Uploads"])
+logger = logging.getLogger(__name__)
 
 
 def _norm(value: Any) -> str:
@@ -91,25 +94,52 @@ def _header_score(row: list[Any]) -> int:
     return score
 
 
-def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str, Any]]]:
-    suffix = Path(filename).suffix.lower()
-    if suffix == ".csv":
-        raw = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
-    elif suffix in (".xlsx", ".xlsm"):
+def _read_spreadsheet_raw(filename: str, content: bytes) -> list[list[Any]]:
+    """Read XLS, XLSX/XLSM or delimited text by inspecting file bytes first.
+
+    Excel files are frequently exported with a misleading extension (for example,
+    an XLSX workbook renamed to .xls). Selecting a parser from the extension alone
+    sends XLSX bytes to xlrd and produces: "Excel xlsx file; not supported".
+    """
+    if not content:
+        raise HTTPException(400, "The uploaded file is empty.")
+
+    import zipfile
+    from io import BytesIO
+
+    # OOXML workbooks (.xlsx/.xlsm) are ZIP containers. Verify workbook markers,
+    # rather than trusting the browser-provided filename or MIME type.
+    is_zip = zipfile.is_zipfile(BytesIO(content))
+    if is_zip:
         try:
+            with zipfile.ZipFile(BytesIO(content)) as archive:
+                names = set(archive.namelist())
+                is_ooxml = "[Content_Types].xml" in names and any(
+                    name.startswith("xl/worksheets/") for name in names
+                ) and "xl/workbook.xml" in names
+            if not is_ooxml:
+                raise HTTPException(400, "The uploaded ZIP file is not a valid Excel XLSX/XLSM workbook.")
             from openpyxl import load_workbook
-            workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-            worksheet = workbook.active
-            raw = [list(row) for row in worksheet.iter_rows(values_only=True)]
-            workbook.close()
+            workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+            try:
+                worksheet = workbook.active
+                return [list(row) for row in worksheet.iter_rows(values_only=True)]
+            finally:
+                workbook.close()
+        except HTTPException:
+            raise
+        except ImportError as exc:
+            raise HTTPException(500, "Missing dependency: install openpyxl with `python -m pip install openpyxl`.") from exc
         except Exception as exc:
-            raise HTTPException(400, f"Unable to read Excel workbook: {exc}")
-    elif suffix == ".xls":
+            raise HTTPException(400, f"Could not read this XLSX/XLSM workbook: {exc}") from exc
+
+    # OLE Compound File signature identifies the legacy binary .xls format.
+    if content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
         try:
             import xlrd
             workbook = xlrd.open_workbook(file_contents=content)
             worksheet = workbook.sheet_by_index(0)
-            raw = []
+            raw: list[list[Any]] = []
             for row_idx in range(worksheet.nrows):
                 values = []
                 for col_idx in range(worksheet.ncols):
@@ -121,13 +151,44 @@ def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str,
                     else:
                         values.append(cell.value)
                 raw.append(values)
-        except ImportError:
-            raise HTTPException(500, "The server is missing the xlrd dependency required to read .xls workbooks.")
+            return raw
+        except ImportError as exc:
+            raise HTTPException(500, "Missing dependency: install xlrd with `python -m pip install xlrd==2.0.1`.") from exc
         except Exception as exc:
-            raise HTTPException(400, f"Unable to read legacy Excel workbook: {exc}")
-    else:
-        raise HTTPException(400, "Only .xlsx, .xls, .xlsm and .csv files are supported.")
+            raise HTTPException(400, f"Could not read this legacy XLS workbook: {exc}") from exc
 
+    # Otherwise treat the payload as delimited text, regardless of extension.
+    # This also accepts CSV files saved with an accidental .xls/.xlsx suffix.
+    text_data = None
+    for encoding in ("utf-8-sig", "utf-16", "cp1252", "latin-1"):
+        try:
+            text_data = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text_data is None:
+        raise HTTPException(400, "Unrecognized file format. Upload a valid .xls, .xlsx, .xlsm or .csv file.")
+    sample = text_data[:8192]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    try:
+        rows = list(csv.reader(io.StringIO(text_data), dialect))
+    except Exception as exc:
+        raise HTTPException(400, f"Could not read the delimited text file: {exc}") from exc
+    if not any(any(str(cell).strip() for cell in row) for row in rows):
+        raise HTTPException(400, "The uploaded file contains no readable rows.")
+    return rows
+
+
+def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str, Any]]]:
+    suffix = Path(filename).suffix.lower()
+    supported = {".xlsx", ".xlsm", ".xls", ".csv"}
+    if suffix and suffix not in supported:
+        raise HTTPException(400, f"Unsupported file extension '{suffix}'. Supported formats: .xls, .xlsx, .xlsm and .csv.")
+
+    raw = _read_spreadsheet_raw(filename, content)
     raw = [list(row) for row in raw if row and any(cell not in (None, "") for cell in row)]
     if len(raw) < 2:
         raise HTTPException(400, "No data rows found in the uploaded file.")
@@ -137,7 +198,6 @@ def _read_rows(filename: str, content: bytes) -> tuple[list[str], list[dict[str,
     first = raw[header_index]
     second = raw[header_index + 1] if header_index + 1 < len(raw) else []
     second_text = " ".join(_norm(x) for x in second if x not in (None, ""))
-    # Some finance exports use two-line headers such as Pending / Amount.
     split_header = bool(second_text) and not any(isinstance(x, (int, float)) for x in second) and _header_score(second) >= 1
     headers = []
     for idx, item in enumerate(first):
@@ -235,10 +295,18 @@ def _recalc_customer_paid(db, customer_id: str):
 
 
 @router.post("/upload")
-async def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+    # This endpoint performs synchronous SQLAlchemy work. Declaring it as a sync
+    # FastAPI route runs it in the worker threadpool instead of blocking the ASGI
+    # event loop while a large workbook is parsed/imported.
+    started_at = time.perf_counter()
     filename = file.filename or "upload.xlsx"
-    content = await file.read()
+    content = file.file.read()
+    read_at = time.perf_counter()
     headers, rows = _read_rows(filename, content)
+    parsed_at = time.perf_counter()
+    logger.info("Upload received: filename=%s bytes=%d read=%.2fs parse=%.2fs rows=%d",
+                filename, len(content), read_at - started_at, parsed_at - read_at, len(rows))
     kind = (request.query_params.get("type") or request.query_params.get("kind") or "outstanding").lower()
     if kind not in {"outstanding", "payments", "payment", "contacts", "contact", "people", "person", "staff"}:
         raise HTTPException(400, "Unsupported upload type")
@@ -428,16 +496,53 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
     }
     seen_customer_ids: set[str] = set()
     seen_invoice_numbers: dict[str, set[str]] = {}
+    # Cache lookups for the duration of this upload. Large exports often contain
+    # hundreds of invoices for the same customer; querying Customer and Invoice
+    # separately for every row made the importer perform thousands of redundant
+    # database round-trips.
+    customer_cache: dict[str, dict[str, Any]] = {}
+    invoice_cache_by_customer: dict[str, dict[str, dict[str, Any]]] = {}
+    # Salesman is repeated on nearly every invoice row in typical AR exports.
+    # Cache Staff lookups and avoid repeatedly inserting the same CustomerStaff link.
+    staff_cache: dict[str, str] = {}
+    staff_link_cache: set[tuple[str, str, str]] = set()
+
+    def link_staff_cached(customer_id: str, staff_name: str, role: str):
+        staff_key = staff_name.casefold()
+        staff_id = staff_cache.get(staff_key)
+        if staff_id is None:
+            staff_row = _one(db, 'SELECT id FROM public."Staff" WHERE lower(name)=lower(:name) ORDER BY "createdAt" LIMIT 1',
+                             {"name": staff_name})
+            if staff_row:
+                staff_id = staff_row["id"]
+                db.execute(text('UPDATE public."Staff" SET role=CAST(:role AS public."StaffRole") WHERE id=:id'),
+                           {"role": "SALES_TEAM", "id": staff_id})
+            else:
+                staff_id = _id()
+                db.execute(text('INSERT INTO public."Staff" (id,name,email,phone,role,"createdAt") VALUES (:id,:name,NULL,NULL,CAST(:role AS public."StaffRole"),now())'),
+                           {"id": staff_id, "name": staff_name, "role": "SALES_TEAM"})
+            staff_cache[staff_key] = staff_id
+        link_key = (customer_id, staff_id, role)
+        if link_key not in staff_link_cache:
+            db.execute(text('INSERT INTO public."CustomerStaff" (id,role,"customerId","staffId") VALUES (:id,CAST(:role AS public."StaffRole"),:cid,:sid) ON CONFLICT ("customerId","staffId",role) DO NOTHING'),
+                       {"id": _id(), "role": role, "cid": customer_id, "sid": staff_id})
+            staff_link_cache.add(link_key)
+
     for idx, row in enumerate(rows, start=1):
         customer_name = str(row.get(col_customer) or "").strip()
         invoice_number = str(row.get(col_invoice) or "").strip()
         if not customer_name or not invoice_number:
             skipped += 1; continue
+        # Isolate each imported row in a SAVEPOINT. A failed SQL statement must
+        # roll back only this row; otherwise PostgreSQL marks the entire outer
+        # transaction as aborted and later queries fail with InFailedSqlTransaction.
+        row_savepoint = db.begin_nested()
         try:
-            customer = _get_or_create_customer(db, customer_name)
+            customer_key = customer_name.casefold()
+            customer = customer_cache.get(customer_key)
+            if customer is None:
+                customer = _get_or_create_customer(db, customer_name)
             cid = customer["id"]
-            seen_customer_ids.add(cid)
-            seen_invoice_numbers.setdefault(cid, set()).add(invoice_number.lower())
 
             invoice_amount = _number(row.get(col_invoice_amount)) if col_invoice_amount else Decimal("0")
             if col_outstanding and row.get(col_outstanding) not in (None, ""):
@@ -453,9 +558,14 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
                 credit_period = 0
             days_overdue = int(_number(row.get(col_days_overdue))) if col_days_overdue else max(0, (as_on - due_date).days) if due_date else 0
 
-            existing = _one(db, '''SELECT id,"invoiceAmount" AS "invoiceAmount","outstandingAmount" AS "outstandingAmount",
-                "isPaid" AS "isPaid","extraFields" AS "extraFields",location FROM public."Invoice"
-                WHERE "customerId"=:cid AND lower("invoiceNumber")=lower(:num) LIMIT 1''', {"cid": cid, "num": invoice_number})
+            invoice_map = invoice_cache_by_customer.get(cid)
+            if invoice_map is None:
+                invoice_rows = _rows(db, '''SELECT id,"invoiceNumber" AS "invoiceNumber",
+                    "invoiceAmount" AS "invoiceAmount","outstandingAmount" AS "outstandingAmount",
+                    "isPaid" AS "isPaid","extraFields" AS "extraFields",location
+                    FROM public."Invoice" WHERE "customerId"=:cid''', {"cid": cid})
+                invoice_map = {str(item.get("invoiceNumber") or "").casefold(): item for item in invoice_rows}
+            existing = invoice_map.get(invoice_number.casefold())
             previous_outstanding = Decimal(str(existing["outstandingAmount"])) if existing else None
             extras = _json(existing.get("extraFields") if existing else None, {}) or {}
             for header in extra_columns:
@@ -522,15 +632,43 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
             if outstanding <= Decimal("0.004"):
                 db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'), {"id": iid})
             if salesman:
-                _link_staff(db, cid, salesman, "SALES_TEAM")
+                link_staff_cached(cid, salesman, "SALES_TEAM")
             if col_credit_limit and row.get(col_credit_limit) not in (None, ""):
                 db.execute(text('UPDATE public."Customer" SET "creditLimit"=:v,"updatedAt"=now() WHERE id=:id'), {"v": _number(row[col_credit_limit]), "id": cid})
             if col_original_credit and row.get(col_original_credit) not in (None, ""):
                 db.execute(text('UPDATE public."Customer" SET "originalCreditLimit"=:v,"updatedAt"=now() WHERE id=:id'), {"v": _number(row[col_original_credit]), "id": cid})
+            row_savepoint.commit()
+            # Publish cache entries only after the row savepoint commits. If a row
+            # fails, a newly-created customer/invoice may have been rolled back.
+            customer_cache[customer_key] = customer
+            if cid not in invoice_cache_by_customer:
+                invoice_cache_by_customer[cid] = invoice_map
+            if existing:
+                existing["invoiceNumber"] = invoice_number
+                existing["invoiceAmount"] = invoice_amount
+                existing["outstandingAmount"] = outstanding
+                existing["isPaid"] = outstanding <= Decimal("0.004")
+                existing["extraFields"] = extras
+                existing["location"] = location or existing.get("location")
+                invoice_cache_by_customer[cid][invoice_number.casefold()] = existing
+            else:
+                invoice_cache_by_customer[cid][invoice_number.casefold()] = {
+                    "id": iid, "invoiceNumber": invoice_number, "invoiceAmount": invoice_amount,
+                    "outstandingAmount": outstanding, "isPaid": outstanding <= Decimal("0.004"),
+                    "extraFields": extras, "location": location,
+                }
+            seen_customer_ids.add(cid)
+            seen_invoice_numbers.setdefault(cid, set()).add(invoice_number.lower())
             imported += 1
         except Exception as exc:
+            if row_savepoint.is_active:
+                row_savepoint.rollback()
+            # A staff/customer link may have been created inside the rolled-back
+            # savepoint. Clear caches to avoid reusing IDs that no longer exist.
+            staff_cache.clear()
+            staff_link_cache.clear()
             skipped += 1
-            errors.append({"row": idx, "error": str(exc)[:300]})
+            errors.append({"row": idx, "error": str(exc)[:500]})
 
     # Infer closed/disappeared invoices only for likely full-master uploads, mirroring
     # Collections' safeguards: >=3 distinct customers, otherwise use previous snapshot scope.
@@ -577,12 +715,17 @@ async def upload_file(request: Request, file: UploadFile = File(...), db: Sessio
     db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
     _audit(db, user, "DATA_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}, inferredPayments={inferred_payments}")
     db.commit()
+    committed_at = time.perf_counter()
+    logger.info("Upload rows committed: filename=%s imported=%d skipped=%d row_errors=%d db_phase=%.2fs",
+                filename, imported, skipped, len(errors), committed_at - parsed_at)
     from apps.analytics.forecast_runs import create_forecast_run
     try:
         forecast_run = create_forecast_run(db, user, trigger="OUTSTANDING_UPLOAD", snapshot_id=snapshot_id)
     except Exception as exc:  # the upload is already saved; report the forecast failure rather than fail the upload
         db.rollback()
         forecast_run = {"error": str(exc)}
+    logger.info("Upload finished: filename=%s total=%.2fs forecast=%s",
+                filename, time.perf_counter() - started_at, "failed" if isinstance(forecast_run, dict) and forecast_run.get("error") else "ok")
     reconciliation_message = (
         f"{inferred_payments} payment(s) inferred from balance changes; "
         f"{disappeared_invoices} disappeared invoice(s) closed."
@@ -605,29 +748,20 @@ def get_customer_average_payment_days(db: Session = Depends(get_db), user=Depend
 
 
 @router.post("/master-data/customer-average-payment-days")
-async def upload_customer_average_payment_days(file: UploadFile = File(...),
-                                               db: Session = Depends(get_db),
-                                               user=Depends(_require_user)):
+def upload_customer_average_payment_days(file: UploadFile = File(...),
+                                         db: Session = Depends(get_db),
+                                         user=Depends(_require_user)):
+    # Keep synchronous parsing and SQLAlchemy work off the ASGI event loop.
     filename = (file.filename or "").lower()
-    content = await file.read()
+    content = file.file.read()
     if not filename.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
         raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv file.")
     if not content:
         raise HTTPException(400, "The uploaded file is empty.")
     try:
-        if filename.endswith(".csv"):
-            raw = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
-        elif filename.endswith(".xls"):
-            import xlrd
-            wb = xlrd.open_workbook(file_contents=content)
-            ws = wb.sheet_by_index(0)
-            raw = [[ws.cell_value(r, c) for c in range(ws.ncols)] for r in range(ws.nrows)]
-        else:
-            from openpyxl import load_workbook
-            wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-            ws = wb.active
-            raw = [list(row) for row in ws.iter_rows(values_only=True)]
-            wb.close()
+        raw = _read_spreadsheet_raw(filename, content)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(400, f"Could not parse the spreadsheet: {exc}") from exc
     raw = [r for r in raw if r and any(v not in (None, "") for v in r)]
@@ -676,10 +810,7 @@ async def upload_customer_average_payment_days(file: UploadFile = File(...),
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
            f"Imported {len(records)} customer average payment-day records")
     db.commit()
-    from apps.analytics.forecast_runs import create_forecast_run
-    try:
-        forecast_run = create_forecast_run(db, user, trigger="EXCEL_UPLOAD")
-    except Exception as exc:
-        db.rollback()
-        forecast_run = {"error": str(exc)}
-    return {"rows": records, "meta": payload["meta"], "forecastRun": forecast_run}
+    # Excel averages are fallback inputs for the next official Outstanding upload
+    # forecast run; importing them must not rewrite today's locked forecast baseline.
+    return {"rows": records, "meta": payload["meta"], "forecastRun": None,
+            "message": "Excel fallback saved. It will be used by the next daily forecast run."}
