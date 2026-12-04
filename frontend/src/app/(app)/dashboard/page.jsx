@@ -1257,7 +1257,7 @@ function InvoiceSubTable({ customer, agingFilter, handleMarkPaid, setEmailModal,
                   <td className="px-3 py-2 text-right text-gray-600 tabular-nums">{formatCurrency(inv.invoiceAmount)}</td>
                   <td className="px-3 py-2 text-right font-semibold text-gray-900 tabular-nums">{formatCurrency(inv.outstandingAmount)}</td>
                   <td className="px-3 py-2 text-center">
-                    {inv.daysOverdue >= 0 ? (<span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${agingBadgeColor(inv.daysOverdue)}`}>{inv.daysOverdue === 0 ? '0d' : `${inv.daysOverdue}d`}</span>) : (<span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-green-100 text-green-800">{inv.daysOverdue}d</span>)}
+                    {inv.daysOverdue >= 0 ? (<span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${agingBadgeColor(inv.daysOverdue)}`}>{inv.daysOverdue === 0 ? '0d' : `${inv.daysOverdue}d`}</span>) : (<span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-green-100 text-green-900 border border-green-300">{inv.daysOverdue}d</span>)}
                   </td>
                   <td className="px-3 py-2 text-center">
                     <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${inv.isPaid ? 'bg-green-100 text-green-700' : inv.daysOverdue >= 0 ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
@@ -1370,7 +1370,7 @@ function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWh
               <td className="px-3 py-2.5 text-center">
                 {inv.daysOverdue >= 0
                 ? <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${agingBadgeColor(inv.daysOverdue)}`}>{inv.daysOverdue === 0 ? '0d' : `${inv.daysOverdue}d`}</span>
-                : <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-green-100 text-green-700">{inv.daysOverdue}d</span>}
+                : <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-green-100 text-green-900 border border-green-300">{inv.daysOverdue}d</span>}
               </td>
               <td className="px-3 py-2.5 text-center">
                 <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${inv.isPaid ? 'bg-green-100 text-green-700' : inv.daysOverdue >= 0 ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>

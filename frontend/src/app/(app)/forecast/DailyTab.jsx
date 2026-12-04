@@ -3,11 +3,8 @@ import { apiFetch } from '@/lib/apiFetch';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useToast } from '@/lib/toast';
 function fmtNum(n, unit) {
-    if (unit === 'crore')
-        return (n / 10000000).toFixed(2);
-    if (unit === 'lakh')
-        return (n / 100000).toFixed(2);
-    return n.toLocaleString('en-IN');
+    const divisor = unit === 'crore' ? 10000000 : unit === 'lakh' ? 100000 : 1;
+    return Math.round(Number(n || 0) / divisor).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 }
 function rawNum(n) {
     return n == null ? '' : n.toLocaleString('en-IN');
@@ -28,6 +25,7 @@ export default function DailyTab() {
     const [saving, setSaving] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [dayDetail, setDayDetail] = useState(null);
+    const [dayMetric, setDayMetric] = useState('due');
     const [dayLoading, setDayLoading] = useState(false);
     const [dayError, setDayError] = useState('');
     const calendarRef = useRef(null);
@@ -88,6 +86,7 @@ export default function DailyTab() {
     async function openDay(isoDate) {
         setDayLoading(true);
         setDayError('');
+        setDayMetric('due');
         setDayDetail({ date: isoDate, lines: [], loading: true });
         try {
             const res = await apiFetch(`/api/forecast/day?date=${isoDate}`, { cache: 'no-store' });
@@ -177,7 +176,7 @@ export default function DailyTab() {
     const now = new Date();
     const isCurrentMonth = currentMonth === now.getMonth() && currentYear === now.getFullYear();
     return (<div className="flex flex-col h-full gap-2 min-w-0 forecast-daily">
-      {dayDetail && <DayDetailModal detail={dayDetail} loading={dayLoading} error={dayError} onClose={() => { setDayDetail(null); setDayError(''); }} />}
+      {dayDetail && <DayDetailModal detail={dayDetail} loading={dayLoading} error={dayError} activeMetric={dayMetric} onMetricChange={setDayMetric} onClose={() => { setDayDetail(null); setDayError(''); }} />}
       {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700 flex flex-wrap items-center justify-between gap-2"><span>{loadError}</span><button onClick={load} className="font-semibold underline">Retry</button></div>}
       {meta?.latestRunDate ? (<div className="text-[11px] text-gray-500 forecast-run-caption">Latest outstanding upload: {meta.latestRunDate} · customers with an average-days delay: {meta.customersWithExcel ?? 0} · customers without one (no forecast): {meta.customersUsingDefault ?? 0}</div>) : (<div role="status" className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">No outstanding upload found. Upload the daily Outstanding file to see Due, and a second day's upload to see Collected.</div>)}
       {meta?.historicalFallback && (<div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-md px-2 py-1">Due comes from each day's outstanding upload. Collected is the fall in outstanding since the previous upload, so it starts from the second upload. Forecast uses the Customer Average Payment Days Excel. Earlier dates keep the forecast they were made with.</div>)}
@@ -364,45 +363,66 @@ function dayLabel(iso) {
     return new Date(y, m - 1, d).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function DayDetailModal({ detail, loading, error, onClose }) {
-    const lines = detail?.lines || [];
-    return (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={onClose}>
+function DayDetailModal({ detail, loading, error, activeMetric, onMetricChange, onClose }) {
+    const kpis = detail?.kpis || { due: 0, collected: 0, forecast: 0 };
+    const metricConfig = {
+        due: { label: 'Due', amount: kpis.due, lines: detail?.dueLines || [], source: detail?.dueSource || 'No due detail available', color: 'text-red-700', active: 'border-red-300 bg-red-50' },
+        collected: { label: 'Collected', amount: kpis.collected, lines: detail?.collectedLines || [], source: detail?.collectedSource || 'No collection detail available', color: 'text-green-700', active: 'border-green-300 bg-green-50' },
+        forecast: { label: 'Forecast', amount: kpis.forecast, lines: detail?.forecastLines || detail?.lines || [], source: detail?.source || 'No forecast detail available', color: 'text-blue-700', active: 'border-blue-300 bg-blue-50' },
+    };
+    const selected = metricConfig[activeMetric] || metricConfig.due;
+    const lines = selected.lines;
+    return (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 sm:p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}
-        className="bg-white rounded-xl shadow-xl border border-[#e0ddd4] w-full max-w-[920px] max-h-[85vh] flex flex-col">
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#ece9de]">
+        className="bg-white rounded-xl shadow-xl border border-[#e0ddd4] w-full max-w-[1050px] max-h-[90vh] flex flex-col">
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-5 py-4 border-b border-[#ece9de]">
           <div>
-            <h3 className="text-[15px] font-semibold text-gray-900">Expected receipts · {detail?.date ? dayLabel(detail.date) : ''}</h3>
-            <p className="text-[11.5px] text-gray-500 mt-0.5">{detail?.source || ''}{detail?.estimated ? ' · estimate' : ''}</p>
+            <h3 className="text-[15px] font-semibold text-gray-900">Daily collection breakdown · {detail?.date ? dayLabel(detail.date) : ''}</h3>
+            <p className="text-[11.5px] text-gray-500 mt-0.5">Select Due, Forecast or Collected to view its invoice-wise outstanding</p>
           </div>
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-800 text-[18px] leading-none px-2">×</button>
+          <button onClick={onClose} className="text-gray-500 hover:text-gray-800 text-[20px] leading-none px-2" aria-label="Close">×</button>
         </div>
-        <div className="px-5 py-3 flex items-center gap-6 border-b border-[#f3f1ea]">
-          <div><p className="text-[11px] text-gray-500">Forecast for the day</p><p className="text-[16px] font-semibold text-blue-700 tabular-nums">{loading ? '…' : fullInr(detail?.total)}</p></div>
-          <div><p className="text-[11px] text-gray-500">Invoices</p><p className="text-[16px] font-semibold text-gray-900 tabular-nums">{loading ? '…' : lines.length}</p></div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 px-4 sm:px-5 py-3 border-b border-[#f3f1ea]">
+          {Object.entries(metricConfig).map(([key, item]) => (
+            <button key={key} type="button" onClick={() => onMetricChange(key)}
+              aria-pressed={activeMetric === key}
+              className={`rounded-lg border px-3 py-3 text-left transition-colors ${activeMetric === key ? item.active : 'border-[#e0ddd4] bg-white hover:bg-[#fafaf7]'}`}>
+              <span className={`block text-[11px] font-semibold uppercase tracking-wide ${item.color}`}>{item.label}</span>
+              <span className={`block mt-1 text-[20px] font-bold tabular-nums ${item.color}`}>{loading ? '…' : fullInr(item.amount)}</span>
+              <span className="block mt-0.5 text-[10px] text-gray-400">{loading ? 'Loading…' : `${item.lines.length} invoice / receipt rows`}</span>
+            </button>
+          ))}
         </div>
-        <div className="overflow-auto px-5 py-3">
+        <div className="px-4 sm:px-5 pt-3 pb-1 flex items-center justify-between gap-2">
+          <div>
+            <h4 className={`text-[13px] font-semibold ${selected.color}`}>{selected.label} details</h4>
+            <p className="text-[10.5px] text-gray-500 mt-0.5">{selected.source}{activeMetric === 'forecast' && detail?.estimated ? ' · estimate' : ''}</p>
+          </div>
+          <span className="text-[11px] text-gray-500 tabular-nums">{loading ? '…' : `${lines.length} rows`}</span>
+        </div>
+        <div className="overflow-auto px-4 sm:px-5 py-2 min-h-0">
           {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
-          {!error && loading && <p className="text-[12px] text-gray-500 py-6 text-center">Loading invoices…</p>}
-          {!error && !loading && lines.length === 0 && <p className="text-[12px] text-gray-500 py-6 text-center">No invoice is forecast to be received on this day.</p>}
-          {!error && !loading && lines.length > 0 && (<table className="min-w-full text-[12px]">
+          {!error && loading && <p className="text-[12px] text-gray-500 py-6 text-center">Loading invoice details…</p>}
+          {!error && !loading && lines.length === 0 && <p className="text-[12px] text-gray-500 py-8 text-center">No {selected.label.toLowerCase()} invoice details are available for this date.</p>}
+          {!error && !loading && lines.length > 0 && (<table className="min-w-full text-[11.5px] sm:text-[12px]">
             <thead className="text-gray-500 text-left sticky top-0 bg-white">
               <tr>
-                <th className="py-1.5 pr-3 font-medium">Customer</th>
-                <th className="py-1.5 pr-3 font-medium">Invoice</th>
-                <th className="py-1.5 pr-3 font-medium">Due date</th>
-                <th className="py-1.5 pr-3 font-medium text-right">Delay (days)</th>
-                <th className="py-1.5 pr-3 font-medium">Basis</th>
-                <th className="py-1.5 font-medium text-right">Expected amount</th>
+                <th className="py-2 pr-3 font-medium">Customer</th>
+                <th className="py-2 pr-3 font-medium">Invoice / Receipt</th>
+                <th className="py-2 pr-3 font-medium">Due date</th>
+                {activeMetric === 'forecast' && <th className="py-2 pr-3 font-medium text-right">Delay (days)</th>}
+                <th className="py-2 pr-3 font-medium">Basis</th>
+                <th className="py-2 font-medium text-right">{activeMetric === 'collected' ? 'Collected' : 'Outstanding'}</th>
               </tr>
             </thead>
             <tbody>
-              {lines.map((l, i) => (<tr key={`${l.invoiceNumber}-${i}`} className="border-t border-[#f0efe9]">
-                <td className="py-1.5 pr-3 text-gray-900">{l.customerName || '—'}</td>
-                <td className="py-1.5 pr-3 tabular-nums text-gray-700">{l.invoiceNumber || '—'}</td>
-                <td className="py-1.5 pr-3 tabular-nums text-gray-600">{l.dueDate || '—'}</td>
-                <td className="py-1.5 pr-3 text-right tabular-nums text-gray-600">{l.delayDays ?? '—'}</td>
-                <td className="py-1.5 pr-3 text-gray-500">{l.basis}</td>
-                <td className="py-1.5 text-right tabular-nums font-semibold text-gray-900">{fullInr(l.outstanding)}</td>
+              {lines.map((line, i) => (<tr key={`${line.invoiceNumber || 'row'}-${i}`} className="border-t border-[#f0efe9]">
+                <td className="py-2 pr-3 text-gray-900">{line.customerName || '—'}</td>
+                <td className="py-2 pr-3 tabular-nums text-gray-700">{line.invoiceNumber || '—'}</td>
+                <td className="py-2 pr-3 tabular-nums text-gray-600">{line.dueDate || '—'}</td>
+                {activeMetric === 'forecast' && <td className="py-2 pr-3 text-right tabular-nums text-gray-600">{line.delayDays ?? '—'}</td>}
+                <td className="py-2 pr-3 text-gray-500">{line.basis || '—'}</td>
+                <td className="py-2 text-right tabular-nums font-semibold text-gray-900">{fullInr(line.outstanding)}</td>
               </tr>))}
             </tbody>
           </table>)}

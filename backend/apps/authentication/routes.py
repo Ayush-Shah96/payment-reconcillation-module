@@ -1,8 +1,11 @@
 """Implemented authentication API handlers using the original 23-table PostgreSQL schema."""
+import logging
+
 from fastapi import APIRouter
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Authentication'])
+logger = logging.getLogger(__name__)
 
 @router.post("/auth/login")
 def login(body: LoginBody, db: Session = Depends(get_db)):
@@ -21,7 +24,14 @@ def login(body: LoginBody, db: Session = Depends(get_db)):
         if not valid and str(row["password"]).startswith("pbkdf2_sha256$"):
             from config.security import verify_password
             valid = verify_password(body.password, row["password"])
-    if not row or not row.get("is_active") or not valid:
+    if not row or not row.get("is_active"):
+        # Keep the HTTP response generic so the endpoint does not disclose
+        # whether a username/email is registered or an account is disabled.
+        logger.warning("Login rejected: account_not_found_or_inactive")
+        raise HTTPException(401, "Email/username or password is incorrect")
+    if not valid:
+        # Never log the submitted password or raw login identifier.
+        logger.warning("Login rejected: password_mismatch")
         raise HTTPException(401, "Email/username or password is incorrect")
     db.execute(text("INSERT INTO public.\"UserActionLog\" (id,\"userId\",action,details,\"createdAt\") VALUES (:id,:uid,'LOGIN',NULL,now())"),{"id":_id(),"uid":row["id"]})
     db.commit()

@@ -580,6 +580,136 @@ def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
         estimated = True
         lines = rebuilt_forecast_lines(db, user, {day}).get(day, [])
         lines.sort(key=lambda x: -x["outstanding"])
-    total = round(sum(x["outstanding"] for x in lines), 2)
-    return {"date": day.isoformat(), "source": source, "estimated": estimated, "total": total, "lines": lines}
+    # Build the three invoice-level breakdowns shown when a calendar date is opened.
+    # KPI totals come from daily_series so they match the calendar cells.
+    due_lines: list[dict] = []
+    collected_lines: list[dict] = []
+    due_source = None
+    collected_source = None
+    uploads = upload_days(db) if table_exists(db) else []
+    latest_known = max((u for u in uploads if u <= today), default=None)
+
+    # Due: same upload-selection rule as _ledger_series.
+    due_src = day if day in uploads else (latest_known if day > today else None)
+    if due_src is not None:
+        due_source = f"Outstanding upload dated {due_src.isoformat()}"
+        scope_l, params_l = _scope(db, user, "l")
+        for r in _rows(db, f'''SELECT l."customerName" AS cname, l."invoiceNumber" AS num,
+                    l."dueDate" AS due, l.outstanding AS amount
+                FROM {LEDGER} l
+                WHERE l."asOn"=:src AND l."dueDate"=:day AND {scope_l}
+                ORDER BY l.outstanding DESC, l."customerName", l."invoiceNumber"''',
+                {**params_l, "src": due_src, "day": day}):
+            due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                              "dueDate": r["due"].isoformat() if r["due"] else None,
+                              "outstanding": round(_num(r["amount"])),
+                              "basis": "Outstanding at the daily upload"})
+
+    # Historical dates without an upload use the same invoice/payment estimate as Due in daily_series.
+    if due_src is None and day <= today:
+        due_source = "Estimated from invoices and recorded payments"
+        history_scope, history_params = _history_scope(db, user)
+        due_rows = _rows(db, f'''WITH due_inv AS (
+                SELECT i.id, i."invoiceNumber" AS num, i."dueDate"::date AS due,
+                       i."invoiceAmount" AS amt, i."isPaid" AS is_paid,
+                       i."updatedAt"::date AS upd, c.name AS cname
+                FROM public."Invoice" i
+                LEFT JOIN public."Customer" c ON c.id=i."customerId"
+                WHERE i."dueDate"::date=:day AND i."invoiceDate"::date<=i."dueDate"::date
+                  AND {history_scope}
+            ), pay AS (
+                SELECT p."invoiceId" AS iid,
+                       SUM(p.amount) FILTER (WHERE p."paymentDate"::date<=:day) AS paid_by_due,
+                       MAX(p."paymentDate"::date) FILTER (WHERE p.source='SNAPSHOT_INFERRED') AS last_drop
+                FROM public."Payment" p JOIN due_inv di ON di.id=p."invoiceId"
+                GROUP BY p."invoiceId"
+            )
+            SELECT di.cname, di.num, di.due,
+                   GREATEST(0, di.amt-COALESCE(pay.paid_by_due,0)) AS amount
+            FROM due_inv di LEFT JOIN pay ON pay.iid=di.id
+            WHERE NOT (di.is_paid AND COALESCE(pay.last_drop,di.upd)<=:day)
+              AND GREATEST(0, di.amt-COALESCE(pay.paid_by_due,0))>0
+            ORDER BY amount DESC, di.cname, di.num''',
+            {**history_params, "day": day})
+        for r in due_rows:
+            due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                              "dueDate": r["due"].isoformat() if r["due"] else None,
+                              "outstanding": round(_num(r["amount"])),
+                              "basis": "Estimated outstanding on due date"})
+
+    # Collected: when there are two uploads, show the reduction invoice by invoice.
+    if day in uploads:
+        index = bisect.bisect_left(uploads, day)
+        prev_day = uploads[index - 1] if index > 0 else None
+        if prev_day:
+            collected_source = f"Outstanding reduction since {prev_day.isoformat()} upload"
+            scope_l, params_l = _scope(db, user, "l")
+            rows = _rows(db, f'''SELECT p."customerName" AS cname, p."invoiceNumber" AS num,
+                       p."dueDate" AS due,
+                       GREATEST(0, p.outstanding-COALESCE(c.outstanding,0)) AS amount
+                FROM {LEDGER} p
+                LEFT JOIN {LEDGER} c ON c."asOn"=:day AND c."customerId"=p."customerId"
+                                     AND c."invoiceKey"=p."invoiceKey"
+                WHERE p."asOn"=:prev AND {scope_l}
+                  AND GREATEST(0,p.outstanding-COALESCE(c.outstanding,0))>0
+                ORDER BY amount DESC, p."customerName", p."invoiceNumber"''',
+                {**params_l, "day": day, "prev": prev_day})
+            for r in rows:
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                        "dueDate": r["due"].isoformat() if r["due"] else None,
+                                        "outstanding": round(_num(r["amount"])),
+                                        "basis": "Reduction between outstanding uploads"})
+
+    # On days whose collection KPI comes from recorded payments, expose those payment rows.
+    if not collected_lines and day <= today:
+        history_scope, history_params = _history_scope(db, user)
+        payment_rows = _rows(db, f'''SELECT c.name AS cname, i."invoiceNumber" AS num,
+                    i."dueDate"::date AS due, SUM(p.amount) AS amount
+                FROM public."Payment" p
+                JOIN public."Invoice" i ON i.id=p."invoiceId"
+                LEFT JOIN public."Customer" c ON c.id=i."customerId"
+                WHERE p.source='SNAPSHOT_INFERRED' AND p."paymentDate"::date=:day
+                  AND {history_scope}
+                GROUP BY c.name, i."invoiceNumber", i."dueDate"
+                ORDER BY SUM(p.amount) DESC, c.name, i."invoiceNumber"''',
+                {**history_params, "day": day})
+        if payment_rows:
+            collected_source = "Recorded invoice payments"
+        for r in payment_rows:
+            collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                    "dueDate": r["due"].isoformat() if r["due"] else None,
+                                    "outstanding": round(_num(r["amount"])),
+                                    "basis": "Recorded collection"})
+    # Approved bank receipts contribute to Collected regardless of whether the day also has
+    # an upload-based invoice reduction.
+    if day <= today:
+        from apps.reconciliation.store import table_exists as receipts_table_exists
+        if receipts_table_exists(db):
+            receipt_scope, receipt_params = _scope(db, user, "r")
+            receipt_rows = _rows(db, f'''SELECT r."companyName" AS cname,
+                        COALESCE(r."allocatedInvoiceNumber",r."invoiceRefs") AS num,
+                        r.amount, r."receiptDate" AS receipt_date
+                    FROM public."PaymentReceipt" r
+                    WHERE r.status='APPROVED' AND r."receiptDate"=:day AND {receipt_scope}
+                    ORDER BY r.amount DESC''', {**receipt_params, "day": day})
+            if receipt_rows and not collected_source:
+                collected_source = "Approved bank receipts"
+            for r in receipt_rows:
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                        "dueDate": None,
+                                        "outstanding": round(_num(r["amount"])),
+                                        "basis": "Approved bank receipt"})
+
+    daily_value = daily_series(db, user, day, day, today).get(day, {})
+    due_total = round(daily_value["due"]) if daily_value.get("due") is not None else 0
+    collected_total = round(daily_value["collected"]) if daily_value.get("collected") is not None else 0
+    forecast_total = round(sum(x["outstanding"] for x in lines))
+    return {
+        "date": day.isoformat(), "source": source, "estimated": estimated,
+        "total": forecast_total, "lines": lines,
+        "kpis": {"due": due_total, "collected": collected_total, "forecast": forecast_total},
+        "dueSource": due_source, "collectedSource": collected_source,
+        "dueLines": due_lines, "collectedLines": collected_lines,
+        "forecastLines": lines,
+    }
 
