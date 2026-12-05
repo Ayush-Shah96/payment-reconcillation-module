@@ -751,7 +751,16 @@ def get_customer_average_payment_days(db: Session = Depends(get_db), user=Depend
     row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
                {"key": "customer_average_payment_days"})
     payload = _json(row.get("value") if row else None, {}) or {}
-    return {"rows": payload.get("rows", []), "meta": payload.get("meta", {})}
+    from apps.analytics.payment_days import load_customer_delay_profiles
+    _, mapping = load_customer_delay_profiles(db)
+    if isinstance(payload, dict):
+        rows, meta = payload.get("rows", []), payload.get("meta", {})
+    elif isinstance(payload, list):
+        rows, meta = payload, {}
+    else:
+        rows, meta = [], {}
+    return {"rows": rows if isinstance(rows, list) else [],
+            "meta": meta if isinstance(meta, dict) else {}, "mapping": mapping}
 
 
 @router.post("/master-data/customer-average-payment-days")
@@ -792,7 +801,7 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
         raw_days = values[days_idx] if days_idx < len(values) else None
         try:
             days = float(raw_days) if raw_days not in (None, "") else None
-            if days is not None and (not math.isfinite(days) or days < 0):
+            if days is not None and (not math.isfinite(days) or days < 0 or days > 999999.999999):
                 days = None
         except (TypeError, ValueError):
             days = None
@@ -825,11 +834,20 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
                    {"id": _id(), "key": "customer_average_payment_days", "value": value})
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
            f"Imported {len(records)} customer average payment-day records")
-    db.commit()
-    # Apply the Excel to the latest outstanding upload. Earlier uploads keep the
-    # delays they were made with, so past forecasts do not move.
-    from apps.analytics.outstanding_ledger import restamp_latest_avg_days
-    restamped = restamp_latest_avg_days(db)
-    db.commit()
+    # Apply the Excel to the latest outstanding upload in the same transaction.
+    # Earlier upload dates remain frozen; a failure rolls back both the setting
+    # change and its latest-upload restamp.
+    from apps.analytics.outstanding_ledger import restamp_latest_avg_days, latest_upload_summary
+    from apps.analytics.payment_days import load_customer_delay_profiles
+    try:
+        restamped = restamp_latest_avg_days(db)
+        _, mapping = load_customer_delay_profiles(db)
+        latest_summary = latest_upload_summary(db, user, business_today())
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return {"rows": records, "meta": payload["meta"], "restampedInvoices": restamped,
-            "message": "Customer average payment days saved and applied to the latest outstanding upload."}
+            "mapping": mapping,
+            "latestUploadCoverage": latest_summary,
+            "message": "Customer average payment days saved. The latest outstanding upload was updated; earlier upload assumptions remain unchanged."}

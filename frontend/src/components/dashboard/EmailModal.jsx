@@ -6,9 +6,8 @@ import { useCompanyName } from '@/hooks/useCompanyName';
 import { useToast } from '@/lib/toast';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 const MODES = [
-    { key: 'ext', label: 'Format 1 – Overdue' },
-    { key: 'ext_notdue', label: 'Format 1 – Overdue + Future Payments' },
-    { key: 'int', label: 'Format 2' },
+    { key: 'ext', label: 'Format 1 – Overdue Payments' },
+    { key: 'ext_notdue', label: 'Format 2 – Overdue + Not Due Invoices' },
     { key: 'esc', label: 'Format 3' },
     { key: 'f4', label: 'Format 4' },
     { key: 'f5', label: 'Format 5' },
@@ -64,6 +63,26 @@ function canonicalizeTokens(text) {
     }
     return out;
 }
+function bodyForMode(modeKey, body) {
+    let canonical = canonicalizeTokens(body || '');
+    // Format 1 is strictly an overdue-payment reminder, even when an older saved
+    // copy of the template happens to contain a Not Due table token.
+    if (modeKey === 'ext')
+        return canonical.split('{{NOT_DUE_TABLE}}').join('');
+
+    // Format 2 always contains a second table for not-due/future invoices. This
+    // also upgrades older saved Format 2 templates that only had an overdue token.
+    if (modeKey === 'ext_notdue' && !canonical.includes('{{NOT_DUE_TABLE}}') && !canonical.includes('{{ALL_OUTSTANDING_TABLE}}')) {
+        const overdueToken = canonical.includes('{{OVERDUE_TABLE}}')
+            ? '{{OVERDUE_TABLE}}'
+            : canonical.includes(LEGACY_TABLE_TOKEN) ? LEGACY_TABLE_TOKEN : null;
+        if (overdueToken) {
+            const at = canonical.indexOf(overdueToken) + overdueToken.length;
+            canonical = canonical.slice(0, at) + '\n\n{{NOT_DUE_TABLE}}' + canonical.slice(at);
+        }
+    }
+    return canonical;
+}
 function resolveTokens(text, values) {
     let out = canonicalizeTokens(text);
     for (const [name, val] of Object.entries(values)) {
@@ -93,7 +112,7 @@ function pad(str, len, right = false) {
     return right ? s.padStart(len) : s.padEnd(len);
 }
 function buildInvoiceTextTable(invoices) {
-    const rows = invoices.filter((i) => !i.isPaid);
+    const rows = sortInvoicesByDueDate(invoices.filter((i) => !i.isPaid).map(normalizeEmailInvoice));
     const totalAmt = rows.reduce((s, i) => s + i.invoiceAmount, 0);
     const totalOut = rows.reduce((s, i) => s + i.outstandingAmount, 0);
     const enabledCols = getEnabledColumns('external');
@@ -115,7 +134,7 @@ function buildInvoiceTextTable(invoices) {
 }
 // ── Styled HTML table (for .eml) ───────────────────────────────────────────────
 function buildInvoiceHtmlTable(invoices) {
-    const rows = invoices.filter((i) => !i.isPaid);
+    const rows = sortInvoicesByDueDate(invoices.filter((i) => !i.isPaid).map(normalizeEmailInvoice));
     const totalAmt = rows.reduce((s, i) => s + i.invoiceAmount, 0);
     const totalOut = rows.reduce((s, i) => s + i.outstandingAmount, 0);
     const enabledCols = getEnabledColumns('external');
@@ -133,7 +152,7 @@ ${rows.map((i, idx) => {
         return `<tr style="background:${bg}">${cols.map((c) => {
             let val = c.getTextValue(i);
             if (c.id === 'daysOverdue') {
-                val = i.daysOverdue >= 0 ? `<span style="color:#c0392b;font-weight:600">${val}</span>` : `<span style="color:#1a6b36">${val}</span>`;
+                val = isInvoiceOverdue(i) ? `<span style="color:#c0392b;font-weight:600">${val}</span>` : `<span style="color:#1a6b36">${val}</span>`;
             }
             const extra = c.id === 'outstanding' ? ';font-weight:600' : '';
             return td(val, c.align === 'right' ? 'right' : 'left', extra);
@@ -165,8 +184,8 @@ ${cols.map((c, ci) => {
 }
 // ── Invoice table tokens ───────────────────────────────────────────────────────
 const TABLE_TOKEN_DEFS = [
-    { token: '{{OVERDUE_TABLE}}', kind: 'overdue', match: (i) => i.daysOverdue >= 0 },
-    { token: '{{NOT_DUE_TABLE}}', kind: 'notdue', match: (i) => i.daysOverdue < 0 },
+    { token: '{{OVERDUE_TABLE}}', kind: 'overdue', match: (i) => isInvoiceOverdue(i) },
+    { token: '{{NOT_DUE_TABLE}}', kind: 'notdue', match: (i) => !isInvoiceOverdue(i) },
     { token: '{{ALL_OUTSTANDING_TABLE}}', kind: 'all', match: () => true },
 ];
 const LEGACY_TABLE_TOKEN = '{{INVOICE_TABLE}}';
@@ -175,7 +194,7 @@ function filterTableInvoices(invoices, kind) {
     const def = TABLE_TOKEN_DEFS.find(d => d.kind === kind);
     return def ? unpaid.filter(def.match) : unpaid;
 }
-const NOT_DUE_HEADING = 'Non Due Invoices / Future Invoices';
+const NOT_DUE_HEADING = 'Not Due Invoices';
 // HTML block for one table token. The Not Due block carries its own heading and is empty when nothing is selected.
 function buildTableBlock(kind, invoices) {
     const list = filterTableInvoices(invoices, kind);
@@ -197,11 +216,61 @@ function buildTextTableBlock(kind, invoices) {
 function escapeHtml(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+// Use the actual due date instead of the persisted daysOverdue field. That field
+// can be stale (for example, a future invoice may still carry 0 days overdue).
+function localDateOnly(value) {
+    if (!value) return null;
+    if (value instanceof Date) {
+        if (Number.isNaN(value.getTime())) return null;
+        return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+    }
+    // API date values are normally YYYY-MM-DD (sometimes with a time suffix).
+    // Keep this as a single-backslash regex: double escaping makes every date fail.
+    const match = String(value).trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    const date = new Date(year, month, day);
+    if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day) return null;
+    return date;
+}
+function invoiceDaysOverdue(invoice) {
+    const due = localDateOnly(invoice.dueDate);
+    if (!due) return Number(invoice.daysOverdue) || 0;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return Math.floor((today.getTime() - due.getTime()) / 86400000);
+}
+function isInvoiceOverdue(invoice) {
+    const due = localDateOnly(invoice.dueDate);
+    if (!due) return (Number(invoice.daysOverdue) || 0) > 0;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return due.getTime() < today.getTime();
+}
+function sortInvoicesByDueDate(invoices) {
+    return [...invoices].sort((a, b) => {
+        // Higher days-overdue values must appear first (e.g. 247d before 11d,
+        // 8d and 5d). The same ordering also puts the nearest future due date
+        // first because future invoices have negative days-overdue values.
+        const daysA = invoiceDaysOverdue(a);
+        const daysB = invoiceDaysOverdue(b);
+        if (daysA !== daysB) return daysB - daysA;
+
+        const da = localDateOnly(a.dueDate)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const db = localDateOnly(b.dueDate)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        return da - db || String(a.invoiceNumber || '').localeCompare(String(b.invoiceNumber || ''));
+    });
+}
+function normalizeEmailInvoice(invoice) {
+    return { ...invoice, daysOverdue: invoiceDaysOverdue(invoice) };
+}
 // ── Scalar token values (chips, no tables) ─────────────────────────────────────
 function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap, staffNameEmailMap, roleStaffMap) {
     const unpaid = selectedInvoices.filter(i => !i.isPaid);
-    const overdueRows = unpaid.filter(i => i.daysOverdue >= 0);
-    const notDueRows = unpaid.filter(i => i.daysOverdue < 0);
+    const overdueRows = unpaid.filter(i => isInvoiceOverdue(i));
+    const notDueRows = unpaid.filter(i => !isInvoiceOverdue(i));
     const overdueTableTotal = overdueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
     const notDueTableTotal = notDueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
     return {
@@ -233,7 +302,7 @@ function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap
 // Each token chip and table block gets a data attribute so it can be re-resolved
 // surgically on selection change, preserving any manual edits the user made.
 function buildResolvedHtml(rawBody, customer, selectedInvoices, companyName, staffEmailMap, staffNameEmailMap, roleStaffMap) {
-    let html = textToHtml(withNotDueTable(canonicalizeTokens(rawBody)));
+    let html = textToHtml(canonicalizeTokens(rawBody));
     const tokens = buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap, staffNameEmailMap, roleStaffMap);
     for (const def of TABLE_TOKEN_DEFS) {
         const tbl = buildTableBlock(def.kind, selectedInvoices);
@@ -276,25 +345,11 @@ function sectionsFromBody(rawBody) {
     const none = !hasOverdue && !hasNotDue && !hasAll;
     return {
         overdueEnabled: hasAll || hasOverdue || none,
-        // Not Due invoices can always be selected. The template only decides whether they are pre-selected.
-        notDueEnabled: true,
+        // A template can select Not Due invoices only when it contains the matching
+        // table token. Format 1 intentionally contains only the overdue table.
+        notDueEnabled: hasAll || hasNotDue || none,
         notDueInTemplate: hasAll || hasNotDue || none,
     };
-}
-// Templates with an overdue table but no Not Due table get one added right after the
-// overdue table, so selected not-due / future invoices appear in their own table.
-// Templates without any invoice table are left unchanged.
-function withNotDueTable(canonicalBody) {
-    const NOT_DUE = '{{NOT_DUE_TABLE}}';
-    if (canonicalBody.includes(NOT_DUE) || canonicalBody.includes('{{ALL_OUTSTANDING_TABLE}}'))
-        return canonicalBody;
-    const overdueToken = canonicalBody.includes('{{OVERDUE_TABLE}}')
-        ? '{{OVERDUE_TABLE}}'
-        : canonicalBody.includes(LEGACY_TABLE_TOKEN) ? LEGACY_TABLE_TOKEN : null;
-    if (!overdueToken)
-        return canonicalBody;
-    const at = canonicalBody.indexOf(overdueToken) + overdueToken.length;
-    return canonicalBody.slice(0, at) + '\n\n' + NOT_DUE + canonicalBody.slice(at);
 }
 function resolveEmailTokens(text, customer, staffEmailMap, companyName, selectedInvoices, staffNameEmailMap, roleStaffMap) {
     const values = buildTokenValues(customer, selectedInvoices || [], companyName, staffEmailMap, staffNameEmailMap || new Map(), roleStaffMap || new Map());
@@ -324,7 +379,7 @@ function EmailChipField({ label, chips, input, setInput, onAdd, onRemove }) {
 }
 export function EmailModal({ customer, invoice, onClose, onSent }) {
     const companyName = useCompanyName();
-    const invoices = invoice ? [invoice] : customer.invoices;
+    const invoices = sortInvoicesByDueDate((invoice ? [invoice] : (customer.invoices || [])).map(normalizeEmailInvoice));
     const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(new Set(invoices.map(i => i.id)));
     const selectedInvoices = invoices.filter(i => selectedInvoiceIds.has(i.id));
     const [mode, setMode] = useState('ext');
@@ -449,23 +504,15 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
         const rMap = roleStaffMap.current;
         const saved = tpls.find(t => t.key === `email_${m}`);
         const salesmanEmails = resolveSalesmenEmails(selectedInvoices, nameMap).split(',').map(s => s.trim()).filter(Boolean);
-        const raw = saved?.body ?? DEFAULT_TEMPLATES[`email_${m}`]?.body ?? '';
+        const raw = bodyForMode(m, saved?.body ?? DEFAULT_TEMPLATES[`email_${m}`]?.body ?? '');
         rawBodyRef.current = raw;
         bodyEditedRef.current = false;
-        // Restrict selection to sidebar sections enabled by the template's table tokens
+        // Preselect all unpaid invoices that belong to this format's scope:
+        // Format 1 = overdue only; Format 2 = overdue and not-due invoices.
         const sec = sectionsFromBody(raw);
-        setSelectedInvoiceIds(prev => {
-            const n = new Set();
-            prev.forEach(id => {
-                const inv = invoices.find(i => i.id === id);
-                if (!inv || inv.isPaid)
-                    return;
-                const overdue = inv.daysOverdue >= 0;
-                if ((overdue && sec.overdueEnabled) || (!overdue && sec.notDueInTemplate))
-                    n.add(id);
-            });
-            return n;
-        });
+        setSelectedInvoiceIds(new Set(invoices
+            .filter(inv => !inv.isPaid && (isInvoiceOverdue(inv) ? sec.overdueEnabled : sec.notDueEnabled))
+            .map(inv => inv.id)));
         if (saved) {
             setSubject(applyTokensToPlain(saved.subject, customer, map, companyName, selectedInvoices, nameMap, rMap));
             commitBody(buildResolvedHtml(raw, customer, selectedInvoices, companyName, map, nameMap, rMap));
@@ -546,10 +593,10 @@ ${bodyHtml}
         // For non-custom modes, reconstruct from raw template text with pipe table
         if (mode !== 'custom') {
             const tpl = savedTemplates.find(t => t.key === `email_${mode}`);
-            const templateBody = tpl?.body ?? DEFAULT_TEMPLATES[`email_${mode}`]?.body;
+            const templateBody = bodyForMode(mode, tpl?.body ?? DEFAULT_TEMPLATES[`email_${mode}`]?.body);
             if (templateBody) {
                 const values = buildTokenValues(customer, selectedInvoices, companyName, map, nameMap, rMap);
-                let text = resolveTokens(withNotDueTable(canonicalizeTokens(templateBody)), values);
+                let text = resolveTokens(canonicalizeTokens(templateBody), values);
                 for (const def of TABLE_TOKEN_DEFS) {
                     text = text.split(def.token).join(buildTextTableBlock(def.kind, selectedInvoices));
                 }
@@ -709,8 +756,8 @@ ${cleanBody}
           {/* Left panel — sectioned invoice checklist */}
           <div className="w-56 shrink-0 border-r border-[#e0ddd4] overflow-y-auto p-3 bg-[#fafaf7] email-invoice-panel">
             {(() => {
-            const overdueInvoices = invoices.filter(i => !i.isPaid && i.daysOverdue >= 0);
-            const notDueInvoices = invoices.filter(i => !i.isPaid && i.daysOverdue < 0);
+            const overdueInvoices = sortInvoicesByDueDate(invoices.filter(i => !i.isPaid && isInvoiceOverdue(i)));
+            const notDueInvoices = sortInvoicesByDueDate(invoices.filter(i => !i.isPaid && !isInvoiceOverdue(i)));
             const sec = sectionsFromBody(rawBodyRef.current);
             const selectableTotal = (sec.overdueEnabled ? overdueInvoices.length : 0) + (sec.notDueEnabled ? notDueInvoices.length : 0);
             const allSelected = sec.overdueEnabled && sec.notDueEnabled

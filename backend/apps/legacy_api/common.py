@@ -1,8 +1,8 @@
 """Compatibility API for the original Collections Prisma schema.
 
-All persistence in this module targets the original 23 public tables.  It uses
-quoted PostgreSQL identifiers and deliberately avoids ORM metadata creation,
-Alembic, and any schema-changing SQL.
+Core persistence targets the original 23 public tables. Forecasting and bank-
+reconciliation extensions use separately managed optional tables. The module
+uses quoted PostgreSQL identifiers and avoids ORM metadata-driven migrations.
 """
 from __future__ import annotations
 
@@ -39,8 +39,16 @@ EXPECTED_TABLES = {
     "Commitment", "Customer", "CustomerStaff", "EmailTemplate", "Invoice",
     "InvoiceAudit", "Payment", "Reminder", "ReportConfig", "SalesmanMapping",
     "Session", "Snapshot", "Staff", "User", "UserActionLog",
-    "VerificationToken", "ForecastRun", "ForecastPrediction", "_SalesmenVisibility", "_prisma_migrations",
-    "CollectionsForecastRun", "CollectionsForecastLine",
+    "VerificationToken", "_SalesmenVisibility", "_prisma_migrations",
+}
+
+# These are application extensions, not part of the original 23-table schema.
+# They can be created by the relevant feature flows and must not be reported as
+# unexpected tables by health/readiness checks.
+OPTIONAL_TABLES = {
+    "CollectionsCollectedSnapshot", "CollectionsForecastLine",
+    "CollectionsForecastMonth", "CollectionsForecastRun", "OutstandingLedger",
+    "PaymentReceipt",
 }
 
 def _id() -> str:

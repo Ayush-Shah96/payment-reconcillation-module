@@ -1,7 +1,6 @@
 """Implemented analytics API handlers using the original 23-table PostgreSQL schema."""
 from fastapi import APIRouter
 import calendar
-import re
 from zoneinfo import ZoneInfo
 from config.settings import settings as app_settings
 from apps.legacy_api.common import *
@@ -84,20 +83,6 @@ def _as_date(value):
     return value.date() if isinstance(value, datetime) else value
 
 
-def _forecast_defaults():
-    return [
-        {"key": "per_customer", "enabled": True, "weight": 1.0},
-        {"key": "due_flat", "enabled": False, "weight": 0.70},
-        {"key": "overdue_flat", "enabled": False, "weight": 0.25},
-        {"key": "commitments_flat", "enabled": False, "weight": 0.85},
-    ]
-
-
-FORECAST_DEFAULT_DELAY_DAYS = 15
-FORECAST_RECENT_DAYS = 90
-FORECAST_ENGINE_VERSION = "2026-12-03-due-date-weighted-v2"
-
-
 def _month_shift(value, months):
     index = value.year * 12 + value.month - 1 + months
     year, month0 = divmod(index, 12)
@@ -138,20 +123,48 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
     rows = []
     for month in months:
         t = totals[month["start"]]
+        # Compare only matching elapsed dates where a collected value is available.
+        # This avoids comparing month-to-date receipts with the entire month's forecast.
+        comparison_days = [
+            values for day, values in series.items()
+            if month["start"] <= day <= min(month["end"], today)
+            and values.get("collected") is not None
+            and values.get("forecast") is not None
+        ]
+        comparison_collected = round(sum(round(values["collected"]) for values in comparison_days))
+        comparison_forecast = round(sum(round(values["forecast"]) for values in comparison_days))
+        comparison_variance = comparison_collected - comparison_forecast
+        comparison_pct = round((comparison_variance / comparison_forecast) * 100, 2) if comparison_forecast else None
+        attainment_pct = round((comparison_collected / comparison_forecast) * 100, 2) if comparison_forecast else None
         rows.append({"month": month["label"], "outstanding": round(t["due"]), "collected": round(t["collected"]),
                      "forecast": round(t["forecast"]) if t["forecastDays"] else None,
+                     "comparisonCollected": comparison_collected,
+                     "comparisonForecast": comparison_forecast,
+                     "varianceAmount": comparison_variance,
+                     "variancePct": comparison_pct,
+                     "attainmentPct": attainment_pct,
+                     "comparisonDays": len(comparison_days),
                      "forecastReconstructed": False, "slipped": 0,
                      "projection": projections.get(month["label"]), "isFuture": month["isFuture"]})
 
     summary = latest_upload_summary(db, user, today)
-    return {"rows": rows, "formulaCfg": {"components": []},
-            "formula": {"summary": "Forecast = each open invoice on its due date plus its customer's Average Payment Days from the Excel (or the day after the upload if already late)",
-                        "components": [], "warning": None},
+    return {"rows": rows,
+            "model": {"name": "Customer average payment days",
+                      "expectedDateRule": "Invoice due date + customer average days after due date",
+                      "lateInvoiceRule": "If the expected date has already passed at upload time, forecast once on the day after the first upload where it is overdue.",
+                      "defaultDelayDays": summary["defaultDelayDays"]},
             "meta": {"businessDate": today.isoformat(), "latestUpload": summary["latestUpload"],
-                     "invoicesWithoutDelay": summary["invoicesWithoutDelay"],
-                     "amountWithoutDelay": round(summary["amountWithoutDelay"]),
-                     "customersWithoutDelay": summary["customersWithoutDelay"],
-                     "paymentPatternSource": "Customer Average Payment Days Excel only",
+                     "invoicesWithExcelDelay": summary["invoicesWithExcelDelay"],
+                     "invoicesUsingDefaultDelay": summary["invoicesUsingDefaultDelay"],
+                     "amountUsingDefaultDelay": round(summary["amountUsingDefaultDelay"]),
+                     "customersWithExcel": summary["customersWithExcel"],
+                     "customersUsingDefault": summary["customersUsingDefault"],
+                     "customersStillUnmapped": summary["customersWithoutDelay"],
+                     "customersWithUnverifiedDelay": summary["customersWithUnverifiedDelay"],
+                     "invoicesWithUnverifiedDelay": summary["invoicesWithUnverifiedDelay"],
+                     "amountWithUnverifiedDelay": round(summary["amountWithUnverifiedDelay"]),
+                     "defaultDelayDays": summary["defaultDelayDays"],
+                     "paymentPatternSource": "Customer Average Payment Days Excel, resolved to Customer IDs; missing or ambiguous matches use the 15-day default.",
                      "historicalDataMethod": "Each month is the sum of its daily values. Due and Collected come from the daily outstanding uploads. Each day's forecast comes from the latest upload before that day, so past forecasts are not recalculated."}}
 
 
@@ -182,44 +195,31 @@ def save_analytics_forecast(body: dict, db: Session = Depends(get_db), user=Depe
         else:
             db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'), {"id": _id(), "key": key, "value": value})
     if "formulaCfg" in body:
-        incoming = body.get("formulaCfg")
-        if not isinstance(incoming, dict) or not isinstance(incoming.get("components"), list):
-            raise HTTPException(400, "formulaCfg.components must be an array")
-        allowed = {x["key"] for x in _forecast_defaults()}
-        normalized, seen = [], set()
-        for item in incoming["components"]:
-            if not isinstance(item, dict) or item.get("key") not in allowed or item["key"] in seen:
-                continue
-            seen.add(item["key"])
-            try: component_weight = max(0.0, min(1.0, float(item.get("weight", 0))))
-            except (TypeError, ValueError): component_weight = 0.0
-            normalized.append({"key": item["key"], "enabled": bool(item.get("enabled")), "weight": component_weight})
-        normalized_map = {x["key"]: x for x in normalized}
-        components = [normalized_map.get(x["key"], x) for x in _forecast_defaults()]
-        value = json.dumps({"components": components})
-        row = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=\'forecast_formula\'')
-        if row:
-            db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'), {"value": value, "id": row["id"]})
-        else:
-            db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,\'forecast_formula\',:value,now())'), {"id": _id(), "value": value})
+        raise HTTPException(400, "Formula weights are no longer used. Forecast dates are determined by each customer's average payment days.")
     db.commit()
     return {"success": True}
 
 
 @router.get("/analytics/discounting-option")
 def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Customer-level outstanding by due month for the latest three calendar months.
+    """Customer-level outstanding by due month for this month and the next two months.
 
     Month buckets use the CURRENT outstanding amount of unpaid invoices whose
-    due date falls in each month. They are not historical month-end balances;
+    due date falls in this month, next month, and the month after. They are not historical month-end balances;
     the legacy schema does not preserve immutable invoice balances per month.
-    Average pay days is an amount-weighted average of payment date minus due
-    date across all visible invoices with positive payment amounts.
+    Average delay days comes from the shared Excel-to-Customer-ID resolver. Missing
+    or ambiguous matches use the same 15-day fallback as the forecast ledger.
     """
     today = _business_today()
+    preference_key = "discounting_option_preferences:" + str(user["id"])
+    preference_row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key', {"key": preference_key})
+    saved_preferences = _json(preference_row.get("value") if preference_row else None, []) or []
+    if isinstance(saved_preferences, dict):
+        saved_preferences = saved_preferences.get("customerIds", [])
+    selected_customer_ids = [str(value) for value in saved_preferences if value]
     current_month = date(today.year, today.month, 1)
     month_defs = []
-    for offset in (-2, -1, 0):
+    for offset in (0, 1, 2):
         index = current_month.year * 12 + current_month.month - 1 + offset
         year, month0 = divmod(index, 12)
         month = month0 + 1
@@ -230,18 +230,19 @@ def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_re
         month_defs.append({
             "key": f"{year:04d}-{month:02d}",
             "label": start.strftime("%b %Y"),
+            "periodLabel": ("This month" if offset == 0 else "Next month" if offset == 1 else "Next to next month"),
             "start": start,
             "endExclusive": end_exclusive,
         })
 
     scope_sql, scope_params = _customer_scope_sql(db, user, "c")
     if scope_sql == "FALSE":
-        return {"months": [{"key": m["key"], "label": m["label"]} for m in month_defs], "rows": [],
+        return {"months": [{"key": m["key"], "label": m["label"], "periodLabel": m["periodLabel"]} for m in month_defs], "rows": [],
                 "totals": {m["key"]: 0 for m in month_defs},
+                "selectedCustomerIds": [],
                 "definitions": {
                     "outstanding": "Current unpaid invoice balances grouped by invoice due month.",
-                    "momGrowth": "Latest month outstanding compared with the previous month.",
-                    "averagePayDays": "Customer-specific minimum payment delay imported from Master Data → Customer Avg Payment Date Excel. Blank when no Excel value is available.",
+                    "averageDelayDays": "Customer-specific average calendar days after invoice due date from Master Data → Customer Average Payment Days. Missing or ambiguous matches use the 15-day default.",
                 }}
 
     first_month = month_defs[0]["start"]
@@ -258,21 +259,10 @@ def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_re
         GROUP BY c.id, c.name, date_trunc('month', i."dueDate")''',
         {**scope_params, "month_start": first_month, "month_end": last_month_end})
 
-    # Average Pay Days in this screen must reflect the uploaded Customer Avg
-    # Payment Date workbook (Master Data), not a newly inferred payment-history
-    # average. Match customer names case/punctuation-insensitively.
-    excel_setting = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
-                         {"key": "customer_average_payment_days"})
-    excel_payload = _json(excel_setting.get("value") if excel_setting else None, {}) or {}
-    excel_days_by_name = {}
-    for excel_row in (excel_payload.get("rows") or []):
-        excel_name = re.sub(r"[^a-z0-9]", "", str(excel_row.get("customerName") or "").lower())
-        try:
-            excel_days = float(excel_row.get("averageDaysToPay"))
-        except (TypeError, ValueError):
-            continue
-        if excel_name and excel_days >= 0:
-            excel_days_by_name[excel_name] = excel_days
+    # Reuse the exact resolver used by the invoice ledger and forecast detail.
+    # This prevents this screen from selecting a different duplicate workbook row.
+    from apps.analytics.payment_days import load_customer_delay_profiles
+    delay_profiles, delay_diagnostics = load_customer_delay_profiles(db)
 
     # Populate the selector from all customers visible to this user, not only
     # customers who happen to have an invoice due in the three displayed months.
@@ -280,13 +270,18 @@ def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_re
     by_customer = {}
     for customer_row in customer_rows:
         cid = customer_row["customerId"]
-        normalized_name = re.sub(r"[^a-z0-9]", "", str(customer_row["customerName"] or "").lower())
+        profile = delay_profiles.get(str(cid), {})
+        delay_source = profile.get("source", "default")
         by_customer[cid] = {
             "customerId": cid,
             "customerName": customer_row["customerName"],
             "outstandingByMonth": {m["key"]: 0.0 for m in month_defs},
-            "averagePayDays": excel_days_by_name.get(normalized_name),
-            "averagePayDaysSource": "customer_avg_payment_excel" if normalized_name in excel_days_by_name else None,
+            "averageDelayDays": profile.get("averageDaysToPay", 15),
+            "averageDelayDaysSource": "customer_avg_payment_excel" if delay_source == "excel" else "default_15_days",
+            "averageDelayDaysMatchReason": profile.get("matchReason", "missing_excel_match"),
+            # Backward-compatible aliases for callers from earlier builds.
+            "averagePayDays": profile.get("averageDaysToPay", 15),
+            "averagePayDaysSource": "customer_avg_payment_excel" if delay_source == "excel" else "default_15_days",
         }
 
     for row in outstanding_rows:
@@ -298,36 +293,47 @@ def analytics_discounting_option(db: Session = Depends(get_db), user=Depends(_re
             entry["outstandingByMonth"][key] += _num(row.get("outstanding"))
 
     month_keys = [m["key"] for m in month_defs]
-    previous_key, latest_key = month_keys[-2], month_keys[-1]
     rows = []
     for entry in by_customer.values():
         month_values = entry["outstandingByMonth"]
-        previous_amount = month_values[previous_key]
-        latest_amount = month_values[latest_key]
-        if previous_amount > 0:
-            mom_growth = round(((latest_amount - previous_amount) / previous_amount) * 100, 2)
-        elif latest_amount > 0:
-            mom_growth = None  # Growth from a zero base is undefined.
-        else:
-            mom_growth = 0.0
         entry["last3MonthsTotal"] = round(sum(month_values.values()), 2)
-        entry["momGrowthPct"] = mom_growth
         entry["outstandingByMonth"] = {k: round(v, 2) for k, v in month_values.items()}
         rows.append(entry)
 
     rows.sort(key=lambda x: (-x["last3MonthsTotal"], str(x["customerName"]).lower()))
     totals = {key: round(sum(r["outstandingByMonth"][key] for r in rows), 2) for key in month_keys}
     return {
-        "months": [{"key": m["key"], "label": m["label"]} for m in month_defs],
+        "months": [{"key": m["key"], "label": m["label"], "periodLabel": m["periodLabel"]} for m in month_defs],
         "rows": rows,
         "totals": totals,
+        "selectedCustomerIds": selected_customer_ids,
         "definitions": {
             "outstanding": "Current outstanding on unpaid invoices, grouped by invoice due month. These are not historical month-end balances.",
-            "momGrowth": f"(Latest month outstanding - previous month outstanding) / previous month outstanding × 100; latest month is {month_defs[-1]['label']}.",
-            "averagePayDays": "Customer-specific minimum payment delay imported from Master Data → Customer Avg Payment Date Excel. Blank when no Excel value is available.",
+            "averageDelayDays": "Customer-specific average calendar days after invoice due date from Master Data → Customer Average Payment Days. Missing or ambiguous matches use the 15-day default.",
         },
-        "meta": {"businessDate": today.isoformat(), "customerCount": len(rows)},
+        "meta": {"businessDate": today.isoformat(), "customerCount": len(rows), "paymentDaysMapping": delay_diagnostics},
     }
+
+
+@router.post("/analytics/discounting-option/preferences")
+def save_discounting_option_preferences(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Persist a user's selected customer rows for the Discounting screen."""
+    raw_ids = body.get("selectedCustomerIds", [])
+    if not isinstance(raw_ids, list) or len(raw_ids) > 5000:
+        raise HTTPException(400, "selectedCustomerIds must be a list of at most 5,000 customer IDs")
+    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
+    allowed = set()
+    if scope_sql != "FALSE":
+        allowed = {str(row["id"]) for row in _rows(db, f'SELECT c.id FROM public."Customer" c WHERE {scope_sql}', scope_params)}
+    selected = list(dict.fromkeys(str(value) for value in raw_ids if value and str(value) in allowed))
+    key = "discounting_option_preferences:" + str(user["id"])
+    value = json.dumps(selected)
+    db.execute(text("""INSERT INTO public."AppSetting" (id,key,value,"updatedAt")
+        VALUES (:id,:key,:value,now())
+        ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, "updatedAt"=now()"""),
+        {"id": _id(), "key": key, "value": value})
+    db.commit()
+    return {"success": True, "selectedCustomerIds": selected}
 
 
 @router.get("/analytics/snapshots")

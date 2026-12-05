@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import re
+from functools import lru_cache
+from pathlib import Path
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -153,32 +156,150 @@ def parse_statement_rows(rows: list[list]) -> tuple[list[dict], dict]:
     return receipts, report
 
 
-def match_customer(company: str | None, customers: list[dict], index: dict) -> dict | None:
-    """Match a parsed company name to a Customer record.
+@lru_cache(maxsize=1)
+def company_reference_names() -> tuple[str, ...]:
+    """Load the complete company-name reference supplied with Customer Avg Payment Days.
 
-    customers: [{"id", "name", "key"}]. index: prebuilt lookup from name_key to customer.
-    Exact normalised match first, then a close fuzzy match among customers that share a word.
+    The workbook has more company spellings than are currently active in the
+    Customer table. It is used as an alias/reference list only; a receipt is
+    posted only after the result is resolved to one actual Customer.id.
+    """
+    path = Path(__file__).with_name("company_master_reference.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        names = payload.get("companies", []) if isinstance(payload, dict) else []
+        return tuple(dict.fromkeys(
+            str(row.get("name", "")).strip()
+            for row in names
+            if isinstance(row, dict) and str(row.get("name", "")).strip()
+        ))
+    except (OSError, ValueError, TypeError):
+        return ()
+
+
+def _match_variants(value: str | None) -> set[str]:
+    """Compact variants that account for bank narration abbreviations.
+
+    Bank statements often remove spaces, truncate tokens, and abbreviate
+    FERTILIZERS/CHEMICALS to FERT/CHEM. The variants below are comparison-only;
+    they never alter the stored/displayed company name.
+    """
+    raw = str(value or "").upper()
+    tokens = re.findall(r"[A-Z0-9]+", raw)
+    suffixes = {"PRIVATE", "PVT", "LIMITED", "LTD", "LLP", "COMPANY", "CO"}
+    tokens = [t for t in tokens if t not in suffixes and t not in {"AND", "THE"}]
+    base = "".join(tokens)
+    compact = name_key(value)
+    variants = {compact, compact.replace("AND", ""), base}
+    aliases = {
+        "GUJARAT": "GUJ", "FERTILIZERS": "FERT", "FERTILIZER": "FERT",
+        "FERTI": "FERT", "CHEMICALS": "CHEM", "CHEMICAL": "CHEM",
+        "INDUSTRIES": "IND", "INDUSTRY": "IND", "INTERNATIONAL": "INTL",
+        "PRIVATE": "PVT", "LIMITED": "LTD", "CORPORATION": "CORP",
+    }
+    short = "".join(aliases.get(token, token) for token in tokens)
+    variants.add(short)
+    # Also compare only the informative token sequence when a statement inserts
+    # a connector like AND in the middle of a collapsed narration.
+    return {v for v in variants if len(v) >= 4}
+
+
+def _similarity(left: str, right: str) -> float:
+    best = 0.0
+    for a in _match_variants(left):
+        for b in _match_variants(right):
+            if a == b:
+                return 1.0
+            shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+            if len(shorter) >= 10 and shorter in longer:
+                score = min(0.99, len(shorter) / len(longer) + 0.12)
+            else:
+                score = difflib.SequenceMatcher(None, a, b).ratio()
+            best = max(best, score)
+    return best
+
+
+def _best_name_match(value: str, candidates: list[str], threshold: float = 0.82) -> tuple[str | None, float]:
+    scored = []
+    for candidate in candidates:
+        score = _similarity(value, candidate)
+        if score >= threshold:
+            scored.append((score, candidate))
+    if not scored:
+        return None, 0.0
+    scored.sort(key=lambda item: (-item[0], item[1].casefold()))
+    # Collapse alternate workbook spellings that normalize to the same company.
+    best_by_key: dict[str, tuple[float, str]] = {}
+    for score, candidate in scored:
+        key = name_key(candidate)
+        if key not in best_by_key or score > best_by_key[key][0]:
+            best_by_key[key] = (score, candidate)
+    ranked = sorted(best_by_key.values(), key=lambda item: (-item[0], item[1].casefold()))
+    best_score, best_name = ranked[0]
+    second_score = ranked[1][0] if len(ranked) > 1 else 0.0
+    # Do not silently choose between similarly named companies.
+    if best_score < 0.92 and best_score - second_score < 0.045:
+        return None, best_score
+    return best_name, best_score
+
+
+def match_customer(
+    company: str | None,
+    customers: list[dict],
+    index: dict,
+    master_names: tuple[str, ...] | list[str] | None = None,
+) -> dict | None:
+    """Resolve bank narration company to one actual Customer record.
+
+    Resolution order:
+      1. Exact normalized match to the application Customer table.
+      2. Match against the full Excel company master (including bank-style
+         abbreviations), then resolve that canonical name to a Customer.
+      3. Conservative fuzzy match against actual Customer names.
+
+    Near-ties are left unmatched rather than risking posting money to the
+    wrong customer. Returned metadata explains how the name was matched.
     """
     if not company:
         return None
     key = name_key(company)
     if len(key) < 4:
         return None
-    if key in index:
-        return index[key]
-    best, best_score = None, 0.0
-    for candidate in customers:
-        ckey = candidate["_key"]
-        if len(ckey) < 4:
-            continue
-        # Banks truncate long names, so a prefix match of a long key is accepted too.
-        shorter, longer = sorted((key, ckey), key=len)
-        if len(shorter) >= 10 and longer.startswith(shorter):
-            score = 1.0
-        else:
-            if shorter[:4] != longer[:4]:
-                continue
-            score = difflib.SequenceMatcher(None, key, ckey).ratio()
-        if score > best_score:
-            best, best_score = candidate, score
-    return best if best_score >= 0.85 else None
+
+    exact = index.get(key)
+    if isinstance(exact, list):
+        if len(exact) == 1:
+            return {**exact[0], "_matchMethod": "exact", "_matchScore": 1.0}
+        return None
+    if exact:
+        return {**exact, "_matchMethod": "exact", "_matchScore": 1.0}
+
+    # A short trading-group/root name (for example, "MEGHMANI") is not a
+    # safe company identity when several legal entities share that root.
+    # Exact unique Customer matches above are still allowed; reference/fuzzy
+    # matching needs a longer name with enough identifying information.
+    if len(key) < 10:
+        return None
+
+    refs = list(master_names if master_names is not None else company_reference_names())
+    matched_reference, reference_score = _best_name_match(company, refs)
+    if matched_reference:
+        ref_key = name_key(matched_reference)
+        by_ref = index.get(ref_key)
+        if isinstance(by_ref, list):
+            if len(by_ref) == 1:
+                return {**by_ref[0], "_matchMethod": "company_master", "_matchScore": reference_score}
+        elif by_ref:
+            return {**by_ref, "_matchMethod": "company_master", "_matchScore": reference_score}
+        customer_name, customer_score = _best_name_match(matched_reference, [c.get("name", "") for c in customers])
+        if customer_name:
+            customer_matches = [c for c in customers if str(c.get("name", "")) == customer_name]
+            if len(customer_matches) == 1:
+                return {**customer_matches[0], "_matchMethod": "company_master_alias", "_matchScore": min(reference_score, customer_score)}
+
+    customer_name, score = _best_name_match(company, [c.get("name", "") for c in customers])
+    if customer_name:
+        customer_matches = [c for c in customers if str(c.get("name", "")) == customer_name]
+        if len(customer_matches) == 1:
+            return {**customer_matches[0], "_matchMethod": "fuzzy_customer", "_matchScore": score}
+    return None

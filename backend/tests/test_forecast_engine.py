@@ -8,7 +8,10 @@ Run from the backend folder:
 """
 import os, io, sys, json
 if not os.environ.get("TEST_DATABASE_URL"):
-    raise SystemExit("Set TEST_DATABASE_URL to a throwaway database copy.")
+    if __name__ == "__main__":
+        raise SystemExit("Set TEST_DATABASE_URL to a throwaway database copy.")
+    import pytest
+    pytest.skip("Set TEST_DATABASE_URL to a throwaway database copy to run forecast integration checks.", allow_module_level=True)
 os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BACKEND); os.chdir(BACKEND)
@@ -48,7 +51,7 @@ def outstanding_day(as_on, lines):
     r = client.post("/api/upload", files={"file": (f"outstanding-{as_on}.xlsx", f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, headers=ADMIN)
     return r.status_code, (r.json() if r.content else {})
 
-# Customer average days Excel: Alpha 10 days, Beta has no entry.
+# Customer average days Excel: Alpha 10 days; Beta uses the 15-day fallback.
 f = xlsx(["Customer Name", "Average delay Date (time taken to pay after due date)"], [["Alpha Traders", 10]])
 r = client.post("/api/master-data/customer-average-payment-days", files={"file": ("avg.xlsx", f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, headers=ADMIN)
 check("avg-days excel uploads", r.status_code, 200)
@@ -85,6 +88,7 @@ check("Nov 3 forecast = 0 (F was forecast once, on 2 Nov, when it first became l
 check("Nov 4 due is an estimate (no upload that day)", day(4)["dueEstimated"], True)
 check("Nov 4 forecast = 0 (F is not forecast again)", day(4)["forecastAmount"], 0)
 check("Nov 15 forecast (E is due 30 Nov, not 15)", day(15)["forecastAmount"], 0)
+check("Nov 18 forecast = Beta 800 (3 Nov due + 15-day default)", day(18)["forecastAmount"], 800)
 check("Nov 30 forecast = E 700 (20 Nov + 10 days)", day(30)["forecastAmount"], 700)
 check("Nov 1 forecast rebuilt from database (F first became late on 31 Oct, so none on 1 Nov)", day(1)["forecastAmount"], 0)
 check("Nov 1 forecast flagged as an estimate", day(1)["forecastEstimated"], True)
@@ -107,12 +111,13 @@ for _ in range(3):
     daily(); client.get("/api/analytics/forecast", headers=ADMIN)
 check("reads do not write (rows unchanged)", counts(), before)
 
-# Salesman scope: Meena only sees Beta Foods (no delay data), so no forecast; Due and Collected for her invoice only.
+# Salesman scope: Meena only sees Beta Foods, which uses the 15-day fallback; Due and Collected remain scoped to her invoice.
 md = daily(headers=MEENA)
 check("Meena Nov 2 collected = 0 (her invoice unchanged)", md["2026-11-02"]["collectedAmount"], 0)
 check("Meena Nov 3 due = 800", md["2026-11-03"]["dueAmount"], 800)
 check("Meena Nov 3 collected = 0 (Beta still open)", md["2026-11-03"]["collectedAmount"], 0)
-check("Meena forecast = 0 (Beta has no Excel delay)", md["2026-11-04"]["forecastAmount"], 0)
+check("Meena Nov 4 forecast = 0 (Beta expected payment date has not arrived)", md["2026-11-04"]["forecastAmount"], 0)
+check("Meena Nov 18 forecast = Beta 800 using 15-day fallback", md["2026-11-18"]["forecastAmount"], 800)
 
 # Re-upload of 3 Nov without E: replaces that day only.
 s3b, _ = outstanding_day("2026-11-03", [

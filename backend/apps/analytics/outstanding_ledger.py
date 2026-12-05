@@ -1,37 +1,52 @@
-"""Forecast engine built only from two inputs:
+"""Customer-delay-driven collections forecast built from outstanding uploads.
 
-1. The daily Outstanding upload. Every upload is stored as one day of
-   "OutstandingLedger" rows (one row per customer and invoice that is still open).
-2. The Customer Average Payment Days Excel. Each invoice row is stamped with its
-   customer's average days at upload time, so a past day's forecast does not
-   change when the Excel is later replaced.
+Inputs
+- Daily outstanding uploads, persisted invoice-by-invoice in OutstandingLedger.
+- Customer Average Payment Days Excel, resolved conservatively to Customer IDs.
 
-Rules
-- Due(d): outstanding of invoices whose due date is d, taken from the upload dated d.
-  Future days use the latest upload. Days with no upload and no later upload are blank.
-- Collected(d): on the upload dated d, the amount by which each invoice from the
-  previous upload fell. An invoice that disappeared counts in full. Increases and
-  new invoices are ignored. Blank when there is no earlier upload to compare with.
-- Forecast(d): each open invoice that has an average-days value is expected on
-  max(due date + average days, upload date + 1). Day d uses the latest upload
-  dated before d, so every past forecast is kept as it was made.
+Forecast assumptions
+- Every upload freezes each invoice's payment-delay assumption. A valid,
+  unambiguous Excel match is tagged ``excel``; missing, duplicate-conflicting,
+  or ambiguous matches use the explicit 15-calendar-day default and are tagged
+  ``default``. Replacing the workbook restamps only the latest upload; earlier
+  upload assumptions remain unchanged.
+- Due(d) groups the current outstanding from the upload dated d by contractual
+  due date. For future dates it uses the latest upload. Historical days without
+  an upload may be estimated from invoices and recorded payments.
+- Forecast(d) uses the latest upload strictly before d. An invoice is assigned
+  to due date + its frozen delay when that date is still ahead; if the expected
+  date is already past at upload time, the remaining balance is forecast once
+  on the day after the first upload that observes it overdue.
+- Collected(d) on an upload date is the reduction in outstanding since the
+  previous upload (a disappearing invoice counts in full; increases/new
+  invoices do not offset reductions). Where upload comparisons are unavailable,
+  recorded snapshot-inferred payments and approved reconciliation receipts can
+  fill historical dates. This is a recorded/reconciled collections measure,
+  not necessarily a bank-verified cash total.
 
-No payment records are used. Reads never write to the database.
+The forecast timing model does not infer payment delays from Payment history.
+Payment and reconciliation records are used only for historical Collected and
+for rebuilding legacy dates that have no forecast upload. Read endpoints do not
+write to the database.
 """
 from __future__ import annotations
 
 import bisect
 import math
-import re
 from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
 
 from apps.legacy_api.common import _id, _json, _num, _one, _rows, _visible_salesman_names
+from apps.analytics.payment_days import (
+    DEFAULT_DELAY_DAYS,
+    EXCEL_SETTING,
+    load_customer_delay_profiles,
+    normalize_customer_name,
+)
 
 LEDGER = 'public."OutstandingLedger"'
-EXCEL_SETTING = "customer_average_payment_days"
 
 _DDL = [
     '''CREATE TABLE IF NOT EXISTS public."OutstandingLedger" (
@@ -44,17 +59,21 @@ _DDL = [
         "dueDate" date,
         outstanding numeric(16,2) NOT NULL,
         "avgDays" numeric(12,6),
+        "avgDaysSource" text,
         salesman text,
         "snapshotId" text,
         CONSTRAINT "OutstandingLedger_day_invoice_key" UNIQUE ("asOn", "customerId", "invoiceKey"))''',
+    'ALTER TABLE public."OutstandingLedger" ADD COLUMN IF NOT EXISTS "avgDaysSource" text',
+    """UPDATE public."OutstandingLedger"
+       SET "avgDaysSource" = CASE WHEN "avgDays" IS NULL THEN 'legacy_unmapped' ELSE 'legacy_unverified' END
+       WHERE "avgDaysSource" IS NULL""",
     'CREATE INDEX IF NOT EXISTS "OutstandingLedger_asOn_due_idx" ON public."OutstandingLedger" ("asOn", "dueDate")',
 ]
 
 
 def forecast_name_key(value) -> str:
-    """Normalise a customer name so Excel and invoice spellings can be matched."""
-    cleaned = str(value or "").replace(" ", " ").casefold()
-    return re.sub(r"[^a-z0-9]", "", cleaned)
+    """Compatibility alias for the shared customer-name normalizer."""
+    return normalize_customer_name(value)
 
 
 def invoice_key(number) -> str:
@@ -65,82 +84,106 @@ def table_exists(db) -> bool:
     return bool(_one(db, "SELECT to_regclass('public.\"OutstandingLedger\"') IS NOT NULL AS ok")["ok"])
 
 
+def _source_column_exists(db) -> bool:
+    return bool(_one(db, """SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='OutstandingLedger' AND column_name='avgDaysSource'
+    ) AS ok""")["ok"])
+
+
+def _delay_source_expr(db, alias: str = "l") -> str:
+    if _source_column_exists(db):
+        return f"COALESCE({alias}.\"avgDaysSource\", CASE WHEN {alias}.\"avgDays\" IS NULL THEN 'legacy_unmapped' ELSE 'legacy_unverified' END)"
+    return f"CASE WHEN {alias}.\"avgDays\" IS NULL THEN 'legacy_unmapped' ELSE 'legacy_unverified' END"
+
+
 def ensure_ledger(db) -> None:
-    """Create the ledger table. Called from the upload path only, never from reads."""
+    """Create/extend the upload ledger. Called only from explicit write paths."""
     for statement in _DDL:
         db.execute(text(statement))
 
 
-def excel_average_days(db) -> dict[str, float]:
-    """Customer average days from the Excel, keyed by normalised name.
-
-    Duplicate names in the Excel are averaged, as before.
-    """
-    row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": EXCEL_SETTING})
-    payload = _json(row.get("value") if row else None, {}) or {}
-    values: dict[str, list[float]] = {}
-    for item in payload.get("rows", []) if isinstance(payload, dict) else []:
-        name = forecast_name_key(item.get("customerName"))
-        try:
-            days = float(item.get("averageDaysToPay")) if item.get("averageDaysToPay") not in (None, "") else None
-        except (TypeError, ValueError):
-            days = None
-        if name and days is not None and days >= 0:
-            values.setdefault(name, []).append(days)
-    return {name: sum(v) / len(v) for name, v in values.items()}
+def _profiles_for_ledger(db) -> tuple[dict[str, dict], dict]:
+    return load_customer_delay_profiles(db, DEFAULT_DELAY_DAYS)
 
 
 def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None) -> dict:
-    """Store one day's outstanding upload. A second upload for the same date replaces the first."""
+    """Store one day's outstanding upload with a frozen customer payment delay.
+
+    A second upload for the same date replaces that day's rows. Excel values are
+    matched through Customer.id; missing or ambiguous matches use the explicit
+    15-calendar-day fallback. Previous upload dates are never restamped here.
+    """
     ensure_ledger(db)
-    days_by_name = excel_average_days(db)
+    profiles, diagnostics = _profiles_for_ledger(db)
     merged: dict[tuple[str, str], dict] = {}
     for line in lines:
         amount = Decimal(str(line.get("outstanding") or 0))
         if amount <= 0:
-            continue  # only open invoices are part of an outstanding snapshot
-        key = (line["customerId"], invoice_key(line.get("invoiceNumber")))
+            continue  # only open, positive invoices enter the forecast ledger
+        customer_id = str(line["customerId"])
+        key = (customer_id, invoice_key(line.get("invoiceNumber")))
+        profile = profiles.get(customer_id) or {
+            "averageDaysToPay": float(DEFAULT_DELAY_DAYS), "source": "default"
+        }
         if key in merged:
             merged[key]["outstanding"] += amount
             continue
         merged[key] = {
-            "id": _id(), "asOn": as_on, "customerId": line["customerId"],
+            "id": _id(), "asOn": as_on, "customerId": customer_id,
             "customerName": line.get("customerName"), "invoiceKey": key[1],
             "invoiceNumber": line.get("invoiceNumber"), "dueDate": line.get("dueDate"),
-            "outstanding": amount, "avgDays": days_by_name.get(forecast_name_key(line.get("customerName"))),
+            "outstanding": amount, "avgDays": profile["averageDaysToPay"],
+            "avgDaysSource": profile["source"],
             "salesman": (line.get("salesman") or None), "snapshotId": snapshot_id,
         }
     rows = list(merged.values())
     db.execute(text(f'DELETE FROM {LEDGER} WHERE "asOn"=:d'), {"d": as_on})
     if rows:
         db.execute(text(f'''INSERT INTO {LEDGER} (id,"asOn","customerId","customerName","invoiceKey","invoiceNumber",
-            "dueDate",outstanding,"avgDays",salesman,"snapshotId")
+            "dueDate",outstanding,"avgDays","avgDaysSource",salesman,"snapshotId")
             VALUES (:id,:asOn,:customerId,:customerName,:invoiceKey,:invoiceNumber,:dueDate,:outstanding,
-            :avgDays,:salesman,:snapshotId)'''), rows)
+            :avgDays,:avgDaysSource,:salesman,:snapshotId)'''), rows)
+    excel_rows = [r for r in rows if r["avgDaysSource"] == "excel"]
+    default_rows = [r for r in rows if r["avgDaysSource"] == "default"]
     return {
         "asOn": as_on.isoformat(),
         "invoices": len(rows),
         "amount": float(sum((r["outstanding"] for r in rows), Decimal("0"))),
-        "withoutDelayData": sum(1 for r in rows if r["avgDays"] is None),
+        "invoicesWithExcelDelay": len(excel_rows),
+        "invoicesUsingDefaultDelay": len(default_rows),
+        "amountUsingDefaultDelay": float(sum((r["outstanding"] for r in default_rows), Decimal("0"))),
+        "customersWithExcelDelay": len({r["customerId"] for r in excel_rows}),
+        "customersUsingDefaultDelay": len({r["customerId"] for r in default_rows}),
+        "defaultDelayDays": DEFAULT_DELAY_DAYS,
         "withoutDueDate": sum(1 for r in lines if not r.get("dueDate") and Decimal(str(r.get("outstanding") or 0)) > 0),
+        "mappingDiagnostics": diagnostics,
     }
 
 
 def restamp_latest_avg_days(db) -> int:
-    """Apply the current Excel to the latest upload only. Earlier uploads keep the values they were made with."""
+    """Apply the current Excel/fallback mapping to the latest upload only.
+
+    Older upload rows remain immutable so historical forecasts keep their
+    original customer-delay assumptions.
+    """
     if not table_exists(db):
         return 0
+    ensure_ledger(db)
     latest = _one(db, f'SELECT MAX("asOn") AS d FROM {LEDGER}')["d"]
     if not latest:
         return 0
-    days_by_name = excel_average_days(db)
-    rows = _rows(db, f'SELECT id, "customerName" AS name FROM {LEDGER} WHERE "asOn"=:d', {"d": latest})
-    params = [{"id": r["id"], "avg": days_by_name.get(forecast_name_key(r["name"]))} for r in rows]
+    profiles, _ = _profiles_for_ledger(db)
+    rows = _rows(db, f'SELECT id, "customerId" AS customer_id FROM {LEDGER} WHERE "asOn"=:d', {"d": latest})
+    params = []
+    for row in rows:
+        profile = profiles.get(row["customer_id"]) or {
+            "averageDaysToPay": float(DEFAULT_DELAY_DAYS), "source": "default"
+        }
+        params.append({"id": row["id"], "avg": profile["averageDaysToPay"], "source": profile["source"]})
     if params:
-        db.execute(text(f'UPDATE {LEDGER} SET "avgDays"=:avg WHERE id=:id'), params)
+        db.execute(text(f'UPDATE {LEDGER} SET "avgDays"=:avg, "avgDaysSource"=:source WHERE id=:id'), params)
     return len(params)
-
-
 def _scope(db, user, alias: str):
     """Salesman logins see only invoices whose salesman is in their visible set."""
     names = _visible_salesman_names(db, user)
@@ -297,7 +340,10 @@ def due_estimate_by_day(db, user, start: date, end: date):
 
 
 def _runs_table_exists(db) -> bool:
-    return bool(_one(db, "SELECT to_regclass('public.\"CollectionsForecastRun\"') IS NOT NULL AS ok")["ok"])
+    """True only when both related saved-forecast extension tables exist."""
+    return bool(_one(db, """SELECT
+        to_regclass('public."CollectionsForecastRun"') IS NOT NULL
+        AND to_regclass('public."CollectionsForecastLine"') IS NOT NULL AS ok""")["ok"])
 
 
 def saved_forecast_by_day(db, user, start: date, end: date):
@@ -344,16 +390,14 @@ def rebuilt_forecast_lines(db, user, days: set[date]) -> dict[date, list[dict]]:
 
     Same rule as the upload forecast: an invoice open at the end of the previous day is predicted on its due
     date plus the customer's average delay. If that is already past, it is predicted once, on the day after
-    the first day it became late. Customers without an Excel delay are left out, as in uploads.
+    the first day it became late. Customers without an unambiguous Excel match use the 15-day fallback.
     """
     if not days:
         return {}
-    delays = excel_average_days(db)
-    if not delays:
-        return {}
+    profiles, _ = _profiles_for_ledger(db)
     scope_sql, scope_params = _history_scope(db, user)
     end = max(days)
-    invoices = _rows(db, f'''SELECT i.id, i."invoiceNumber" AS num, i."invoiceAmount" AS amt, i."dueDate"::date AS due, i."invoiceDate"::date AS idate,
+    invoices = _rows(db, f'''SELECT i.id, i."customerId" AS customer_id, i."invoiceNumber" AS num, i."invoiceAmount" AS amt, i."dueDate"::date AS due, i."invoiceDate"::date AS idate,
             i."isPaid" AS is_paid, i."updatedAt"::date AS upd, c.name AS cname
         FROM public."Invoice" i LEFT JOIN public."Customer" c ON c.id = i."customerId"
         WHERE i."dueDate" IS NOT NULL AND i."invoiceDate"::date <= :end AND {scope_sql}''', {**scope_params, "end": end})
@@ -365,10 +409,14 @@ def rebuilt_forecast_lines(db, user, days: set[date]) -> dict[date, list[dict]]:
     result: dict[date, list[dict]] = {}
     for inv in invoices:
         amount = _num(inv["amt"])
-        delay = delays.get(forecast_name_key(inv["cname"]))
-        if delay is None or amount <= 0:
+        profile = profiles.get(str(inv["customer_id"])) or {
+            "averageDaysToPay": float(DEFAULT_DELAY_DAYS), "source": "default"
+        }
+        delay = float(profile["averageDaysToPay"])
+        delay_days = int(math.floor(delay + 0.5))
+        if amount <= 0 or inv["due"] is None:
             continue
-        due_base = inv["due"] + timedelta(days=int(math.floor(delay + 0.5)))
+        due_base = inv["due"] + timedelta(days=delay_days)
         events = drops.get(inv["id"], [])
         closed_at = max((d for d, _ in events), default=None) or inv["upd"]
         for d in days:
@@ -384,7 +432,8 @@ def rebuilt_forecast_lines(db, user, days: set[date]) -> dict[date, list[dict]]:
                 continue
             result.setdefault(d, []).append({
                 "customerName": inv["cname"], "invoiceNumber": inv["num"], "dueDate": inv["due"].isoformat(),
-                "outstanding": round(outstanding, 2), "delayDays": int(math.floor(delay + 0.5)),
+                "outstanding": round(outstanding, 2), "delayDays": delay_days,
+                "delaySource": profile.get("source", "default"),
                 "predictedDate": d.isoformat(),
                 "basis": "Due date plus delay" if due_base == d else "Late: first day late (predicted the day after)"})
     return result
@@ -462,23 +511,55 @@ def monthly_totals(series: dict[date, dict], months: list[dict]) -> dict[date, d
 
 
 def latest_upload_summary(db, user, today: date) -> dict:
+    """Coverage and fallback exposure for the latest usable outstanding upload."""
     uploads = upload_days(db)
     latest = max((u for u in uploads if u <= today), default=None)
+    empty = {
+        "latestUpload": None, "invoices": 0, "amount": 0.0,
+        "invoicesWithoutDelay": 0, "amountWithoutDelay": 0.0,
+        "customersWithoutDelay": 0, "customersWithDelay": 0,
+        "invoicesWithExcelDelay": 0, "invoicesUsingDefaultDelay": 0,
+        "amountUsingDefaultDelay": 0.0, "customersWithExcel": 0,
+        "customersUsingDefault": 0, "invoicesWithUnverifiedDelay": 0,
+        "amountWithUnverifiedDelay": 0.0, "customersWithUnverifiedDelay": 0,
+        "defaultDelayDays": DEFAULT_DELAY_DAYS,
+    }
     if not latest:
-        return {"latestUpload": None, "invoices": 0, "amount": 0.0, "invoicesWithoutDelay": 0,
-                "amountWithoutDelay": 0.0, "customersWithoutDelay": 0, "customersWithDelay": 0}
+        return empty
     scope, params = _scope(db, user, "l")
+    source_expr = _delay_source_expr(db, "l")
     row = _one(db, f'''SELECT COUNT(*) AS invoices, COALESCE(SUM(l.outstanding),0) AS amount,
-            COUNT(*) FILTER (WHERE l."avgDays" IS NULL) AS no_delay,
-            COALESCE(SUM(l.outstanding) FILTER (WHERE l."avgDays" IS NULL),0) AS no_delay_amount,
-            COUNT(DISTINCT l."customerId") FILTER (WHERE l."avgDays" IS NULL) AS no_delay_customers,
-            COUNT(DISTINCT l."customerId") FILTER (WHERE l."avgDays" IS NOT NULL) AS with_delay_customers
+            COUNT(*) FILTER (WHERE {source_expr}='excel') AS excel_invoices,
+            COUNT(*) FILTER (WHERE {source_expr}='default') AS default_invoices,
+            COUNT(*) FILTER (WHERE {source_expr}='legacy_unmapped') AS legacy_unmapped_invoices,
+            COUNT(*) FILTER (WHERE {source_expr}='legacy_unverified') AS legacy_unverified_invoices,
+            COALESCE(SUM(l.outstanding) FILTER (WHERE {source_expr}='default'),0) AS default_amount,
+            COALESCE(SUM(l.outstanding) FILTER (WHERE {source_expr}='legacy_unmapped'),0) AS legacy_unmapped_amount,
+            COALESCE(SUM(l.outstanding) FILTER (WHERE {source_expr}='legacy_unverified'),0) AS legacy_unverified_amount,
+            COUNT(DISTINCT l."customerId") FILTER (WHERE {source_expr}='excel') AS excel_customers,
+            COUNT(DISTINCT l."customerId") FILTER (WHERE {source_expr}='default') AS default_customers,
+            COUNT(DISTINCT l."customerId") FILTER (WHERE {source_expr}='legacy_unmapped') AS legacy_unmapped_customers,
+            COUNT(DISTINCT l."customerId") FILTER (WHERE {source_expr}='legacy_unverified') AS legacy_unverified_customers
         FROM {LEDGER} l WHERE l."asOn"=:d AND {scope}''', {**params, "d": latest})
-    return {"latestUpload": latest.isoformat(), "invoices": int(row["invoices"] or 0),
-            "amount": _num(row["amount"]), "invoicesWithoutDelay": int(row["no_delay"] or 0),
-            "amountWithoutDelay": _num(row["no_delay_amount"]),
-            "customersWithoutDelay": int(row["no_delay_customers"] or 0),
-            "customersWithDelay": int(row["with_delay_customers"] or 0)}
+    return {
+        "latestUpload": latest.isoformat(),
+        "invoices": int(row["invoices"] or 0),
+        "amount": _num(row["amount"]),
+        "invoicesWithExcelDelay": int(row["excel_invoices"] or 0),
+        "invoicesUsingDefaultDelay": int(row["default_invoices"] or 0),
+        "amountUsingDefaultDelay": _num(row["default_amount"]),
+        "customersWithExcel": int(row["excel_customers"] or 0),
+        "customersUsingDefault": int(row["default_customers"] or 0),
+        # Legacy rows can predate the explicit source column / 15-day fallback.
+        "invoicesWithoutDelay": int(row["legacy_unmapped_invoices"] or 0),
+        "amountWithoutDelay": _num(row["legacy_unmapped_amount"]),
+        "customersWithoutDelay": int(row["legacy_unmapped_customers"] or 0),
+        "customersWithDelay": int(row["excel_customers"] or 0),
+        "invoicesWithUnverifiedDelay": int(row["legacy_unverified_invoices"] or 0),
+        "amountWithUnverifiedDelay": _num(row["legacy_unverified_amount"]),
+        "customersWithUnverifiedDelay": int(row["legacy_unverified_customers"] or 0),
+        "defaultDelayDays": DEFAULT_DELAY_DAYS,
+    }
 
 
 def daily_calendar(db, user, year: int, month: int, settings: dict, today: date) -> dict:
@@ -488,7 +569,9 @@ def daily_calendar(db, user, year: int, month: int, settings: dict, today: date)
     series = daily_series(db, user, start, end, today)
     summary = latest_upload_summary(db, user, today)
     excel_row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": EXCEL_SETTING})
-    excel_meta = (_json(excel_row.get("value") if excel_row else None, {}) or {}).get("meta", {})
+    excel_payload = _json(excel_row.get("value") if excel_row else None, {}) or {}
+    raw_excel_meta = excel_payload.get("meta", {}) if isinstance(excel_payload, dict) else {}
+    excel_meta = raw_excel_meta if isinstance(raw_excel_meta, dict) else {}
     days = []
     for d in sorted(series):
         v = series[d]
@@ -517,11 +600,18 @@ def daily_calendar(db, user, year: int, month: int, settings: dict, today: date)
         "latestRunWindowEnd": None,
         "excelUploadedAt": excel_meta.get("uploadedAt"),
         "excelFilename": excel_meta.get("filename"),
-        "customersWithExcel": summary["customersWithDelay"],
+        "customersWithExcel": summary["customersWithExcel"],
         "customersWithRecent": 0,
-        "customersUsingDefault": summary["customersWithoutDelay"],
-        "paymentPatternSource": "Customer Average Payment Days Excel only. Customers missing from the Excel have no forecast; no default delay is applied.",
-        "historicalFallback": "Due is the outstanding of the upload dated that day (latest upload for future dates). Collected is the fall in each invoice's outstanding since the previous upload. Forecast uses the latest upload before that day, so past forecasts are kept as they were made.",
+        "customersUsingDefault": summary["customersUsingDefault"],
+        "invoicesUsingDefault": summary["invoicesUsingDefaultDelay"],
+        "amountUsingDefault": round(summary["amountUsingDefaultDelay"]),
+        "customersStillUnmapped": summary["customersWithoutDelay"],
+        "customersWithUnverifiedDelay": summary["customersWithUnverifiedDelay"],
+        "invoicesWithUnverifiedDelay": summary["invoicesWithUnverifiedDelay"],
+        "amountWithUnverifiedDelay": round(summary["amountWithUnverifiedDelay"]),
+        "defaultDelayDays": summary["defaultDelayDays"],
+        "paymentPatternSource": f"Customer Average Payment Days Excel matched to a unique database customer by normalized full name (no fuzzy matching); conflicting Excel duplicates or ambiguous database names use the {DEFAULT_DELAY_DAYS}-day fallback. Each upload freezes the delay used for that upload.",
+        "historicalFallback": "Due uses the matching outstanding upload (latest upload for future dates), with invoice/payment estimates for historical dates without uploads. Collected uses outstanding reductions on upload dates; recorded snapshot-inferred payments and approved bank receipts may fill historical gaps. Forecast uses the latest upload before each day, so stamped delay assumptions remain fixed.",
     }
     return {"days": days, "settings": settings, "meta": meta}
 
@@ -538,10 +628,12 @@ def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
         if src is not None:
             source = f"Upload dated {src.isoformat()}"
             scope_l, params_l = _scope(db, user, "l")
+            delay_source_expr = _delay_source_expr(db, "l")
             rows = _rows(db, f'''
                 WITH dd AS (SELECT DISTINCT "asOn" AS a FROM {LEDGER}), ud AS (SELECT a, LAG(a) OVER (ORDER BY a) AS prev FROM dd)
                 SELECT l."customerName" AS cname, l."invoiceNumber" AS num, l."dueDate" AS due, l.outstanding AS amount,
                        ROUND(l."avgDays")::int AS delay,
+                       {delay_source_expr} AS delay_source,
                        (l."dueDate" + ROUND(l."avgDays")::int) AS base
                 FROM {LEDGER} l
                 JOIN ud ON ud.a = l."asOn"
@@ -555,11 +647,22 @@ def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
                        OR pl."dueDate" + ROUND(pl."avgDays")::int > ud.prev)
                 ORDER BY l.outstanding DESC''', {**params_l, "src": src, "day": day})
             for r in rows:
+                delay_source = r.get("delay_source") or "legacy_unmapped"
+                if delay_source == "excel":
+                    basis = "Excel average days after due date"
+                elif delay_source == "default":
+                    basis = f"{DEFAULT_DELAY_DAYS}-day default after due date"
+                elif delay_source == "legacy_unverified":
+                    basis = "Previously stored delay (original source not recorded)"
+                else:
+                    basis = "Legacy forecast source"
+                if not (r["base"] and r["base"] > src):
+                    basis = "Late: first day late (predicted the day after)"
                 lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
                               "dueDate": r["due"].isoformat() if r["due"] else None,
                               "outstanding": round(_num(r["amount"]), 2), "delayDays": int(r["delay"] or 0),
                               "predictedDate": day.isoformat(),
-                              "basis": "Due date plus delay" if r["base"] and r["base"] > src else "Late: first day late (predicted the day after)"})
+                              "delaySource": delay_source, "basis": basis})
     if source is None and user.get("role") != "SALESMAN" and _runs_table_exists(db):
         runs = _rows(db, 'SELECT id, "runDate" AS run_date FROM public."CollectionsForecastRun" WHERE "runDate" <= :d ORDER BY "runDate" DESC, "createdAt" DESC LIMIT 1', {"d": day})
         if runs:
@@ -580,6 +683,136 @@ def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
         estimated = True
         lines = rebuilt_forecast_lines(db, user, {day}).get(day, [])
         lines.sort(key=lambda x: -x["outstanding"])
-    total = round(sum(x["outstanding"] for x in lines), 2)
-    return {"date": day.isoformat(), "source": source, "estimated": estimated, "total": total, "lines": lines}
+    # Build the three invoice-level breakdowns shown when a calendar date is opened.
+    # KPI totals come from daily_series so they match the calendar cells.
+    due_lines: list[dict] = []
+    collected_lines: list[dict] = []
+    due_source = None
+    collected_source = None
+    uploads = upload_days(db) if table_exists(db) else []
+    latest_known = max((u for u in uploads if u <= today), default=None)
+
+    # Due: same upload-selection rule as _ledger_series.
+    due_src = day if day in uploads else (latest_known if day > today else None)
+    if due_src is not None:
+        due_source = f"Outstanding upload dated {due_src.isoformat()}"
+        scope_l, params_l = _scope(db, user, "l")
+        for r in _rows(db, f'''SELECT l."customerName" AS cname, l."invoiceNumber" AS num,
+                    l."dueDate" AS due, l.outstanding AS amount
+                FROM {LEDGER} l
+                WHERE l."asOn"=:src AND l."dueDate"=:day AND {scope_l}
+                ORDER BY l.outstanding DESC, l."customerName", l."invoiceNumber"''',
+                {**params_l, "src": due_src, "day": day}):
+            due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                              "dueDate": r["due"].isoformat() if r["due"] else None,
+                              "outstanding": round(_num(r["amount"])),
+                              "basis": "Outstanding at the daily upload"})
+
+    # Historical dates without an upload use the same invoice/payment estimate as Due in daily_series.
+    if due_src is None and day <= today:
+        due_source = "Estimated from invoices and recorded payments"
+        history_scope, history_params = _history_scope(db, user)
+        due_rows = _rows(db, f'''WITH due_inv AS (
+                SELECT i.id, i."invoiceNumber" AS num, i."dueDate"::date AS due,
+                       i."invoiceAmount" AS amt, i."isPaid" AS is_paid,
+                       i."updatedAt"::date AS upd, c.name AS cname
+                FROM public."Invoice" i
+                LEFT JOIN public."Customer" c ON c.id=i."customerId"
+                WHERE i."dueDate"::date=:day AND i."invoiceDate"::date<=i."dueDate"::date
+                  AND {history_scope}
+            ), pay AS (
+                SELECT p."invoiceId" AS iid,
+                       SUM(p.amount) FILTER (WHERE p."paymentDate"::date<=:day) AS paid_by_due,
+                       MAX(p."paymentDate"::date) FILTER (WHERE p.source='SNAPSHOT_INFERRED') AS last_drop
+                FROM public."Payment" p JOIN due_inv di ON di.id=p."invoiceId"
+                GROUP BY p."invoiceId"
+            )
+            SELECT di.cname, di.num, di.due,
+                   GREATEST(0, di.amt-COALESCE(pay.paid_by_due,0)) AS amount
+            FROM due_inv di LEFT JOIN pay ON pay.iid=di.id
+            WHERE NOT (di.is_paid AND COALESCE(pay.last_drop,di.upd)<=:day)
+              AND GREATEST(0, di.amt-COALESCE(pay.paid_by_due,0))>0
+            ORDER BY amount DESC, di.cname, di.num''',
+            {**history_params, "day": day})
+        for r in due_rows:
+            due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                              "dueDate": r["due"].isoformat() if r["due"] else None,
+                              "outstanding": round(_num(r["amount"])),
+                              "basis": "Estimated outstanding on due date"})
+
+    # Collected: when there are two uploads, show the reduction invoice by invoice.
+    if day in uploads:
+        index = bisect.bisect_left(uploads, day)
+        prev_day = uploads[index - 1] if index > 0 else None
+        if prev_day:
+            collected_source = f"Outstanding reduction since {prev_day.isoformat()} upload"
+            scope_l, params_l = _scope(db, user, "l")
+            rows = _rows(db, f'''SELECT p."customerName" AS cname, p."invoiceNumber" AS num,
+                       p."dueDate" AS due,
+                       GREATEST(0, p.outstanding-COALESCE(c.outstanding,0)) AS amount
+                FROM {LEDGER} p
+                LEFT JOIN {LEDGER} c ON c."asOn"=:day AND c."customerId"=p."customerId"
+                                     AND c."invoiceKey"=p."invoiceKey"
+                WHERE p."asOn"=:prev AND {scope_l}
+                  AND GREATEST(0,p.outstanding-COALESCE(c.outstanding,0))>0
+                ORDER BY amount DESC, p."customerName", p."invoiceNumber"''',
+                {**params_l, "day": day, "prev": prev_day})
+            for r in rows:
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                        "dueDate": r["due"].isoformat() if r["due"] else None,
+                                        "outstanding": round(_num(r["amount"])),
+                                        "basis": "Reduction between outstanding uploads"})
+
+    # On days whose collection KPI comes from recorded payments, expose those payment rows.
+    if not collected_lines and day <= today:
+        history_scope, history_params = _history_scope(db, user)
+        payment_rows = _rows(db, f'''SELECT c.name AS cname, i."invoiceNumber" AS num,
+                    i."dueDate"::date AS due, SUM(p.amount) AS amount
+                FROM public."Payment" p
+                JOIN public."Invoice" i ON i.id=p."invoiceId"
+                LEFT JOIN public."Customer" c ON c.id=i."customerId"
+                WHERE p.source='SNAPSHOT_INFERRED' AND p."paymentDate"::date=:day
+                  AND {history_scope}
+                GROUP BY c.name, i."invoiceNumber", i."dueDate"
+                ORDER BY SUM(p.amount) DESC, c.name, i."invoiceNumber"''',
+                {**history_params, "day": day})
+        if payment_rows:
+            collected_source = "Recorded invoice payments"
+        for r in payment_rows:
+            collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                    "dueDate": r["due"].isoformat() if r["due"] else None,
+                                    "outstanding": round(_num(r["amount"])),
+                                    "basis": "Recorded collection"})
+    # Approved bank receipts contribute to Collected regardless of whether the day also has
+    # an upload-based invoice reduction.
+    if day <= today:
+        from apps.reconciliation.store import table_exists as receipts_table_exists
+        if receipts_table_exists(db):
+            receipt_scope, receipt_params = _scope(db, user, "r")
+            receipt_rows = _rows(db, f'''SELECT r."companyName" AS cname,
+                        COALESCE(r."allocatedInvoiceNumber",r."invoiceRefs") AS num,
+                        r.amount, r."receiptDate" AS receipt_date
+                    FROM public."PaymentReceipt" r
+                    WHERE r.status='APPROVED' AND r."receiptDate"=:day AND {receipt_scope}
+                    ORDER BY r.amount DESC''', {**receipt_params, "day": day})
+            if receipt_rows and not collected_source:
+                collected_source = "Approved bank receipts"
+            for r in receipt_rows:
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                        "dueDate": None,
+                                        "outstanding": round(_num(r["amount"])),
+                                        "basis": "Approved bank receipt"})
+
+    daily_value = daily_series(db, user, day, day, today).get(day, {})
+    due_total = round(daily_value["due"]) if daily_value.get("due") is not None else 0
+    collected_total = round(daily_value["collected"]) if daily_value.get("collected") is not None else 0
+    forecast_total = round(sum(x["outstanding"] for x in lines))
+    return {
+        "date": day.isoformat(), "source": source, "estimated": estimated,
+        "total": forecast_total, "lines": lines,
+        "kpis": {"due": due_total, "collected": collected_total, "forecast": forecast_total},
+        "dueSource": due_source, "collectedSource": collected_source,
+        "dueLines": due_lines, "collectedLines": collected_lines,
+        "forecastLines": lines,
+    }
 

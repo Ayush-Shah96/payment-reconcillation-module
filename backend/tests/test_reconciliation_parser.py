@@ -45,6 +45,31 @@ def test_customer_match_including_truncated_names():
     assert match_customer("SUN PHARMACEUTICAL INDUST", customers, index)["id"] == "c2"
     assert match_customer("SOMEONE ELSE", customers, index) is None
 
+def test_company_master_resolves_gujarat_narmada_bank_abbreviation():
+    from apps.reconciliation.parser import company_reference_names
+    customers = [{"id": "gnfc", "name": "GUJARAT NARMADA VALLEY FERTILIZERS AND CHEMICALS LIMITED",
+                  "_key": name_key("GUJARAT NARMADA VALLEY FERTILIZERS AND CHEMICALS LIMITED")}]
+    index = {customers[0]["_key"]: [customers[0]]}
+    extracted, _rule = extract_company(
+        "RTGS-HDFCR52026101572216187-GUJNARMADAVALLEYFERTANDCHEMLTD-00680110000020-HDFC0000240"
+    )
+    match = match_customer(extracted, customers, index, company_reference_names())
+    assert match is not None
+    assert match["id"] == "gnfc"
+    assert match["_matchMethod"] in {"company_master", "company_master_alias"}
+
+
+def test_company_master_does_not_guess_between_similar_customers():
+    from apps.reconciliation.parser import company_reference_names
+    customers = [
+        {"id": "a", "name": "MEGHMANI ORGANICS LIMITED", "_key": name_key("MEGHMANI ORGANICS LIMITED")},
+        {"id": "b", "name": "MEGHMANI INDUSTRIES LIMITED", "_key": name_key("MEGHMANI INDUSTRIES LIMITED")},
+    ]
+    index = {}
+    for customer in customers:
+        index.setdefault(customer["_key"], []).append(customer)
+    assert match_customer("MEGHMANI", customers, index, company_reference_names()) is None
+
 def test_refs_and_rows():
     assert invoice_refs("URMI CHEMICALS TFR+ H04210,H04137,H03914") == ["H03914", "H04137", "H04210"]
     rows = [["BANK", "Date", "Particulars", "UTR", "AMT", "IN CR", "Month", "Weekly", "TYPE"],
@@ -57,6 +82,9 @@ def test_refs_and_rows():
 
 if __name__ == "__main__":
     for fn in [test_names, test_loan_rows_have_no_company, test_name_keys_match_across_spellings,
-               test_customer_match_including_truncated_names, test_refs_and_rows]:
+               test_customer_match_including_truncated_names,
+               test_company_master_resolves_gujarat_narmada_bank_abbreviation,
+               test_company_master_does_not_guess_between_similar_customers,
+               test_refs_and_rows]:
         fn(); print("PASS", fn.__name__)
     print("all parser tests passed")

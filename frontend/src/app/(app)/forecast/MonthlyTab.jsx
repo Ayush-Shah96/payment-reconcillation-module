@@ -3,12 +3,6 @@ import { apiFetch } from '@/lib/apiFetch';
 import { useEffect, useState, useRef } from 'react';
 import { formatCurrency } from '@/lib/utils';
 import { useToast } from '@/lib/toast';
-const FORMULA_META = {
-    per_customer: { label: 'Smart Per-Customer', desc: 'Each open invoice is expected on its due date plus its customer\'s average delay from the Customer Avg Payment Date Excel (or the day after the upload if already late). Customers missing from the Excel get no forecast.', color: '#1b4f99' },
-    due_flat: { label: 'Due This Month (Flat)', desc: 'All invoices with dueDate in this month × flat weight. Simple fallback — disable when Smart Per-Customer is ON to avoid double-counting.', color: '#f59e0b' },
-    overdue_flat: { label: 'Overdue Balance (Flat)', desc: 'All currently overdue invoices × flat weight. Disable when Smart is ON.', color: '#dc2626' },
-    commitments_flat: { label: 'Commitments (Flat)', desc: 'Total committed payment amounts for this month × flat weight. Replaces base if larger.', color: '#16a34a' },
-};
 function MonthPicker({ data, selectedMonths, toggleMonth, setSelectedMonths }) {
     const scrollRef = useRef(null);
     const currentMonthRef = useRef(null);
@@ -50,8 +44,7 @@ function MonthPicker({ data, selectedMonths, toggleMonth, setSelectedMonths }) {
 }
 export default function MonthlyTab() {
     const [forecast, setForecast] = useState([]);
-    const [forecastFormula, setForecastFormula] = useState(null);
-    const [formulaCfg, setFormulaCfg] = useState(null);
+    const [meta, setMeta] = useState(null);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState('');
     const [projections, setProjections] = useState({});
@@ -78,8 +71,7 @@ export default function MonthlyTab() {
             if (!response.ok) throw new Error(payload.detail || payload.error || `Forecast request failed (${response.status})`);
             if (!payload || !Array.isArray(payload.rows)) throw new Error('Forecast API returned an unexpected response.');
             setForecast(payload.rows);
-            setForecastFormula(payload.formula ?? null);
-            setFormulaCfg(payload.formulaCfg ?? null);
+            setMeta(payload.meta ?? null);
         } catch (error) {
             setLoadError(error?.message || 'Unable to load forecast data.');
         } finally {
@@ -189,17 +181,21 @@ export default function MonthlyTab() {
       <div className="grid grid-cols-3 gap-2 forecast-summary">
         <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Due</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-red-600 tabular-nums truncate">{formatCurrency(totalDue)}</p><p className="text-[10px] text-gray-400">Current and upcoming due</p></div>
         <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Forecast</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-blue-700 tabular-nums truncate">{formatCurrency(totalForecast)}</p><p className="text-[10px] text-gray-400">Current month + future expected collections</p></div>
-        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Actual receipts in selected months</p></div>
+        <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 shadow-sm min-w-0"><p className="text-[10px] uppercase tracking-wide text-gray-500">Collected</p><p className="mt-1 text-[15px] sm:text-lg font-bold text-green-700 tabular-nums truncate">{formatCurrency(totalCollected)}</p><p className="text-[10px] text-gray-400">Recorded collections in selected months</p></div>
       </div>
       {loading && <div className="text-[12px] text-gray-400 py-1">Refreshing forecast…</div>}
       {!loading && !loadError && forecast.length === 0 && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-[12px] text-amber-800">No monthly rows were returned by the forecast API. Check the backend response and database connection, then retry.</div>}
       <MonthPicker data={forecast} selectedMonths={selectedMonths} toggleMonth={toggleMonth} setSelectedMonths={setSelectedMonths}/>
+      {meta?.latestUpload && <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2 text-[11px] leading-5 text-blue-900">
+        Latest outstanding upload: <strong>{meta.latestUpload}</strong> · <strong>{meta.customersWithExcel ?? 0}</strong> customers matched to Excel · <strong>{meta.customersUsingDefault ?? 0}</strong> use the {meta.defaultDelayDays ?? 15}-day fallback{meta.customersStillUnmapped ? ` · ${meta.customersStillUnmapped} legacy customers have no stored delay` : ''}{meta.customersWithUnverifiedDelay ? ` · ${meta.customersWithUnverifiedDelay} older customers have a delay whose original source was not recorded` : ''}.
+        {Number(meta.amountUsingDefaultDelay || 0) > 0 ? ` Outstanding using the fallback: ${formatCurrency(meta.amountUsingDefaultDelay)}.` : ''}
+      </div>}
 
       <div className="bg-white border border-[#e0ddd4] rounded-xl p-3 sm:p-5 shadow-sm min-w-0">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
           <div>
             <h3 className="font-semibold text-[13px] text-gray-900">Monthly Overview</h3>
-            <p className="text-[11.5px] text-gray-400 mt-0.5">Monthly forecasts are saved by upload version; past values stay fixed while new uploads refresh current and future months</p>
+            <p className="text-[11.5px] text-gray-400 mt-0.5">Each invoice is forecast on its due date plus the customer's average days after due date; past upload assumptions stay fixed</p>
           </div>
           <div className="flex gap-3 flex-wrap justify-end">
             {BARS.map(b => (<div key={b.key} className="flex items-center gap-1.5 text-[11px] text-gray-600">
@@ -262,7 +258,7 @@ export default function MonthlyTab() {
                   </span>
                 </th>
                 <th className="text-right px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">
-                  <span className="flex items-center justify-end gap-1.5"><span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#16a34a' }}/> Collected (Actual)</span>
+                  <span className="flex items-center justify-end gap-1.5"><span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#16a34a' }}/> Collected (Recorded)</span>
                 </th>
                 <th className="text-right px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">
                   <span className="flex items-center justify-end gap-1.5"><span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ background: '#1b4f99' }}/> Forecast</span>
@@ -309,115 +305,9 @@ export default function MonthlyTab() {
           </table>
         </div>
         <div className="px-4 py-2.5 bg-[#f9f9f7] border-t border-[#f0efe9] text-[11px] text-gray-400">
-          Monthly values are sums of the daily values: Due from each day's outstanding upload, Collected from the fall in outstanding between uploads, and Forecast from the Customer Avg Payment Date Excel. Projection = your manual target
+          Monthly values sum the daily values. Due uses invoice due dates. Collected uses outstanding reductions between uploads, with recorded snapshot-inferred payments and approved receipts filling historical dates without uploads. Forecast uses each customer's Excel average days after due date; missing or ambiguous mappings use the 15-day default. Projection is your manual target.
         </div>
       </div>
 
-    </div>);
-}
-const DEFAULT_CFG = {
-    components: [
-        { key: 'per_customer', enabled: true, weight: 1.00 },
-        { key: 'hist_blend', enabled: true, weight: 0.25 },
-        { key: 'due_flat', enabled: false, weight: 0.70 },
-        { key: 'overdue_flat', enabled: false, weight: 0.25 },
-        { key: 'commitments_flat', enabled: false, weight: 0.85 },
-    ],
-};
-function FormulaEditor({ initialCfg, onSaved }) {
-    const [cfg, setCfg] = useState(initialCfg ?? DEFAULT_CFG);
-    const [saving, setSaving] = useState(false);
-    const [dirty, setDirty] = useState(false);
-    const { toast } = useToast();
-    useEffect(() => { if (initialCfg) {
-        setCfg(initialCfg);
-        setDirty(false);
-    } }, [initialCfg]);
-    function toggleComponent(key) {
-        setCfg(prev => ({ components: prev.components.map(c => c.key === key ? { ...c, enabled: !c.enabled } : c) }));
-        setDirty(true);
-    }
-    function setWeight(key, val) {
-        const n = Math.min(1, Math.max(0, parseFloat(val) / 100 || 0));
-        setCfg(prev => ({ components: prev.components.map(c => c.key === key ? { ...c, weight: n } : c) }));
-        setDirty(true);
-    }
-    const previewStr = (() => {
-        const parts = cfg.components.filter(c => c.enabled).map(c => {
-            const meta = FORMULA_META[c.key];
-            return `(${meta?.label} × ${Math.round(c.weight * 100)}%)`;
-        });
-        return parts.length ? `Forecast = ${parts.join(' + ')}` : 'No components selected — forecast will be 0';
-    })();
-    async function save() {
-        setSaving(true);
-        try {
-            const response = await apiFetch('/api/analytics/forecast', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ formulaCfg: cfg }),
-            });
-            const payload = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(payload.detail || payload.error || 'Unable to save formula');
-            setDirty(false);
-            toast('Formula saved — recalculating…');
-            onSaved();
-        } catch (error) {
-            toast(error?.message || 'Unable to save formula', 'error');
-        } finally {
-            setSaving(false);
-        }
-    }
-    return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden">
-      <div className="px-3 sm:px-4 py-3 bg-[#f0efe9] border-b border-[#e0ddd4] flex flex-wrap items-center gap-2 sm:gap-3">
-        <div className="w-6 h-6 rounded-full bg-[#1b4f99]/15 flex items-center justify-center shrink-0">
-          <span className="text-[#1b4f99] text-[13px] font-bold">ƒ</span>
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-[13px] font-semibold text-gray-900">Forecast Formula</p>
-          <p className="text-[11px] text-gray-400">Click chips to include/exclude · edit weight % per component</p>
-        </div>
-        {dirty && (<button onClick={save} disabled={saving} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1b4f99] hover:bg-[#163d80] disabled:opacity-60 text-white text-[12px] font-medium rounded-lg transition-colors">
-            {saving ? 'Saving…' : 'Apply & Save'}
-          </button>)}
-      </div>
-      <div className="p-4 space-y-4">
-        <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-2.5">Data Components — click to toggle</p>
-          <div className="flex gap-2 flex-wrap">
-            {cfg.components.map(comp => {
-            const meta = FORMULA_META[comp.key] || {
-                label: String(comp.label || comp.key || 'Other component'),
-                desc: 'Saved forecast component from an older configuration.',
-                color: '#64748b',
-            };
-            return (<div key={comp.key} className={`flex items-center gap-0 rounded-lg border overflow-hidden transition-all ${comp.enabled ? 'border-transparent shadow-sm' : 'border-[#e0ddd4] opacity-60'}`} style={comp.enabled ? { borderColor: meta.color + '60' } : {}}>
-                  <button onClick={() => toggleComponent(comp.key)} title={meta.desc} className="flex items-center gap-2 px-3 py-2 text-[12px] font-medium transition-colors" style={comp.enabled ? { background: meta.color + '15', color: meta.color } : { background: '#f4f3ef', color: '#9ca3af' }}>
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: comp.enabled ? meta.color : '#d1d5db' }}/>
-                    {meta.label}
-                    <span className="text-[10px]">{comp.enabled ? '✓' : '+'}</span>
-                  </button>
-                  {comp.enabled && (<div className="flex items-center border-l px-2 py-1.5 gap-1" style={{ borderColor: meta.color + '40', background: meta.color + '08' }}>
-                      <input type="number" min="0" max="100" step="5" value={Math.round(comp.weight * 100)} onChange={e => setWeight(comp.key, e.target.value)} className="w-10 text-center text-[12px] font-semibold bg-transparent border-0 focus:outline-none focus:ring-1 focus:ring-current rounded" style={{ color: meta.color }}/>
-                      <span className="text-[11px] font-semibold" style={{ color: meta.color + 'aa' }}>%</span>
-                    </div>)}
-                </div>);
-        })}
-          </div>
-        </div>
-        <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-1.5">Formula Preview</p>
-          <code className="block text-[12px] font-mono bg-[#f4f3ef] border border-[#e0ddd4] rounded-lg px-4 py-2.5 text-[#1b4f99] break-all">{previewStr}</code>
-        </div>
-        {cfg.components.find(c => c.key === 'per_customer' && c.enabled) && cfg.components.some(c => ['due_flat', 'overdue_flat'].includes(c.key) && c.enabled) && (<div className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11.5px] text-amber-800">
-            <span className="text-amber-500 shrink-0">⚠</span>
-            Smart Per-Customer and Flat components are both ON — this may double-count outstanding amounts.
-          </div>)}
-        <div className="flex flex-wrap gap-x-6 gap-y-1">
-          {cfg.components.filter(c => c.enabled).map(c => (<p key={c.key} className="text-[11px] text-gray-500">
-              <span className="font-semibold" style={{ color: FORMULA_META[c.key]?.color }}>{FORMULA_META[c.key]?.label}:</span>{' '}
-              {FORMULA_META[c.key]?.desc}
-            </p>))}
-        </div>
-      </div>
     </div>);
 }

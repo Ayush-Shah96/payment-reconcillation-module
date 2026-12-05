@@ -14,8 +14,7 @@ from apps.legacy_api.common import _id, _one, _rows, _num
 
 TABLE = 'public."PaymentReceipt"'
 
-_DDL = [
-    '''CREATE TABLE IF NOT EXISTS public."PaymentReceipt" (
+_CREATE_TABLE = """CREATE TABLE IF NOT EXISTS public."PaymentReceipt" (
         id text PRIMARY KEY,
         "receiptDate" date NOT NULL,
         bank text,
@@ -33,12 +32,18 @@ _DDL = [
         "decidedById" text,
         "decidedByName" text,
         "decidedAt" timestamp,
-        "createdAt" timestamp NOT NULL DEFAULT now())''',
-    'CREATE INDEX IF NOT EXISTS "PaymentReceipt_date_status_idx" ON public."PaymentReceipt" ("receiptDate", status)',
-    'ALTER TABLE public."PaymentReceipt" ADD COLUMN IF NOT EXISTS "allocatedInvoiceNumber" text',
-    'ALTER TABLE public."PaymentReceipt" ADD COLUMN IF NOT EXISTS "allocatedAmount" numeric(16,2)',
-    'ALTER TABLE public."PaymentReceipt" ADD COLUMN IF NOT EXISTS "allocatedPaymentId" text',
-]
+        "createdAt" timestamp NOT NULL DEFAULT now())"""
+
+# A transaction-scoped advisory lock serializes schema initialization across
+# multiple Uvicorn workers/processes. DDL is run at application startup only,
+# never while handling a user request.
+_SCHEMA_LOCK_NAMESPACE = 741206
+_SCHEMA_LOCK_ID = 20261205
+_SCHEMA_COLUMNS = {
+    "allocatedInvoiceNumber": '"allocatedInvoiceNumber" text',
+    "allocatedAmount": '"allocatedAmount" numeric(16,2)',
+    "allocatedPaymentId": '"allocatedPaymentId" text',
+}
 
 
 def table_exists(db) -> bool:
@@ -46,8 +51,30 @@ def table_exists(db) -> bool:
 
 
 def ensure_table(db) -> None:
-    for statement in _DDL:
-        db.execute(text(statement))
+    """Create/upgrade reconciliation storage safely (call only during startup).
+
+    ``db`` must be an SQLAlchemy Connection inside an active transaction.
+    The transaction-scoped advisory lock makes concurrent app-worker startups
+    serialize before they inspect or mutate PaymentReceipt. Avoid running DDL
+    in request handlers: concurrent ALTER TABLE statements can deadlock.
+    """
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(:namespace, :lock_id)"),
+        {"namespace": _SCHEMA_LOCK_NAMESPACE, "lock_id": _SCHEMA_LOCK_ID},
+    )
+    db.execute(text(_CREATE_TABLE))
+
+    existing_columns = set(db.execute(text("""
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='PaymentReceipt'
+    """)).scalars())
+    missing = [definition for name, definition in _SCHEMA_COLUMNS.items() if name not in existing_columns]
+    if missing:
+        db.execute(text('ALTER TABLE public."PaymentReceipt" ' + ', '.join(f'ADD COLUMN {column}' for column in missing)))
+
+    db.execute(text("""CREATE INDEX IF NOT EXISTS "PaymentReceipt_date_status_idx"
+        ON public."PaymentReceipt" ("receiptDate", status)"""))
 
 
 def approved_totals(db, user, scope_sql: str, scope_params: dict, start: date, end: date) -> dict[date, float]:

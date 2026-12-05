@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from config.settings import settings as app_settings
 from apps.legacy_api.common import _id, _one, _rows, _num, _require_user, _audit, _visible_salesman_names, get_db
 from apps.reconciliation.parser import parse_statement_rows, name_key, match_customer
-from apps.reconciliation.store import TABLE, ensure_table, table_exists
+from apps.reconciliation.store import TABLE, table_exists
 
 router = APIRouter(tags=['Reconciliation'])
 MAX_CANDIDATES = 8
@@ -81,13 +81,12 @@ def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db)
     receipts, report = parse_statement_rows(raw)
     if not receipts:
         raise HTTPException(400, "No bank credit rows were found. Expected columns: Date, Particulars, AMT.")
-    ensure_table(db)
 
     customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"])}
                  for r in _rows(db, 'SELECT id, name FROM public."Customer"')]
     index = {}
     for c in customers:
-        index.setdefault(c["_key"], c)
+        index.setdefault(c["_key"], []).append(c)
     salesman_by_customer = {str(r["cid"]): r["salesman"] for r in _rows(db, '''SELECT DISTINCT ON ("customerId") "customerId" AS cid,
             "extraFields"->>'Salesman' AS salesman FROM public."Invoice"
             WHERE "extraFields"->>'Salesman' IS NOT NULL AND "extraFields"->>'Salesman' <> ''
@@ -182,7 +181,6 @@ def reconciliation_daily(request_date: str | None = None, db: Session = Depends(
     scope_sql, scope_params = _scope(names)
     if not table_exists(db):
         return {"date": None, "prevDate": None, "nextDate": None, "summary": {}, "rows": [], "groups": [], "empty": True}
-    ensure_table(db)
     if request_date:
         try:
             target = date.fromisoformat(request_date)
@@ -200,6 +198,41 @@ def reconciliation_daily(request_date: str | None = None, db: Session = Depends(
             r."allocatedInvoiceNumber" AS alloc_no, r."allocatedAmount" AS alloc_amount, r."allocatedPaymentId" AS alloc_pid
         FROM {TABLE} r LEFT JOIN public."Customer" c ON c.id = r."customerId"
         WHERE r."receiptDate" = :d AND {scope_sql} ORDER BY r.amount DESC''', {**scope_params, "d": target})
+
+    # Re-run the improved company-master matcher for receipts imported before
+    # the Excel company reference was bundled. Only high-confidence, unique
+    # matches are backfilled; uncertain matches remain pending for review.
+    unmatched = [r for r in receipts if not r["customer_id"] and r["company"]]
+    if unmatched:
+        all_customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"])}
+                         for r in _rows(db, 'SELECT id, name FROM public."Customer"')]
+        all_index = {}
+        for customer in all_customers:
+            all_index.setdefault(customer["_key"], []).append(customer)
+        salesman_rows = _rows(db, '''SELECT DISTINCT ON ("customerId") "customerId" AS cid,
+                "extraFields"->>'Salesman' AS salesman FROM public."Invoice"
+                WHERE "extraFields"->>'Salesman' IS NOT NULL AND "extraFields"->>'Salesman' <> ''
+                ORDER BY "customerId", "invoiceDate" DESC NULLS LAST''')
+        salesman_by_customer = {str(r["cid"]): r["salesman"] for r in salesman_rows}
+        remapped = 0
+        match_cache: dict[str, dict | None] = {}
+        for receipt in unmatched:
+            company_key = str(receipt["company"] or "")
+            if company_key not in match_cache:
+                match_cache[company_key] = match_customer(company_key, all_customers, all_index)
+            customer = match_cache[company_key]
+            if not customer:
+                continue
+            cid = str(customer["id"])
+            salesman = salesman_by_customer.get(cid)
+            db.execute(text(f'''UPDATE {TABLE} SET "customerId"=:cid, salesman=:salesman WHERE id=:id AND "customerId" IS NULL'''),
+                       {"cid": cid, "salesman": salesman, "id": receipt["id"]})
+            receipt["customer_id"] = cid
+            receipt["customer_name"] = customer["name"]
+            receipt["salesman"] = salesman
+            remapped += 1
+        if remapped:
+            db.commit()
 
     customer_ids = sorted({str(r["customer_id"]) for r in receipts if r["customer_id"]})
     open_by_customer: dict[str, list[dict]] = {}
@@ -235,18 +268,26 @@ def reconciliation_daily(request_date: str | None = None, db: Session = Depends(
         totals["receipts"] += 1
         totals["amount"] += amount
         key = status.lower()
-        if key in ("approved", "pending", "rejected"):
+        if key == "approved":
+            # The dashboard's accepted figure is the value actually posted to
+            # Payment, not any receipt remainder left unapplied to an invoice.
+            if r["alloc_pid"]:
+                totals["approved"] += 1
+                totals["approvedAmount"] += _num(r["alloc_amount"])
+        elif key in ("pending", "rejected"):
             totals[key] += 1
             totals[f"{key}Amount"] += amount
+        can_edit = (names is None) or bool(r["salesman"] and r["salesman"].lower() in [n.lower() for n in names])
         rows.append({
-            "id": r["id"], "bank": r["bank"], "particulars": r["particulars"], "amount": amount,
+            "id": r["id"], "receiptDate": r["receipt_date"].isoformat() if r["receipt_date"] else None,
+            "bank": r["bank"], "particulars": r["particulars"], "amount": amount,
             "companyName": r["company"], "customerId": cid, "customerName": r["customer_name"],
             "matched": bool(cid), "salesman": r["salesman"], "status": status,
             "statementType": r["statement_type"], "candidates": candidates,
             "candidateCoverage": round(sum(c["outstanding"] for c in candidates), 2),
             "closedInvoiceRefs": closed_refs,
             "allocatedInvoiceNumber": r["alloc_no"], "allocatedAmount": _num(r["alloc_amount"]) if r["alloc_amount"] is not None else None,
-            "canDecide": (names is None) or bool(r["salesman"] and r["salesman"].lower() in [n.lower() for n in names]),
+            "allocatedPaymentId": r["alloc_pid"], "canDecide": can_edit, "canEdit": can_edit,
             "decidedBy": r["decided_by"], "decidedAt": r["decided_at"].isoformat() if r["decided_at"] else None,
         })
 
@@ -263,7 +304,10 @@ def reconciliation_daily(request_date: str | None = None, db: Session = Depends(
         g["receipts"].append(row)
         g["amount"] += row["amount"]
         g["canDecide"] = g["canDecide"] or row["canDecide"]
-        if row["status"] in ("APPROVED", "PENDING", "REJECTED"):
+        if row["status"] == "APPROVED":
+            if row["allocatedPaymentId"]:
+                g["approvedAmount"] += _num(row["allocatedAmount"])
+        elif row["status"] in ("PENDING", "REJECTED"):
             g[f"{row['status'].lower()}Amount"] += row["amount"]
     for g in groups.values():
         statuses = {r["status"] for r in g["receipts"]}
@@ -294,7 +338,6 @@ def mark_payment(receipt_id: str, body: dict, db: Session = Depends(get_db), use
     invoice_number = str(body.get("invoiceNumber") or "").strip()
     if not invoice_number:
         raise HTTPException(400, "invoiceNumber is required")
-    ensure_table(db)
     row = _one(db, f'''SELECT id, salesman, status, amount, "customerId" AS cid, "receiptDate" AS rdate,
             "allocatedPaymentId" AS pid FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
@@ -332,12 +375,84 @@ def mark_payment(receipt_id: str, body: dict, db: Session = Depends(get_db), use
             "applied": _num(applied), "unapplied": round(received - _num(applied), 2)}
 
 
+@router.patch("/reconciliation/{receipt_id}")
+def edit_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Edit a receipt; if allocated, synchronise its linked Payment row safely."""
+    row = _one(db, f'''SELECT id, salesman, amount, "receiptDate" AS receipt_date,
+            "allocatedPaymentId" AS payment_id, "allocatedInvoiceNumber" AS invoice_number,
+            "allocatedAmount" AS allocated_amount, "customerId" AS customer_id
+        FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    if not row:
+        raise HTTPException(404, "Receipt not found")
+    _assert_scope(db, user, row["salesman"])
+
+    try:
+        receipt_amount = Decimal(str(body.get("amount", row["amount"]))).quantize(Decimal("0.01"))
+    except Exception:
+        raise HTTPException(400, "Payment amount must be a valid number")
+    if receipt_amount <= Decimal("0"):
+        raise HTTPException(400, "Payment amount must be greater than zero")
+    raw_date = body.get("receiptDate") or (row["receipt_date"].isoformat() if row["receipt_date"] else None)
+    try:
+        receipt_date = date.fromisoformat(str(raw_date)[:10])
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Payment date must be YYYY-MM-DD")
+
+    payment_updated = False
+    allocated_amount = None
+    if row["payment_id"]:
+        payment = _one(db, '''SELECT p.id, p.amount, p.note,
+                    i.id AS invoice_id, i."customerId" AS customer_id,
+                    i."invoiceNumber" AS invoice_number, i."outstandingAmount" AS current_outstanding
+                FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
+                WHERE p.id=:id''', {"id": row["payment_id"]})
+        if not payment:
+            raise HTTPException(409, "The linked payment no longer exists. Refresh reconciliation before editing.")
+        if not row["customer_id"] or str(payment["customer_id"]) != str(row["customer_id"]):
+            raise HTTPException(409, "The linked payment does not belong to this receipt's company.")
+        if str(payment["invoice_number"]) != str(row["invoice_number"]):
+            raise HTTPException(409, "The linked payment invoice does not match the receipt allocation.")
+
+        # Preserve the existing invoice balance and apply only the change in
+        # this receipt's allocated payment. Snapshot adjustments may also
+        # affect outstanding, so do not rebuild it solely from Payment rows.
+        old_applied = Decimal(str(payment["amount"] or 0)).quantize(Decimal("0.01"))
+        current_outstanding = Decimal(str(payment["current_outstanding"] or 0)).quantize(Decimal("0.01"))
+        available_for_this_receipt = max(Decimal("0"), current_outstanding + old_applied)
+        allocated_amount = min(receipt_amount, available_for_this_receipt).quantize(Decimal("0.01"))
+        new_outstanding = current_outstanding + old_applied - allocated_amount
+        if new_outstanding < Decimal("0"):
+            raise HTTPException(400, "The edited payment would make invoice outstanding negative")
+
+        note = body.get("note") if "note" in body else payment["note"]
+        db.execute(text('''UPDATE public."Payment" SET amount=:amount, "paymentDate"=:payment_date, note=:note
+            WHERE id=:id'''), {"amount": allocated_amount, "payment_date": receipt_date, "note": note, "id": payment["id"]})
+        _set_invoice_outstanding(db, payment["invoice_id"], payment["customer_id"], new_outstanding)
+        db.execute(text(f'''UPDATE {TABLE} SET amount=:amount, "receiptDate"=:receipt_date,
+            "allocatedAmount"=:allocated_amount WHERE id=:id'''),
+            {"amount": receipt_amount, "receipt_date": receipt_date, "allocated_amount": allocated_amount, "id": receipt_id})
+        db.execute(text('''INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId")
+            VALUES (:id,'PAYMENT_RECORDED',:description,now(),:invoice_id)'''),
+            {"id": _id(), "description": f"Reconciled receipt edited to {receipt_amount}; allocated {allocated_amount} dated {receipt_date.isoformat()}", "invoice_id": payment["invoice_id"]})
+        payment_updated = True
+    else:
+        # Payment.invoiceId is mandatory; before allocation save the receipt,
+        # then create its Payment row when the user accepts and selects an invoice.
+        db.execute(text(f'''UPDATE {TABLE} SET amount=:amount, "receiptDate"=:receipt_date WHERE id=:id'''),
+                   {"amount": receipt_amount, "receipt_date": receipt_date, "id": receipt_id})
+
+    _audit(db, user, "RECONCILIATION_PAYMENT_EDITED", f"{receipt_id}: receipt_amount={receipt_amount}, allocated_amount={allocated_amount}, date={receipt_date.isoformat()}, payment_updated={payment_updated}")
+    db.commit()
+    return {"success": True, "id": receipt_id, "amount": float(receipt_amount), "allocatedAmount": float(allocated_amount) if allocated_amount is not None else None,
+            "receiptDate": receipt_date.isoformat(), "paymentUpdated": payment_updated,
+            "message": "Receipt and linked Payment record updated." if payment_updated else "Receipt details saved. Allocate it to an invoice to create a Payment record."}
+
+
 @router.post("/reconciliation/{receipt_id}/decision")
 def decide_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     action = str(body.get("action") or "").lower()
     if action not in STATUS_FOR_ACTION:
         raise HTTPException(400, "action must be approve, reject or reset")
-    ensure_table(db)
     row = _one(db, f'SELECT id, salesman, status, amount, "allocatedPaymentId" AS "allocatedPaymentId" FROM {TABLE} WHERE id=:id', {"id": receipt_id})
     if not row:
         raise HTTPException(404, "Receipt not found")

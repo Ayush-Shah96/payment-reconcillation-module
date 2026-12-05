@@ -27,15 +27,21 @@ from apps.users.routes import router as users_router
 from apps.analytics.routes import router as analytics_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
+from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
 from apps.settings.routes import router as settings_router
 from apps.workflow.routes import router as workflow_router
 from apps.health.routes import router as health_router
+from apps.legacy_api.common import EXPECTED_TABLES, OPTIONAL_TABLES
 
 validate_production_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Deliberately no create_all(), migration, seed, or schema mutation here.
+    # Reconciliation schema changes happen once at startup, not per request.
+    # ensure_reconciliation_schema takes a PostgreSQL advisory transaction lock,
+    # so multiple Uvicorn workers cannot race through ALTER TABLE statements.
+    with engine.begin() as connection:
+        ensure_reconciliation_schema(connection)
     yield
 
 app = FastAPI(
@@ -74,7 +80,7 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("upload",)
     if path.startswith("/reconciliation"):
         return ("reconciliation",)
-    if path.startswith("/analytics/forecast") or path.startswith("/forecast/day") or path.startswith("/forecast/accuracy"):
+    if path.startswith("/analytics/forecast") or path.startswith("/forecast"):
         return ("forecast",)
     if path.startswith("/customers/credit-limits"):
         return ("credit-limit",)
@@ -188,20 +194,14 @@ def readiness():
             actual = set(connection.execute(text(
                 "SELECT tablename FROM pg_tables WHERE schemaname='public'"
             )).scalars())
-        expected = {
-            "Account", "Action", "AppSetting", "AutomationConfig", "AutomationRule",
-            "Commitment", "Customer", "CustomerStaff", "EmailTemplate", "Invoice",
-            "InvoiceAudit", "Payment", "Reminder", "ReportConfig", "SalesmanMapping",
-            "Session", "Snapshot", "Staff", "User", "UserActionLog",
-            "VerificationToken", "_SalesmenVisibility", "_prisma_migrations", "CollectionsForecastRun", "CollectionsForecastLine",
-        }
-        optional = {"CollectionsForecastRun", "CollectionsForecastLine"}  # created on first forecast run
-        missing, extra = sorted((expected - actual) - optional), sorted((actual - expected) - optional)
+        missing, extra = sorted(EXPECTED_TABLES - actual), sorted(actual - EXPECTED_TABLES - OPTIONAL_TABLES)
         if missing or extra:
-            raise HTTPException(503, {"database": "connected", "schema": "mismatch", "expectedTableCount": 23,
+            raise HTTPException(503, {"database": "connected", "schema": "mismatch", "expectedTableCount": len(EXPECTED_TABLES),
                                       "actualTableCount": len(actual), "missingTables": missing, "extraTables": extra})
-        return {"status": "ready", "database": "connected", "expectedTableCount": 23,
-                "actualTableCount": len(actual), "missingTables": [], "extraTables": []}
+        return {"status": "ready", "database": "connected", "expectedTableCount": len(EXPECTED_TABLES),
+                "actualTableCount": len(actual), "missingTables": [], "extraTables": [],
+                "optionalTablesDetected": sorted(actual & OPTIONAL_TABLES),
+                "optionalTablesMissing": sorted(OPTIONAL_TABLES - actual)}
     except HTTPException:
         raise
     except Exception as exc:

@@ -36,11 +36,13 @@ def list_invoices(request: Request, db: Session = Depends(get_db), user=Depends(
     where=" AND ".join(clauses)
     total=_one(db,f'SELECT COUNT(*) AS n FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" WHERE {where}',params)["n"]
     sort_key=q.get("sortKey","dueDate")
-    sort_expr={"customer":"c.name","customerName":"c.name","invoiceNumber":"i.\"invoiceNumber\"","invoiceDate":"i.\"invoiceDate\"","dueDate":"i.\"dueDate\"","invoiceAmount":"i.\"invoiceAmount\"","outstandingAmount":"i.\"outstandingAmount\"","daysOverdue":"i.\"daysOverdue\"","isPaid":"i.\"isPaid\""}.get(sort_key,'i."dueDate"')
+    calculated_days_expr = 'CASE WHEN i."dueDate" IS NOT NULL THEN CAST(:business_today AS date) - i."dueDate"::date ELSE COALESCE(i."daysOverdue",0) END'
+    sort_expr={"customer":"c.name","customerName":"c.name","invoiceNumber":"i.\"invoiceNumber\"","invoiceDate":"i.\"invoiceDate\"","dueDate":"i.\"dueDate\"","invoiceAmount":"i.\"invoiceAmount\"","outstandingAmount":"i.\"outstandingAmount\"","daysOverdue":calculated_days_expr,"isPaid":"i.\"isPaid\""}.get(sort_key,'i."dueDate"')
     direction="ASC" if q.get("sortDir")=="asc" else "DESC"
+    params["business_today"] = business_today()
     rows=_rows(db,f'''SELECT i.id,i."invoiceNumber" AS "invoiceNumber",i."invoiceDate" AS "invoiceDate",i."dueDate" AS "dueDate",
         i."creditPeriod" AS "creditPeriod",i."invoiceAmount" AS "invoiceAmount",i."outstandingAmount" AS "outstandingAmount",
-        i."daysOverdue" AS "daysOverdue",i."isPaid" AS "isPaid",i.note,i."extraFields" AS "extraFields",i."snapshotId" AS "snapshotId",
+        {calculated_days_expr} AS "daysOverdue",i."isPaid" AS "isPaid",i.note,i."extraFields" AS "extraFields",i."snapshotId" AS "snapshotId",
         i."customerId" AS "customerId",i."prevOutstanding" AS "prevOutstanding",i.location,c.name AS "customerName"
         FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" WHERE {where}
         ORDER BY {sort_expr} {direction} NULLS LAST,i."invoiceDate" DESC LIMIT :limit OFFSET :offset''',params)

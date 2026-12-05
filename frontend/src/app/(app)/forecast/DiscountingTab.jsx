@@ -1,173 +1,215 @@
 'use client';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch } from '@/lib/apiFetch';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+const FINANCE_COLUMNS = [
+  'Rate of Disc', 'AMT', 'Delay Days', 'Avg. Early Days', 'OD Cost', 'Disc Cost',
+  'Profit on OD', 'INV Benefit', 'Profit on INVT', 'Payment Date', 'Effective Rate of Int',
+];
 
-function money(value) {
-  const crores = (Number(value) || 0) / 10000000;
-  return `₹${new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(Math.round(crores))} Cr`;
+function rupees(value) {
+  const n = Number(value || 0);
+  return `₹${Math.round(n).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 }
-
-function growthLabel(value) {
-  if (value === null || value === undefined) return '—';
-  const n = Number(value);
-  return `${n > 0 ? '+' : ''}${Math.round(n)}%`;
+function days(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  return Number(value).toLocaleString('en-IN', { maximumFractionDigits: 1 });
 }
 
 export default function DiscountingTab() {
-  const [payload, setPayload] = useState({ months: [], rows: [], totals: {} });
+  const [payload, setPayload] = useState({ months: [], rows: [], selectedCustomerIds: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [customerSearch, setCustomerSearch] = useState('');
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [selectionFilter, setSelectionFilter] = useState('selected');
+  const [editMode, setEditMode] = useState(false);
+  const [cellOverrides, setCellOverrides] = useState({});
+  const [savingCells, setSavingCells] = useState(false);
   const [selectedCustomerIds, setSelectedCustomerIds] = useState([]);
+  const [savingSelection, setSavingSelection] = useState(false);
+  const [savedSelection, setSavedSelection] = useState(true);
+  const latestSelectionRef = useRef([]);
+  const lastSavedSelectionRef = useRef([]);
+  const saveQueueRef = useRef(Promise.resolve());
+  const mutationVersionRef = useRef(0);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
+    setLoading(true); setError('');
     try {
-      const response = await fetch('/api/analytics/discounting-option', { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Could not load discounting data (${response.status})`);
-      const result = await response.json();
-      setPayload({
+      const response = await apiFetch('/api/analytics/discounting-option', { cache: 'no-store' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || `Could not load discounting data (${response.status})`);
+      const next = {
         months: Array.isArray(result.months) ? result.months : [],
         rows: Array.isArray(result.rows) ? result.rows : [],
-        totals: result.totals || {},
+        selectedCustomerIds: Array.isArray(result.selectedCustomerIds) ? result.selectedCustomerIds : [],
         definitions: result.definitions || {},
-      });
-    } catch (err) {
-      setError(err?.message || 'Unable to load discounting data');
-    } finally {
-      setLoading(false);
-    }
+        meta: result.meta || {},
+        cellOverrides: result.cellOverrides || {},
+      };
+      setPayload(next);
+      setCellOverrides(next.cellOverrides);
+      setSelectedCustomerIds(next.selectedCustomerIds);
+      latestSelectionRef.current = [...next.selectedCustomerIds];
+      lastSavedSelectionRef.current = [...next.selectedCustomerIds];
+      setSavedSelection(true);
+    } catch (err) { setError(err?.message || 'Unable to load discounting data'); }
+    finally { setLoading(false); }
   }, []);
-
   useEffect(() => { load(); }, [load]);
-
-  const customerOptions = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    return payload.rows.filter(row => !q || String(row.customerName || '').toLowerCase().includes(q));
-  }, [payload.rows, customerSearch]);
 
   const visibleRows = useMemo(() => {
     const selected = new Set(selectedCustomerIds);
-    return payload.rows.filter(row => selected.has(row.customerId));
-  }, [payload.rows, selectedCustomerIds]);
+    const q = search.trim().toLowerCase();
+    return payload.rows.filter(row => {
+      const isSelected = selected.has(String(row.customerId));
+      if (selectionFilter === 'selected' && !isSelected && !q) return false;
+      if (selectionFilter === 'unselected' && isSelected) return false;
+      return !q || String(row.customerName || '').toLowerCase().includes(q);
+    });
+  }, [payload.rows, selectedCustomerIds, search, selectionFilter]);
 
-  const toggleCustomer = (customerId) => {
-    setSelectedCustomerIds(current => current.includes(customerId)
-      ? current.filter(id => id !== customerId)
-      : [...current, customerId]);
-  };
+  function persistSelection(nextIds) {
+    const next = [...new Set(nextIds.map(String))];
+    latestSelectionRef.current = next;
+    const mutationVersion = ++mutationVersionRef.current;
+    setSelectedCustomerIds(next);
+    setSavingSelection(true);
+    setSavedSelection(false);
+    setError('');
+    saveQueueRef.current = saveQueueRef.current.catch(() => {}).then(async () => {
+      const snapshot = [...latestSelectionRef.current];
+      const requestVersion = mutationVersionRef.current;
+      const response = await apiFetch('/api/analytics/discounting-option/preferences', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ selectedCustomerIds: snapshot }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || 'Could not save customer selection');
+      const saved = Array.isArray(result.selectedCustomerIds) ? result.selectedCustomerIds : snapshot;
+      lastSavedSelectionRef.current = [...saved];
+      if (requestVersion === mutationVersionRef.current) {
+        latestSelectionRef.current = [...saved];
+        setSelectedCustomerIds(saved);
+        setPayload(current => ({ ...current, selectedCustomerIds: saved }));
+        setSavedSelection(true);
+        setSavingSelection(false);
+      }
+    }).catch(err => {
+      if (mutationVersion === mutationVersionRef.current) {
+        setError(err?.message || 'Could not save customer selection');
+        setSelectedCustomerIds([...lastSavedSelectionRef.current]);
+        latestSelectionRef.current = [...lastSavedSelectionRef.current];
+        setSavedSelection(true);
+        setSavingSelection(false);
+      }
+    });
+    return saveQueueRef.current;
+  }
 
-  return (
-    <div className="flex flex-col gap-3 min-h-0">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-semibold text-gray-900">Discounting Option</h3>
-          <p className="text-[11px] text-gray-500 mt-0.5">
-            Choose specific customers and view their outstanding by due month and Excel-based payment days.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <button type="button" onClick={() => setPickerOpen(open => !open)}
-              className="min-w-[230px] flex items-center justify-between gap-3 px-3 py-2 text-[12px] border border-[#e0ddd4] rounded-lg bg-white text-gray-700 hover:bg-gray-50">
-              <span>{selectedCustomerIds.length ? `${selectedCustomerIds.length} customer${selectedCustomerIds.length === 1 ? '' : 's'} selected` : 'Select customers...'}</span>
-              <span className="text-gray-400">▾</span>
-            </button>
-            {pickerOpen && (
-              <div className="absolute right-0 top-full mt-1 z-30 w-[300px] max-h-[360px] overflow-hidden rounded-xl border border-[#e0ddd4] bg-white shadow-xl">
-                <div className="p-2 border-b border-[#eeeae1]">
-                  <input value={customerSearch} onChange={event => setCustomerSearch(event.target.value)}
-                    placeholder="Search customers..." autoFocus
-                    className="w-full px-3 py-2 text-[12px] border border-[#e0ddd4] rounded-lg outline-none focus:border-blue-400" />
-                  <div className="flex items-center justify-between mt-2 px-1 text-[11px]">
-                    <button type="button" onClick={() => setSelectedCustomerIds(current => [...new Set([...current, ...customerOptions.map(row => row.customerId)])])} className="text-blue-700 font-semibold">Select shown</button>
-                    <button type="button" onClick={() => setSelectedCustomerIds([])} className="text-gray-500 hover:text-red-600">Clear selection</button>
-                  </div>
-                </div>
-                <div className="overflow-y-auto max-h-[250px] p-1">
-                  {customerOptions.map(row => (
-                    <label key={row.customerId} className="flex items-center gap-2 px-2 py-2 rounded-md hover:bg-[#f7f6f2] cursor-pointer text-[12px]">
-                      <input type="checkbox" checked={selectedCustomerIds.includes(row.customerId)} onChange={() => toggleCustomer(row.customerId)} className="accent-blue-600" />
-                      <span className="truncate text-gray-700">{row.customerName}</span>
-                    </label>
-                  ))}
-                  {!customerOptions.length && <div className="px-3 py-5 text-center text-[11px] text-gray-400">No matching customers</div>}
-                </div>
-                <div className="p-2 border-t border-[#eeeae1] flex justify-end">
-                  <button type="button" onClick={() => setPickerOpen(false)} className="px-3 py-1.5 rounded-md bg-gray-900 text-white text-[11px]">Done</button>
-                </div>
-              </div>
-            )}
-          </div>
-          <button onClick={load} className="shrink-0 px-3 py-2 text-[12px] font-medium rounded-lg border border-[#e0ddd4] bg-white text-gray-700 hover:bg-gray-50">Refresh</button>
-        </div>
-      </div>
+  function toggleCustomer(customerId) {
+    const current = latestSelectionRef.current;
+    const id = String(customerId);
+    persistSelection(current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
+  }
+  function selectVisible() {
+    persistSelection([...new Set([...latestSelectionRef.current, ...visibleRows.map(row => String(row.customerId))])]);
+  }
+  function clearVisible() {
+    const visible = new Set(visibleRows.map(row => String(row.customerId)));
+    persistSelection(latestSelectionRef.current.filter(id => !visible.has(id)));
+  }
 
-      {error && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
-          <span>{error}</span>
-          <button onClick={load} className="font-semibold underline">Retry</button>
-        </div>
-      )}
+  async function saveCellOverrides() {
+    setSavingCells(true); setError('');
+    try {
+      const response = await apiFetch('/api/analytics/discounting-option/cell-overrides', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cellOverrides }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.detail || 'Could not save discounting values');
+      setCellOverrides(result.cellOverrides || cellOverrides); setEditMode(false);
+    } catch (err) { setError(err?.message || 'Could not save discounting values'); }
+    finally { setSavingCells(false); }
+  }
+  function editCell(customerId, field, value) {
+    setCellOverrides(current => ({ ...current, [String(customerId)]: { ...(current[String(customerId)] || {}), [field]: value } }));
+  }
+  const monthColumns = payload.months.slice(0, 3);
+  const totalByMonth = key => visibleRows.reduce((sum, row) => sum + Number(row.outstandingByMonth?.[key] || 0), 0);
+  const selectedCount = selectedCustomerIds.length;
 
-      <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[940px] border-collapse text-left">
-            <thead>
-              <tr className="bg-[#f7f6f2] border-b border-[#e8e5dc]">
-                <th className="sticky left-0 z-10 bg-[#f7f6f2] px-4 py-3 text-[11px] font-semibold text-gray-600 min-w-[210px]">Customer Name</th>
-                {payload.months.map(month => (
-                  <th key={month.key} className="px-4 py-3 text-right text-[11px] font-semibold text-gray-600 min-w-[145px]">{month.label} Outstanding</th>
-                ))}
-                <th className="px-4 py-3 text-right text-[11px] font-semibold text-gray-600 min-w-[145px]">3-Month Total</th>
-                <th className="px-4 py-3 text-right text-[11px] font-semibold text-gray-600 min-w-[125px]">MoM Growth</th>
-                <th className="px-4 py-3 text-right text-[11px] font-semibold text-gray-600 min-w-[135px]">Average Pay Days</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr><td colSpan={payload.months.length + 4} className="px-4 py-10 text-center text-[12px] text-gray-400">Loading discounting data...</td></tr>
-              ) : visibleRows.length === 0 ? (
-                <tr><td colSpan={payload.months.length + 4} className="px-4 py-10 text-center text-[12px] text-gray-400">Select one or more customers from the dropdown to view their data.</td></tr>
-              ) : visibleRows.map(row => (
-                <tr key={row.customerId} className="border-b border-[#f0efe9] last:border-0 hover:bg-[#fbfaf7]">
-                  <td className="sticky left-0 z-[1] bg-white px-4 py-3 text-[12px] font-medium text-gray-800">{row.customerName}</td>
-                  {payload.months.map(month => (
-                    <td key={month.key} className="px-4 py-3 text-right text-[12px] tabular-nums text-gray-700">{money(row.outstandingByMonth?.[month.key])}</td>
-                  ))}
-                  <td className="px-4 py-3 text-right text-[12px] font-semibold tabular-nums text-gray-900">{money(row.last3MonthsTotal)}</td>
-                  <td className={`px-4 py-3 text-right text-[12px] font-semibold tabular-nums ${row.momGrowthPct === null ? 'text-gray-400' : Number(row.momGrowthPct) > 0 ? 'text-red-600' : Number(row.momGrowthPct) < 0 ? 'text-green-700' : 'text-gray-600'}`}>
-                    {growthLabel(row.momGrowthPct)}
-                  </td>
-                  <td className="px-4 py-3 text-right text-[12px] tabular-nums text-gray-700">
-                    {row.averagePayDays === null || row.averagePayDays === undefined ? 'Not in Excel' : `${Number(row.averagePayDays).toLocaleString('en-IN', { maximumFractionDigits: 1 })} days`}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            {!loading && visibleRows.length > 0 && (
-              <tfoot>
-                <tr className="bg-[#f7f6f2] border-t border-[#e8e5dc]">
-                  <td className="sticky left-0 bg-[#f7f6f2] px-4 py-3 text-[11px] font-bold text-gray-700">Total</td>
-                  {payload.months.map(month => (
-                    <td key={month.key} className="px-4 py-3 text-right text-[12px] font-bold tabular-nums text-gray-800">{money(visibleRows.reduce((sum, row) => sum + (Number(row.outstandingByMonth?.[month.key]) || 0), 0))}</td>
-                  ))}
-                  <td className="px-4 py-3 text-right text-[12px] font-bold tabular-nums text-gray-900">{money(visibleRows.reduce((sum, row) => sum + (Number(row.last3MonthsTotal) || 0), 0))}</td>
-                  <td className="px-4 py-3" />
-                  <td className="px-4 py-3" />
-                </tr>
-              </tfoot>
-            )}
-          </table>
-        </div>
-      </div>
+  return <div className="discounting-workspace discounting-grid-workspace">
+    {error && <div role="alert" className="forecast-inline-error">{error}</div>}
 
-      <p className="text-[10px] leading-relaxed text-gray-400">
-        Select customers using the searchable dropdown. Average Pay Days is read directly from the uploaded workbook in Master Data → Customer Avg Payment Date; customers without a matching Excel row show “Not in Excel”. Month-wise outstanding is based on current unpaid invoice balances grouped by invoice due month.
-      </p>
+    <div className="discounting-grid-toolbar">
+      <input
+        value={search}
+        onChange={event => setSearch(event.target.value)}
+        placeholder="Search company…"
+        aria-label="Search companies"
+        className="discounting-grid-search"
+        list="discounting-company-suggestions"
+      />
+      <datalist id="discounting-company-suggestions">{payload.rows.filter(row => !search || row.customerName.toLowerCase().includes(search.toLowerCase())).slice(0, 12).map(row => <option key={row.customerId} value={row.customerName}/>)}</datalist>
+      <select value={selectionFilter} onChange={event => setSelectionFilter(event.target.value)} aria-label="Filter company selection" className="discounting-grid-filter">
+        <option value="selected">Selected companies</option><option value="all">All companies</option>
+        <option value="selected">Selected only</option>
+        <option value="unselected">Not selected</option>
+      </select>
+      <button type="button" onClick={selectVisible} disabled={!visibleRows.length || savingSelection} className="discounting-grid-action">Select shown</button>
+      <button type="button" onClick={clearVisible} disabled={!visibleRows.length || savingSelection} className="discounting-grid-action secondary">Clear shown</button>
+      <button type="button" onClick={() => setEditMode(value => !value)} className="discounting-grid-action secondary">✏️ {editMode ? 'Stop editing' : 'Edit table'}</button>
+      {editMode && <button type="button" onClick={saveCellOverrides} disabled={savingCells} className="discounting-grid-action">{savingCells ? 'Saving…' : 'Save edits'}</button>}
+      <button type="button" onClick={load} disabled={loading} className="discounting-grid-action secondary">↻ Refresh</button>
+      <span className="discounting-grid-save-state">{savingSelection ? 'Saving…' : savedSelection ? `✓ Saved · ${selectedCount} selected` : 'Unsaved'}</span>
     </div>
-  );
+
+    <div className="discounting-grid-wrap">
+      <table className="discounting-grid-table">
+        <thead>
+          <tr>
+            <th className="discounting-check-head"><span className="sr-only">Select</span></th>
+            <th className="discounting-company-head">Company</th>
+            {monthColumns.map((month, index) => <th key={month.key} className="numeric-head">
+              <span>{['This month', 'Next month', 'Next to next month'][index]}</span>
+              <small>{month.label} outstanding</small>
+            </th>)}
+            <th className="numeric-head">Average Delay Days</th>
+            {FINANCE_COLUMNS.map(column => <th key={column} className={['AMT','OD Cost','Disc Cost','Profit on OD','INV Benefit','Profit on INVT'].includes(column) ? 'numeric-head' : ''}>{column}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {loading ? <tr><td colSpan={2 + monthColumns.length + 1 + FINANCE_COLUMNS.length} className="discounting-grid-empty">Loading company data…</td></tr>
+            : visibleRows.length === 0 ? <tr><td colSpan={2 + monthColumns.length + 1 + FINANCE_COLUMNS.length} className="discounting-grid-empty">{payload.rows.length ? (selectionFilter === 'selected' && selectedCustomerIds.length === 0 ? 'No companies selected. Search for a company and tick its checkbox to add it here.' : 'No companies match this search or selection filter.') : 'No company records are available.'}</td></tr>
+              : visibleRows.map(row => {
+                const amount = monthColumns.reduce((sum, month) => sum + Number(row.outstandingByMonth?.[month.key] || 0), 0);
+                const selected = selectedCustomerIds.includes(String(row.customerId));
+                return <tr key={row.customerId}>
+                  <td className="discounting-check-cell"><input type="checkbox" checked={selected} onChange={() => toggleCustomer(row.customerId)} aria-label={`Select ${row.customerName}`} /></td>
+                  <td className="discounting-company-cell" title={row.customerName}>{row.customerName}</td>
+                  {monthColumns.map(month => <td key={month.key} className="numeric-cell">{rupees(row.outstandingByMonth?.[month.key])}</td>)}
+                  <td className="numeric-cell discounting-days-cell" title={row.averageDelayDaysSource === 'default_15_days' ? '15-day fallback' : 'Customer average from payment-days master'}>
+                    {days(row.averageDelayDays ?? row.averagePayDays)}{row.averageDelayDaysSource === 'default_15_days' && <small>default</small>}
+                  </td>
+                  {FINANCE_COLUMNS.map((column, index) => {
+                    const defaultValue = column === 'AMT' ? amount : '';
+                    const value = cellOverrides[String(row.customerId)]?.[column] ?? defaultValue;
+                    return <td key={column} className="numeric-cell">{editMode ? <input aria-label={`${row.customerName} ${column}`} value={value} onChange={event => editCell(row.customerId, column, event.target.value)} className="discounting-cell-editor" /> : (value === '' ? '—' : value)}</td>;
+                  })}
+                </tr>;
+              })}
+        </tbody>
+        {!loading && visibleRows.length > 0 && <tfoot><tr>
+          <td/><td>Total</td>
+          {monthColumns.map(month => <td key={month.key} className="numeric-cell">{rupees(totalByMonth(month.key))}</td>)}
+          <td className="numeric-cell">—</td>
+          <td className="numeric-cell">—</td>
+          <td className="numeric-cell">{rupees(visibleRows.reduce((sum, row) => sum + monthColumns.reduce((rowSum, month) => rowSum + Number(row.outstandingByMonth?.[month.key] || 0), 0), 0))}</td>
+          {FINANCE_COLUMNS.slice(2).map(column => <td key={column}>—</td>)}
+        </tr></tfoot>}
+      </table>
+    </div>
+    <div className="discounting-grid-note">
+      Outstanding values are current unpaid balances grouped by invoice due month. Average Delay Days comes from the customer payment-days master. The provided workbook does not contain discount rates, delay/early-day inputs, OD costs, discount costs, profit figures or payment dates; these fields are intentionally left blank rather than estimated without approved formulas.
+    </div>
+  </div>;
 }

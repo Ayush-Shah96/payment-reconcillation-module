@@ -18,7 +18,7 @@ const TABS = [
         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>,
     },
     {
-        key: 'avg-payment-date', label: 'Customer Avg Payment Date', desc: 'Upload and review customer average payment delay days',
+        key: 'avg-payment-date', label: 'Customer Average Payment Days', desc: 'Upload and review average calendar days after invoice due date',
         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v14H4V6a1 1 0 011-1z"/></svg>,
     },
     {
@@ -932,9 +932,11 @@ function PeopleDirectoryTab() {
 function CustomerAveragePaymentDateTab() {
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState({});
+  const [mapping, setMapping] = useState({});
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
   const [search, setSearch] = useState('');
   const fileRef = useRef(null);
 
@@ -944,7 +946,7 @@ function CustomerAveragePaymentDateTab() {
       const res = await fetch('/api/master-data/customer-average-payment-days', { cache: 'no-store' });
       if (!res.ok) throw new Error('Unable to load imported payment-delay data');
       const data = await res.json();
-      setRows(data.rows || []); setMeta(data.meta || {});
+      setRows(data.rows || []); setMeta(data.meta || {}); setMapping(data.mapping || {});
     } catch (e) { setError(e.message || 'Unable to load data'); }
     finally { setLoading(false); }
   }, []);
@@ -952,21 +954,22 @@ function CustomerAveragePaymentDateTab() {
 
   async function upload(file) {
     if (!file) return;
-    setUploading(true); setError('');
+    setUploading(true); setError(''); setMessage('');
     try {
       const fd = new FormData(); fd.append('file', file);
       const res = await fetch('/api/master-data/customer-average-payment-days', { method: 'POST', body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Upload failed');
-      setRows(data.rows || []); setMeta(data.meta || {});
+      setRows(data.rows || []); setMeta(data.meta || {}); setMapping(data.mapping || {});
+      setMessage(`${data.message || 'Customer payment days imported.'} ${Number(data.restampedInvoices || 0).toLocaleString('en-IN')} latest-upload invoice(s) restamped.`);
     } catch (e) { setError(e.message || 'Upload failed'); }
     finally { setUploading(false); if (fileRef.current) fileRef.current.value = ''; }
   }
   const filtered = rows.filter(r => String(r.customerName || '').toLowerCase().includes(search.toLowerCase()));
   return <div className="flex flex-col gap-3 min-h-0 flex-1 bg-white border border-[#e0ddd4] rounded-xl p-4 overflow-hidden">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h3 className="text-[13px] font-semibold text-gray-900">Customer – Average Payment Date</h3>
-        <p className="text-[11px] text-gray-500 mt-1">Upload a spreadsheet with Customer and average days-to-pay columns.</p></div>
+      <div><h3 className="text-[13px] font-semibold text-gray-900">Customer – Average Payment Days</h3>
+        <p className="text-[11px] text-gray-500 mt-1">Upload each customer's average number of calendar days after the invoice due date that payment is normally received.</p></div>
       <div className="flex gap-2">
         <input ref={fileRef} type="file" accept=".xlsx,.xls,.xlsm,.csv" className="hidden" onChange={e => upload(e.target.files?.[0])}/>
         <button onClick={() => fileRef.current?.click()} disabled={uploading} className="px-3 py-2 rounded-lg bg-[#1b4f99] text-white text-[12px] disabled:opacity-50">{uploading ? 'Uploading…' : 'Upload Excel / CSV'}</button>
@@ -974,14 +977,19 @@ function CustomerAveragePaymentDateTab() {
       </div>
     </div>
     {error && <p className="text-[12px] text-red-600 bg-red-50 p-2 rounded">{error}</p>}
+    {message && <p role="status" className="text-[12px] text-green-800 bg-green-50 border border-green-100 p-2 rounded">{message}</p>}
     <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500">
       <span>{rows.length} customer records · {meta.duplicateCount || 0} duplicate names · {meta.skippedRows || 0} skipped rows · {meta.uploadedAt ? `Updated ${new Date(meta.uploadedAt).toLocaleString()}` : 'No upload yet'}</span>
       <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search customer..." className="w-56 px-3 py-1.5 border border-[#e0ddd4] rounded-lg text-[12px]"/>
     </div>
+    {(mapping.customersInDatabase != null) && <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2 text-[11px] leading-5 text-blue-900">
+      Customer-ID matching: <strong>{mapping.customersMatchedToExcel || 0}</strong> matched to Excel · <strong>{mapping.customersUsingDefault || 0}</strong> use the {mapping.defaultDelayDays || 15}-day fallback · <strong>{mapping.customersWithConflictingExcelRows || 0}</strong> have conflicting duplicate Excel values · <strong>{mapping.customersWithAmbiguousDatabaseNames || 0}</strong> have ambiguous database names.
+      Conflicting or ambiguous names are not guessed; they use the fallback until the master data is corrected.
+    </div>}
     <div className="overflow-auto border border-[#e0ddd4] rounded-lg flex-1">
       <table className="w-full text-[12px]">
         <thead className="sticky top-0 bg-[#f7f6f2]"><tr>
-          <th className="text-left px-3 py-2">Customer</th><th className="text-right px-3 py-2">Avg days-to-pay on same receipts (Receipt − Invoice date)</th>
+          <th className="text-left px-3 py-2">Customer</th><th className="text-right px-3 py-2">Average days after invoice due date</th>
         </tr></thead>
         <tbody className="divide-y divide-gray-100">
           {loading ? <tr><td colSpan={2} className="text-center py-8 text-gray-400">Loading…</td></tr> :
