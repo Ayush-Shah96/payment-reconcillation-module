@@ -42,6 +42,19 @@ async def lifespan(app: FastAPI):
     # so multiple Uvicorn workers cannot race through ALTER TABLE statements.
     with engine.begin() as connection:
         ensure_reconciliation_schema(connection)
+    # Forecast engine schema + one-time backfill of frozen Collected (idempotent, advisory-locked).
+    from sqlalchemy import text as _text
+    from infrastructure.database.session import SessionLocal
+    from apps.analytics.outstanding_ledger import ensure_ledger, backfill_collected
+    try:
+        with SessionLocal() as _db:
+            _db.execute(_text("SELECT pg_advisory_xact_lock(724001)"))
+            ensure_ledger(_db)
+            backfill_collected(_db)
+            _db.commit()
+    except Exception:  # never block API start-up on the forecast backfill
+        import logging
+        logging.getLogger(__name__).exception("Forecast engine start-up check failed")
     yield
 
 app = FastAPI(

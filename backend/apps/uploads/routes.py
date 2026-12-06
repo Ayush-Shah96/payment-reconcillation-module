@@ -504,6 +504,13 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     seen_customer_ids: set[str] = set()
     seen_invoice_numbers: dict[str, set[str]] = {}
     ledger_lines: list[dict[str, Any]] = []  # one entry per accepted row, for the daily outstanding ledger
+    # Guard against mis-keyed amounts (e.g. a x1000 typo): a single invoice above this cap is rejected
+    # and reported instead of silently entering Outstanding (and later being "collected" when corrected).
+    try:
+        _cap_row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=\'upload_max_invoice_amount\' LIMIT 1')
+        max_invoice_amount = Decimal(str(_json(_cap_row.get("value"), None) if _cap_row else "")) if _cap_row else Decimal("500000000")
+    except Exception:
+        max_invoice_amount = Decimal("500000000")  # Rs 50 crore default
     # Cache lookups for the duration of this upload. Large exports often contain
     # hundreds of invoices for the same customer; querying Customer and Invoice
     # separately for every row made the importer perform thousands of redundant
@@ -558,6 +565,12 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             else:
                 outstanding = invoice_amount
             outstanding = max(Decimal("0"), outstanding) if abs(outstanding) <= Decimal("0.004") else outstanding
+            if max_invoice_amount > 0 and (abs(outstanding) > max_invoice_amount or abs(invoice_amount) > max_invoice_amount):
+                # Treat the invoice as "seen" so a rejected row is never inferred as paid.
+                seen_customer_ids.add(cid)
+                seen_invoice_numbers.setdefault(cid, set()).add(invoice_number.lower())
+                raise ValueError(f"Amount {outstanding} for invoice {invoice_number} exceeds the sanity cap {max_invoice_amount}; "
+                                 "row rejected (fix the source amount or raise AppSetting upload_max_invoice_amount)")
             due_date = _parse_date(row.get(col_due_date)) if col_due_date else None
             invoice_date = _parse_date(row.get(col_invoice_date)) if col_invoice_date else None
             try:

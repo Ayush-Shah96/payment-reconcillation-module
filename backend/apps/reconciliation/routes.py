@@ -165,6 +165,8 @@ def _release_allocation(db, row) -> None:
         return
     payment = _one(db, 'SELECT "invoiceId" AS iid, amount FROM public."Payment" WHERE id=:id', {"id": row["allocatedPaymentId"]})
     if payment:
+        from apps.analytics.outstanding_ledger import remove_manual_collection
+        remove_manual_collection(db, str(row["allocatedPaymentId"]))
         db.execute(text('DELETE FROM public."Payment" WHERE id=:id'), {"id": row["allocatedPaymentId"]})
         inv = _one(db, 'SELECT id, "customerId" AS cid, "invoiceAmount" AS amount, "outstandingAmount" AS outstanding FROM public."Invoice" WHERE id=:id',
                    {"id": payment["iid"]})
@@ -362,6 +364,8 @@ def mark_payment(receipt_id: str, body: dict, db: Session = Depends(get_db), use
             VALUES (:id,:amount,:date,CAST('MANUAL' AS public."PaymentSource"),:note,now(),:iid)'''),
                {"id": pid, "amount": applied, "date": row["rdate"], "note": f"Reconciled receipt {receipt_id}", "iid": inv["id"]})
     _set_invoice_outstanding(db, inv["id"], row["cid"], outstanding - applied)
+    from apps.analytics.outstanding_ledger import book_manual_collection
+    book_manual_collection(db, pid, str(inv["id"]), applied, row["rdate"])
     db.execute(text('INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId") VALUES (:id,\'PAYMENT_RECORDED\',:d,now(),:iid)'),
                {"id": _id(), "d": f"Payment {applied} marked from bank receipt {receipt_id}", "iid": inv["id"]})
     db.execute(text(f'''UPDATE {TABLE} SET status='APPROVED', "allocatedInvoiceNumber"=:num, "allocatedAmount"=:applied,
@@ -428,6 +432,9 @@ def edit_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), use
         db.execute(text('''UPDATE public."Payment" SET amount=:amount, "paymentDate"=:payment_date, note=:note
             WHERE id=:id'''), {"amount": allocated_amount, "payment_date": receipt_date, "note": note, "id": payment["id"]})
         _set_invoice_outstanding(db, payment["invoice_id"], payment["customer_id"], new_outstanding)
+        from apps.analytics.outstanding_ledger import book_manual_collection, remove_manual_collection
+        remove_manual_collection(db, str(payment["id"]))
+        book_manual_collection(db, str(payment["id"]), str(payment["invoice_id"]), allocated_amount, receipt_date)
         db.execute(text(f'''UPDATE {TABLE} SET amount=:amount, "receiptDate"=:receipt_date,
             "allocatedAmount"=:allocated_amount WHERE id=:id'''),
             {"amount": receipt_amount, "receipt_date": receipt_date, "allocated_amount": allocated_amount, "id": receipt_id})

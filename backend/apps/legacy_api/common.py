@@ -47,7 +47,7 @@ EXPECTED_TABLES = {
 # unexpected tables by health/readiness checks.
 OPTIONAL_TABLES = {
     "CollectionsCollectedSnapshot", "CollectionsForecastLine",
-    "CollectionsForecastMonth", "CollectionsForecastRun", "OutstandingLedger",
+    "CollectionsForecastMonth", "CollectionsForecastRun", "OutstandingLedger", "CollectionsCollectedEntry",
     "PaymentReceipt",
 }
 

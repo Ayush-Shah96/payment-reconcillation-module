@@ -55,8 +55,15 @@ def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_requ
     db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
         VALUES (:id,:amount,:date,CAST(:source AS public."PaymentSource"),:note,now(),:iid)'''),
         {"id":pid,"amount":amount,"date":payment_date,"source":body.get("source") or "MANUAL","note":body.get("note"),"iid":iid})
-    paid_total=_one(db,'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:id',{"id":iid})["total"]
-    remaining=max(Decimal("0"),Decimal(str(inv["invoiceAmount"] or 0))-Decimal(str(paid_total or 0)))
+    # Outstanding Excel is primary: reduce the CURRENT outstanding by the manual amount (do not rebuild it
+    # from invoiceAmount - payments, which would undo earlier upload corrections).
+    remaining=max(Decimal("0"),Decimal(str(inv["outstandingAmount"] or 0))-amount)
+    if (body.get("source") or "MANUAL")=="MANUAL":
+        # Freeze this manual collection on the date entered; the next upload nets it off (no double count).
+        from datetime import date as _date
+        from apps.analytics.outstanding_ledger import book_manual_collection
+        booked_on=payment_date if isinstance(payment_date,_date) else _date.fromisoformat(str(payment_date)[:10])
+        book_manual_collection(db,pid,str(iid),min(amount,Decimal(str(inv["outstandingAmount"] or 0))),booked_on)
     db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":remaining,"paid":remaining<=0,"id":iid})
     db.execute(text('INSERT INTO public."InvoiceAudit" (id,event,description,"createdAt","invoiceId") VALUES (:id,\'PAYMENT_RECORDED\',:d,now(),:iid)'),{"id":_id(),"d":f"Payment {amount} recorded","iid":iid})
     db.execute(text('INSERT INTO public."Action" (id,type,status,description,"createdAt","updatedAt","customerId","performedById") VALUES (:id,\'PAYMENT_RECORDED\',\'DONE\',:description,now(),now(),:cid,:uid)'),{"id":_id(),"description":f"Payment of {amount} recorded for invoice {inv['invoiceNumber']}","cid":inv["customerId"],"uid":user["id"]})
@@ -75,14 +82,15 @@ async def delete_payments(request: Request, db: Session = Depends(get_db), user=
             ids=[]
     ids=[str(x) for x in ids if x]
     if not ids: raise HTTPException(400,"Missing ids")
-    rows=_rows(db,'SELECT p.id,p.amount,p."invoiceId" AS iid,i."customerId" AS cid FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" WHERE p.id=ANY(:ids)',{"ids":ids})
+    rows=_rows(db,'SELECT p.id,p.amount,p."invoiceId" AS iid,i."customerId" AS cid,i."invoiceAmount" AS inv_amount,i."outstandingAmount" AS inv_out FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" WHERE p.id=ANY(:ids)',{"ids":ids})
     if not rows: raise HTTPException(404,"No payments found")
     if any(not _invoice_visible(db, user, str(p["iid"])) for p in rows): raise HTTPException(404,"Payment not found")
     for p in rows:
         db.execute(text('DELETE FROM public."Payment" WHERE id=:id'),{"id":p["id"]})
-        sums=_one(db,'SELECT COALESCE(SUM(amount),0) AS n FROM public."Payment" WHERE "invoiceId"=:iid',{"iid":p["iid"]})
-        inv=_one(db,'SELECT "invoiceAmount" AS amount FROM public."Invoice" WHERE id=:iid',{"iid":p["iid"]})
-        outstanding=max(Decimal("0"),Decimal(str(inv["amount"] or 0))-Decimal(str(sums["n"] or 0)))
+        from apps.analytics.outstanding_ledger import remove_manual_collection
+        remove_manual_collection(db,str(p["id"]))
+        cur=_one(db,'SELECT "invoiceAmount" AS amount,"outstandingAmount" AS out FROM public."Invoice" WHERE id=:iid',{"iid":p["iid"]})
+        outstanding=min(Decimal(str(cur["amount"] or 0)),Decimal(str(cur["out"] or 0))+Decimal(str(p["amount"] or 0)))
         db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=:v,"isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),{"v":outstanding,"paid":outstanding<=0,"id":p["iid"]})
         remaining_customer = _one(db, 'SELECT COUNT(*) FILTER (WHERE "isPaid"=false) AS n FROM public."Invoice" WHERE "customerId"=:cid', {"cid": p["cid"]})
         db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:id'), {"paid": int(remaining_customer["n"] or 0) == 0, "id": p["cid"]})

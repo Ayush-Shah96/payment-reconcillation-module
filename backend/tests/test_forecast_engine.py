@@ -77,65 +77,90 @@ def daily(headers=ADMIN, month="2026-11"):
 days = daily()
 def day(n): return days[f"2026-11-{n:02d}"]
 check("Nov 1 due (upload, nothing due)", day(1)["dueAmount"], 0)
-with eng.connect() as _c:
-    _rec = _c.execute(text("""SELECT COALESCE(SUM(amount),0) FROM public."Payment" WHERE source='SNAPSHOT_INFERRED' AND "paymentDate"::date = DATE '2026-11-01'""")).scalar()
-check("Nov 1 collected = recorded payments that day (no earlier upload)", day(1)["collectedAmount"], round(float(_rec)) if float(_rec) else 0)
+check("Nov 1 collected = None (first upload, no comparison base)", day(1)["collectedAmount"], None)
+check("Nov 1 forecast = None (no earlier upload)", day(1)["forecastAmount"], None)
 check("Nov 2 collected = A 1000 + B fell 200", day(2)["collectedAmount"], 1200)
-check("Nov 2 forecast = F expected today", day(2)["forecastAmount"], 400)
+check("Nov 2 forecast = 0 (F was already late at the first upload = baseline, not dumped)", day(2)["forecastAmount"], 0)
 check("Nov 3 due = D 800 due that day", day(3)["dueAmount"], 800)
 check("Nov 3 collected = B 300 disappeared", day(3)["collectedAmount"], 300)
-check("Nov 3 forecast = 0 (F was forecast once, on 2 Nov, when it first became late)", day(3)["forecastAmount"], 0)
-check("Nov 4 due is an estimate (no upload that day)", day(4)["dueEstimated"], True)
-check("Nov 4 forecast = 0 (F is not forecast again)", day(4)["forecastAmount"], 0)
-check("Nov 15 forecast (E is due 30 Nov, not 15)", day(15)["forecastAmount"], 0)
+check("Nov 4 due = None (no upload, nothing estimated)", day(4)["dueAmount"], None)
+check("Nov 4 collected = None (no data, not 0)", day(4)["collectedAmount"], None)
 check("Nov 18 forecast = Beta 800 (3 Nov due + 15-day default)", day(18)["forecastAmount"], 800)
 check("Nov 30 forecast = E 700 (20 Nov + 10 days)", day(30)["forecastAmount"], 700)
-check("Nov 1 forecast rebuilt from database (F first became late on 31 Oct, so none on 1 Nov)", day(1)["forecastAmount"], 0)
-check("Nov 1 forecast flagged as an estimate", day(1)["forecastEstimated"], True)
 
 mon = client.get("/api/analytics/forecast", headers=ADMIN).json()["rows"]
 nov = next(r for r in mon if r["month"] == "Nov 26")
-check("Monthly Nov Due = sum of daily Due", nov["outstanding"], round(sum(d["dueAmount"] or 0 for k, d in days.items() if k.startswith("2026-11"))))
 check("Monthly Nov Collected = sum of daily Collected", nov["collected"], round(sum(d["collectedAmount"] or 0 for k, d in days.items() if k.startswith("2026-11"))))
 check("Monthly Nov Forecast = sum of daily Forecast", nov["forecast"], round(sum(d["forecastAmount"] or 0 for k, d in days.items() if k.startswith("2026-11"))))
 
-# Reads must not write.
 def counts():
     with eng.connect() as c:
         return tuple(c.execute(text(q)).scalar() for q in [
             'SELECT count(*) FROM public."OutstandingLedger"', 'SELECT count(*) FROM public."Payment"',
             'SELECT count(*) FROM public."Invoice"', 'SELECT count(*) FROM public."AppSetting"',
-            'SELECT count(*) FROM public."CollectionsForecastRun"'])
+            'SELECT count(*) FROM public."CollectionsCollectedEntry"'])
 before = counts()
 for _ in range(3):
     daily(); client.get("/api/analytics/forecast", headers=ADMIN)
+    client.get("/api/forecast/day?date=2026-11-02", headers=ADMIN)
 check("reads do not write (rows unchanged)", counts(), before)
 
-# Salesman scope: Meena only sees Beta Foods, which uses the 15-day fallback; Due and Collected remain scoped to her invoice.
 md = daily(headers=MEENA)
 check("Meena Nov 2 collected = 0 (her invoice unchanged)", md["2026-11-02"]["collectedAmount"], 0)
 check("Meena Nov 3 due = 800", md["2026-11-03"]["dueAmount"], 800)
-check("Meena Nov 3 collected = 0 (Beta still open)", md["2026-11-03"]["collectedAmount"], 0)
-check("Meena Nov 4 forecast = 0 (Beta expected payment date has not arrived)", md["2026-11-04"]["forecastAmount"], 0)
 check("Meena Nov 18 forecast = Beta 800 using 15-day fallback", md["2026-11-18"]["forecastAmount"], 800)
 
-# Re-upload of 3 Nov without E: replaces that day only.
+# Re-upload of 3 Nov without E replaces that day only.
 s3b, _ = outstanding_day("2026-11-03", [
     (D_[0], D_[1], 800, 800, "2026-11-03", "Meena"), (F[0], F[1], 400, 400, "2026-10-20", "Ravi")])
 check("re-upload same date ok", s3b, 200)
-with eng.connect() as c:
-    n3 = c.execute(text('SELECT count(*) FROM public."OutstandingLedger" WHERE "asOn"=\'2026-11-03\'')).scalar()
-check("re-upload replaces that day only (2 invoices left)", n3, 2)
 days = daily()
 check("after re-upload Nov 30 forecast = 0 (E gone)", day(30)["forecastAmount"], 0)
 check("after re-upload Nov 3 collected still 300", day(3)["collectedAmount"], 300)
 
-# Excel change: applies to the latest upload (Nov 3) only.
+# Excel change applies to the latest upload only; frozen days stay.
 f = xlsx(["Customer Name", "Average delay Date (time taken to pay after due date)"], [["Alpha Traders", 20]])
 r = client.post("/api/master-data/customer-average-payment-days", files={"file": ("avg2.xlsx", f, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}, headers=ADMIN)
 check("Excel update ok", r.status_code, 200)
 days = daily()
-check("after Excel change Nov 9 forecast = F (400 due 20 days after 20 Oct)", day(9)["forecastAmount"], 400)
-check("Nov 1 due unchanged by Excel change", day(1)["dueAmount"], 0)
+check("after Excel change Nov 9 forecast = F 400 (20 Oct + 20 days)", day(9)["forecastAmount"], 400)
 check("Nov 2 collected unchanged by Excel change", day(2)["collectedAmount"], 1200)
+check("Nov 3 due unchanged by Excel change", day(3)["dueAmount"], 800)
+
+# ---- Manual payment (Payments tab) is booked on its date and not double counted by the next upload.
+with eng.connect() as c:
+    d_id = c.execute(text("""SELECT i.id FROM public."Invoice" i WHERE i."invoiceNumber"='INV-D'""")).scalar()
+r = client.post("/api/payments", json={"invoiceId": d_id, "amount": 300, "paymentDate": "2026-11-04"}, headers=ADMIN)
+check("manual payment ok", r.status_code, 200)
+pay_id = r.json().get("id")
+days = daily()
+check("Nov 4 collected = 300 manual", day(4)["collectedAmount"], 300)
+check("Meena sees her manual collection Nov 4", daily(headers=MEENA)["2026-11-04"]["collectedAmount"], 300)
+with eng.connect() as c:
+    out = c.execute(text('SELECT "outstandingAmount" FROM public."Invoice" WHERE id=:i'), {"i": d_id}).scalar()
+check("manual payment reduces CURRENT outstanding (800-300)", float(out), 500.0)
+s5, _ = outstanding_day("2026-11-05", [(D_[0], D_[1], 800, 500, "2026-11-03", "Meena"), (F[0], F[1], 400, 400, "2026-10-20", "Ravi")])
+check("Nov 5 upload ok", s5, 200)
+days = daily()
+check("Nov 5 collected = 0 (upload reduction 300 already booked manually: no double count)", day(5)["collectedAmount"], 0)
+# delete of the manual payment removes the frozen entry and restores outstanding
+r = client.request("DELETE", f"/api/payments?id={pay_id}", headers=ADMIN)
+check("manual payment delete ok", r.status_code, 200)
+days = daily()
+check("Nov 4 collected back to None after delete", day(4)["collectedAmount"], None)
+
+# ---- Guards
+s6, m6 = outstanding_day("2026-11-06", [(D_[0], D_[1], 800, 500, "2026-11-03", "Meena"), (F[0], F[1], 400, 400, "2026-10-20", "Ravi"),
+    ("Gamma Dyes", "INV-G", 20000000, 20000000, "2026-12-01", "Ravi"),
+    ("Typo Chem", "INV-T", 9000000000, 9000000000, "2026-12-01", "Ravi")])
+check("Nov 6 upload ok (outlier row rejected, not fatal)", s6, 200)
+check("outlier amount row rejected and reported", (m6.get("failed"), "sanity cap" in json.dumps(m6.get("reasons"))), (1, True))
+s7, _ = outstanding_day("2026-11-07", [(D_[0], D_[1], 800, 500, "2026-11-03", "Meena"), (F[0], F[1], 400, 400, "2026-10-20", "Ravi")])
+check("Nov 7 upload ok", s7, 200)
+days = daily()
+check("Nov 7 collected = 0: Rs 2 crore invoice seen once then gone is quarantined, not collected", day(7)["collectedAmount"], 0)
+with eng.connect() as c:
+    q = c.execute(text("""SELECT count(*), COALESCE(sum(amount),0) FROM public."CollectionsCollectedEntry" WHERE kind='QUARANTINED'""")).one()
+check("quarantine entry recorded", (q[0], float(q[1])), (1, 20000000.0))
 print(f"\n{sum(results)}/{len(results)} checks passed")
+raise SystemExit(0 if all(results) else 1)
