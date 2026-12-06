@@ -206,7 +206,7 @@ export default function CreditLimitPage() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+      <div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 gap-2">
         {[
             { label: 'Total Customers', value: customers.length.toString(), color: 'text-gray-700', border: 'border-l-gray-400', f: 'all' },
             { label: 'Limit Exceeded', value: exceededCount.toString(), color: 'text-red-700', border: 'border-l-red-500', f: 'exceeded' },

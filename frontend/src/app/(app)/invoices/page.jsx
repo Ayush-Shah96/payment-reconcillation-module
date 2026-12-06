@@ -131,12 +131,12 @@ export default function InvoicesPage() {
     }
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Summary bar */}
-      {loading && invoices.length === 0 ? (<div className="grid grid-cols-3 gap-3">
+      {loading && invoices.length === 0 ? (<div className="kpi-scroll-row grid grid-cols-3 gap-3">
           {Array.from({ length: 3 }).map((_, i) => (<div key={i} className="bg-white border border-gray-200 border-l-4 border-l-gray-300 rounded-lg px-4 py-3 animate-pulse">
               <div className="h-2.5 bg-gray-200 rounded w-16 mb-2"/>
               <div className="h-4 bg-gray-200 rounded w-20"/>
             </div>))}
-        </div>) : (<div className="grid grid-cols-3 gap-3">
+        </div>) : (<div className="kpi-scroll-row grid grid-cols-3 gap-3">
           {[
                 { label: 'Total Invoices', value: total.toString(), cls: 'text-gray-800', border: 'border-l-gray-400', filter: '' },
                 { label: 'Overdue', value: overdueCount.toString(), cls: 'text-red-600', border: 'border-l-red-500', filter: 'overdue' },

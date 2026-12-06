@@ -163,7 +163,7 @@ function DsoChart({ data }) {
             </g>))}
         </svg>
       </div>
-      <div className="mt-8 grid grid-cols-3 gap-2">
+      <div className="kpi-scroll-row mt-8 grid grid-cols-3 gap-2">
         {[
             { label: 'Latest DSO', value: `${displayed[displayed.length - 1]?.dso ?? '—'}d` },
             { label: 'Trend', value: displayed.length >= 2 ? (displayed[displayed.length - 1].dso < displayed[0].dso ? '↓ Improving' : displayed[displayed.length - 1].dso > displayed[0].dso ? '↑ Worsening' : '→ Stable') : '—' },

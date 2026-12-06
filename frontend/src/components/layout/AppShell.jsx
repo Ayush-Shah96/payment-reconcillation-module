@@ -117,7 +117,7 @@ export function AppShell({ children }) {
     </aside>
 
     <div className="enterprise-main">
-      <button className="enterprise-mobile-toggle" onClick={() => setMobileOpen(true)} aria-label="Open navigation"><Icon d="M4 6h16M4 12h16M4 18h16" size={20}/></button>
+      <button className={`enterprise-mobile-toggle${pathname === '/forecast' ? ' forecast-mobile-menu' : ''}`} onClick={() => setMobileOpen(true)} aria-label="Open navigation"><Icon d="M4 6h16M4 12h16M4 18h16" size={20}/></button>
       <main className="app-main enterprise-content">
         {!tabAccessLoaded ? <div className="enterprise-state">Checking your section access…</div>
           : routeAccessDenied ? <div className="enterprise-access-card"><div className="enterprise-access-icon"><Icon d="M12 9v4m0 4h.01M5.5 20h13a2 2 0 0 0 1.7-3L13.7 5.8a2 2 0 0 0-3.4 0L3.8 17a2 2 0 0 0 1.7 3Z" size={24}/></div><h2>Access not assigned</h2><p>Your account does not have permission to open this section. Contact your administrator to request access.</p>{fallback && <Link href={fallback.href} className="enterprise-primary-link">Open {fallback.label}</Link>}</div>

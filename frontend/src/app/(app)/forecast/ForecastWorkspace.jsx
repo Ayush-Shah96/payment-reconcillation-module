@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
 
 function localMonth() {
@@ -118,6 +118,92 @@ export default function ForecastWorkspace() {
   const [monthlyRows, setMonthlyRows] = useState([]);
   const [monthlyLoading, setMonthlyLoading] = useState(false);
   const [monthlyError, setMonthlyError] = useState('');
+  const calendarRef = useRef(null);
+  const [calendarFullscreen, setCalendarFullscreen] = useState(false);
+  const [autoLandscape, setAutoLandscape] = useState(false);
+  const [autoLandscapeDismissed, setAutoLandscapeDismissed] = useState(false);
+  const [landscapeFallback, setLandscapeFallback] = useState(false);
+  const calendarExpanded = autoLandscape;
+
+  const openLandscapeCalendar = useCallback(async () => {
+    const element = calendarRef.current;
+    if (!element) return;
+    let enteredFullscreen = false;
+    try {
+      if (element.requestFullscreen) {
+        await element.requestFullscreen();
+        enteredFullscreen = true;
+      }
+    } catch (_) {
+      // Use the fixed-position fallback below when browser fullscreen is blocked.
+    }
+    let orientationLocked = false;
+    try {
+      if (window.screen?.orientation?.lock) {
+        await window.screen.orientation.lock('landscape');
+        orientationLocked = true;
+      }
+    } catch (_) {
+      // Orientation locking is not supported by every mobile browser.
+    }
+    setCalendarFullscreen(true);
+    setLandscapeFallback(!enteredFullscreen || !orientationLocked);
+  }, []);
+
+  const closeLandscapeCalendar = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+    } catch (_) {}
+    try { window.screen?.orientation?.unlock?.(); } catch (_) {}
+    setCalendarFullscreen(false);
+    setLandscapeFallback(false);
+    setAutoLandscapeDismissed(true);
+    setAutoLandscape(false);
+  }, []);
+
+  // Forecast is a calendar-first experience on phones: enter the compact
+  // calendar-only layout immediately on route entry, regardless of orientation.
+  // Native orientation locking is best-effort; browsers may require an installed
+  // PWA and/or a user gesture, so the responsive layout remains the fallback.
+  useEffect(() => {
+    const mobileQuery = window.matchMedia('(max-width: 767px)');
+    const syncMobileForecast = () => {
+      const isMobile = mobileQuery.matches;
+      setAutoLandscape(isMobile && view === 'calendar');
+      setLandscapeFallback(isMobile && window.matchMedia('(orientation: portrait)').matches);
+      if (isMobile && view === 'calendar') {
+        try { window.screen?.orientation?.lock?.('landscape')?.catch?.(() => {}); } catch (_) {}
+      } else {
+        try { window.screen?.orientation?.unlock?.(); } catch (_) {}
+      }
+    };
+    syncMobileForecast();
+    mobileQuery.addEventListener?.('change', syncMobileForecast);
+    window.addEventListener('resize', syncMobileForecast, { passive: true });
+    window.addEventListener('orientationchange', syncMobileForecast, { passive: true });
+    window.screen?.orientation?.addEventListener?.('change', syncMobileForecast);
+    return () => {
+      mobileQuery.removeEventListener?.('change', syncMobileForecast);
+      window.removeEventListener('resize', syncMobileForecast);
+      window.removeEventListener('orientationchange', syncMobileForecast);
+      window.screen?.orientation?.removeEventListener?.('change', syncMobileForecast);
+    };
+  }, [view]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const active = document.fullscreenElement === calendarRef.current;
+      if (!active) {
+        try { window.screen?.orientation?.unlock?.(); } catch (_) {}
+        setCalendarFullscreen(false);
+        setLandscapeFallback(false);
+      } else {
+        setCalendarFullscreen(true);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -260,7 +346,7 @@ export default function ForecastWorkspace() {
   const modes = [{ key: 'calendar', label: 'Daily Calendar' }, { key: 'weekly', label: 'Weekly' }, { key: 'monthly', label: 'Monthly' }];
   const chartData = view === 'weekly' ? weeklyRows : monthlyRows;
 
-  return <div className="forecast-calendar-workspace">
+  return <div ref={calendarRef} className={`forecast-calendar-workspace${calendarExpanded ? ' is-calendar-fullscreen' : ''}${autoLandscape ? ' is-auto-landscape' : ''}${landscapeFallback ? ' is-landscape-fallback' : ''}`}>
     <div className="forecast-workspace-toolbar">
       <div className="forecast-view-tabs" role="tablist" aria-label="Forecast view">
         {modes.map(mode => <button type="button" role="tab" aria-selected={view === mode.key} className={view === mode.key ? 'is-active' : ''} key={mode.key} onClick={() => setView(mode.key)}>{mode.label}</button>)}
@@ -274,6 +360,7 @@ export default function ForecastWorkspace() {
             <strong>{monthLabel(month)}</strong>
             <button type="button" onClick={() => setMonth(value => shiftMonth(value, 1))} aria-label="Next month">›</button>
           </div>
+          
         </> : <span className="forecast-period-caption">Historical and projected months</span>}
       </div>
     </div>

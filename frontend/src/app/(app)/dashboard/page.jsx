@@ -664,7 +664,7 @@ export default function DashboardPage() {
     const hasActiveFilters = !!(appliedAging || appliedDueTill || appliedAmtMin || appliedAmtMax || appliedStatusFilter || appliedShowSnoozed || appliedOdMin || appliedOdMax || appliedInvDateFrom || appliedInvDateTo || appliedDueDateFrom || appliedInvAmtMin || appliedInvAmtMax || appliedInvNum || appliedPayStatus !== 'all' || appliedCustomerEmail || appliedCustomerPhone || appliedSalesmanIds.length > 0 || appliedSrepId);
     if (loading)
         return (<div className="p-4 md:p-6 space-y-4">
-      <div className="grid grid-cols-4 gap-3">
+      <div className="kpi-scroll-row grid grid-cols-4 gap-3">
         {Array.from({ length: 4 }).map((_, i) => (<div key={i} className="bg-white border border-[#e0ddd4] rounded-lg px-4 py-3 animate-pulse">
             <div className="h-3 bg-gray-200 rounded w-16 mb-2"/>
             <div className="h-5 bg-gray-200 rounded w-24"/>
@@ -686,7 +686,7 @@ export default function DashboardPage() {
       <div className="p-3 md:p-4 flex flex-col gap-2.5 bg-[#f4f3ef] h-full">
           {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{loadError} <button onClick={loadData} className="ml-2 underline font-semibold">Retry</button></div>}
           {/* ── Stats Row ── */}
-          {stats && (<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
+          {stats && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
               <StatCard label="Total Outstanding" value={formatCurrency(stats.totalOutstanding)} sub={`${stats.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); }} active={false}/>
               <StatCard label="Total Overdue" value={formatCurrency(stats.totalOverdue)} sub={`${stats.overdueCustomers} customers`} borderClass="border-l-red-500" valueClass="text-red-600" onClick={() => handleStatClick('overdue')} active={statusFilter === 'overdue'}/>
               <StatCard label="Not Yet Due" value={formatCurrency(stats.notYetDue)} sub={`${stats.countNotYetDue} invoices`} borderClass="border-l-green-500" valueClass="text-green-700" onClick={() => handleStatClick('not-due')} active={aging === 'not-due'}/>

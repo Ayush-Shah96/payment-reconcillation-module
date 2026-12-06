@@ -53,19 +53,19 @@ export default function SettingsPage() {
         setTimeout(() => setSaved(false), 2000);
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
-    return (<div className="flex h-full overflow-hidden">
+    return (<div className="flex h-full overflow-hidden settings-workspace">
       {/* Settings tabs — horizontal navigation */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="shrink-0 border-b border-slate-200 bg-white px-4 md:px-6 py-3">
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
-            {filteredTabs.map((t) => (<button key={t.key} role="tab" aria-selected={activeTab === t.key} onClick={() => handleTabChange(t.key)} className={`inline-flex items-center whitespace-nowrap rounded-xl border px-4 py-2.5 text-[12px] font-semibold transition-all ${activeTab === t.key ? 'border-[#00072D] bg-[#00072D] text-white shadow-sm' : 'border-slate-200 bg-[#f8fafc] text-slate-600 hover:border-slate-300 hover:bg-white hover:text-[#00072D]'}`}>
+        <div className="settings-tabs-bar shrink-0 border-b border-slate-200 bg-white px-4 md:px-6 py-3">
+          <div className="settings-tabs-list flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
+            {filteredTabs.map((t) => (<button key={t.key} role="tab" aria-selected={activeTab === t.key} onClick={() => handleTabChange(t.key)} className={`settings-tab-button inline-flex items-center whitespace-nowrap rounded-xl border px-4 py-2.5 text-[12px] font-semibold transition-all ${activeTab === t.key ? 'border-[#00072D] bg-[#00072D] text-white shadow-sm' : 'border-slate-200 bg-[#f8fafc] text-slate-600 hover:border-slate-300 hover:bg-white hover:text-[#00072D]'}`}>
               {t.label}
             </button>))}
           </div>
         </div>
       {/* Main content */}
-      <main className="flex-1 overflow-y-auto bg-[#f4f3ef] p-4 md:p-7">
-        <div className={`mx-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6 ${['users','templates','activity','app-access'].includes(activeTab) ? 'max-w-none space-y-6' : 'max-w-4xl space-y-6'}`}>
+      <main className="settings-main flex-1 overflow-y-auto bg-[#f4f3ef] p-4 md:p-7">
+        <div className={`settings-card mx-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6 ${['users','templates','activity','app-access'].includes(activeTab) ? 'max-w-none space-y-6' : 'max-w-4xl space-y-6'}`}>
 
           {activeTab === 'company' && (<>
             <Section title="Company Information" desc="Appears in reports, email signatures, and the sidebar.">

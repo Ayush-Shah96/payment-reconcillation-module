@@ -80,7 +80,7 @@ export default function CommitmentsPage() {
     };
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Stats */}
-      <div className="grid grid-cols-4 gap-2">
+      <div className="kpi-scroll-row grid grid-cols-4 gap-2">
         {[
             { label: 'Active Commitments', value: stats.pending, sub: `${stats.overdue} past due`, color: 'text-blue-700', border: 'border-l-blue-500', filter: 'PENDING' },
             { label: 'Total Committed', value: formatCurrency(stats.totalPending), sub: 'pending amount', color: 'text-gray-800', border: 'border-l-gray-400', filter: '' },

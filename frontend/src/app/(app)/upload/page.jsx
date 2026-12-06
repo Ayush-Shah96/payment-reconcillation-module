@@ -164,25 +164,26 @@ export default function MasterDataPage() {
             setUploadState({ uploading: false, progress: 0, result: null, error: error.message || 'Upload failed. Check the backend terminal for details.' });
         }
     }
-    return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
+    return (<div className="master-data-page p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Header */}
-      <div>
+      <div className="master-data-heading">
         <h2 className="text-[15px] font-semibold text-gray-900 tracking-tight">Master Data</h2>
         <p className="text-[12px] text-gray-500 mt-0.5">Upload data files or manage records directly.</p>
       </div>
 
       {/* Tab bar */}
-      <div className="flex gap-1 p-1 bg-white border border-[#e0ddd4] rounded-lg w-fit shadow-sm">
-        {TABS.map((t) => (<button key={t.key} onClick={() => { setActiveTab(t.key); router.replace(`/upload?tab=${t.key}`, { scroll: false }); }} className={`flex items-center gap-2 px-4 py-2 rounded-md text-[12.5px] font-medium transition-all ${activeTab === t.key ? 'bg-[#18181b] text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 hover:bg-[#f4f3ef]'}`}>
+      <div className="master-data-tabs flex gap-1 p-1 bg-white border border-[#e0ddd4] rounded-lg shadow-sm" role="tablist" aria-label="Master data sections">
+        {TABS.map((t) => (<button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => { setActiveTab(t.key); router.replace(`/upload?tab=${t.key}`, { scroll: false }); }} className={`master-data-tab flex items-center gap-2 px-4 py-2 rounded-md text-[12.5px] font-medium transition-all ${activeTab === t.key ? 'bg-[#18181b] text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 hover:bg-[#f4f3ef]'}`}>
             {t.icon}
-            {t.label}
+            <span className="master-data-tab-label">{t.label}</span>
+            <small className="master-data-tab-desc">{t.desc}</small>
           </button>))}
       </div>
 
       {/* Outstanding Invoices Upload */}
-      {activeTab === 'outstanding' && (<div className="flex gap-4 flex-1 min-h-0 overflow-hidden">
+      {activeTab === 'outstanding' && (<div className="master-data-outstanding flex gap-4 flex-1 min-h-0 overflow-hidden">
           {/* Upload zone */}
-          <div className="flex flex-col gap-3 w-[420px] shrink-0">
+          <div className="master-data-upload-column flex flex-col gap-3 w-[420px] shrink-0">
             <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
               <h3 className="font-semibold text-[13px] text-gray-900 mb-1">{TABS.find(t => t.key === 'outstanding').label}</h3>
               <p className="text-[12px] text-gray-500 mb-4">{TABS.find(t => t.key === 'outstanding').desc}</p>
@@ -261,7 +262,7 @@ export default function MasterDataPage() {
           </div>
 
           {/* Column guide */}
-          <div className="flex-1 min-h-0 overflow-y-auto">
+          <div className="master-data-column-guide flex-1 min-h-0 overflow-y-auto">
             <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
               <div className="flex items-center justify-between mb-4">
                 <div>
@@ -297,16 +298,16 @@ export default function MasterDataPage() {
           </div>
         </div>)}
 
-      {activeTab === 'statements' && (<div className="flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /></div>)}
-      {activeTab === 'people' && (<div className="flex-1 min-h-0 overflow-y-auto">
+      {activeTab === 'statements' && (<div className="master-data-panel-wrap master-data-statements flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /></div>)}
+      {activeTab === 'people' && (<div className="master-data-panel-wrap master-data-people-wrap flex-1 min-h-0 overflow-y-auto">
           <PeopleDirectoryTab />
         </div>)}
 
-      {activeTab === 'directory' && (<div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      {activeTab === 'directory' && (<div className="master-data-panel-wrap master-data-directory-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
           <CustomerDirectoryTab />
         </div>)}
 
-      {activeTab === 'avg-payment-date' && (<div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      {activeTab === 'avg-payment-date' && (<div className="master-data-panel-wrap master-data-average-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
           <CustomerAveragePaymentDateTab />
         </div>)}
     </div>);
@@ -433,9 +434,9 @@ function CustomerDirectoryTab() {
     const inp = 'w-full border border-[#c5c2ae] rounded px-1.5 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 bg-white';
     const sInp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99] bg-white w-full';
     // Sales Team staff shown in SRep dropdowns
-    return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col h-full">
+    return (<div className="master-data-panel master-data-directory bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col h-full">
       {/* Toolbar */}
-      <div className="px-4 py-2.5 border-b border-[#e0ddd4] flex items-center gap-3 shrink-0 bg-[#f0efe9]">
+      <div className="master-data-panel-toolbar master-data-directory-toolbar px-4 py-2.5 border-b border-[#e0ddd4] flex items-center gap-3 shrink-0 bg-[#f0efe9]">
         <div className="relative">
           <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
@@ -489,7 +490,7 @@ function CustomerDirectoryTab() {
           </div>
         </div>)}
 
-      <div className="overflow-x-auto overflow-y-auto flex-1">
+      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1">
         <table className="w-full text-[12px] min-w-[1150px]">
           <thead className="sticky top-0 z-10">
             <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
@@ -829,9 +830,9 @@ function PeopleDirectoryTab() {
     }
     const filtered = staff.filter(s => !search || s.name.toLowerCase().includes(search.toLowerCase()));
     const inp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 w-full bg-white';
-    return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col">
+    return (<div className="master-data-panel master-data-people bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col">
       {/* Header */}
-      <div className="px-4 py-2.5 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center gap-3">
+      <div className="master-data-panel-toolbar master-data-people-toolbar px-4 py-2.5 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center gap-3">
         <div className="relative">
           <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
@@ -868,7 +869,7 @@ function PeopleDirectoryTab() {
       </div>
 
       {/* Add new person row - always visible like v16 */}
-      <div className="px-4 py-3 bg-[#f9f9f7] border-b border-[#e0ddd4]">
+      <div className="master-data-add-form px-4 py-3 bg-[#f9f9f7] border-b border-[#e0ddd4]">
         <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-2">Add New Person</p>
         <div className="flex items-center gap-2 flex-wrap">
           <input value={newForm.name} onChange={e => setNewForm({ ...newForm, name: e.target.value })} placeholder="Full name *" className="border border-[#c5c2ae] rounded px-2 py-1.5 text-[12px] focus:outline-none focus:border-[#1b4f99] w-40 bg-white"/>
@@ -884,7 +885,7 @@ function PeopleDirectoryTab() {
       </div>
 
       {/* v16-style inline editable table */}
-      <div className="overflow-x-auto overflow-y-auto flex-1" style={{ maxHeight: 'calc(100vh - 380px)' }}>
+      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1" style={{ maxHeight: 'calc(100vh - 380px)' }}>
         {loading ? (<div className="text-center py-10 text-gray-400 text-[13px]">Loading…</div>) : (<table className="w-full text-[12px]">
             <thead className="sticky top-0 z-10">
               <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
@@ -966,8 +967,8 @@ function CustomerAveragePaymentDateTab() {
     finally { setUploading(false); if (fileRef.current) fileRef.current.value = ''; }
   }
   const filtered = rows.filter(r => String(r.customerName || '').toLowerCase().includes(search.toLowerCase()));
-  return <div className="flex flex-col gap-3 min-h-0 flex-1 bg-white border border-[#e0ddd4] rounded-xl p-4 overflow-hidden">
-    <div className="flex flex-wrap items-center justify-between gap-3">
+  return <div className="master-data-panel master-data-average flex flex-col gap-3 min-h-0 flex-1 bg-white border border-[#e0ddd4] rounded-xl p-4 overflow-hidden">
+    <div className="master-data-average-toolbar flex flex-wrap items-center justify-between gap-3">
       <div><h3 className="text-[13px] font-semibold text-gray-900">Customer – Average Payment Days</h3>
         <p className="text-[11px] text-gray-500 mt-1">Upload each customer's average number of calendar days after the invoice due date that payment is normally received.</p></div>
       <div className="flex gap-2">
@@ -978,7 +979,7 @@ function CustomerAveragePaymentDateTab() {
     </div>
     {error && <p className="text-[12px] text-red-600 bg-red-50 p-2 rounded">{error}</p>}
     {message && <p role="status" className="text-[12px] text-green-800 bg-green-50 border border-green-100 p-2 rounded">{message}</p>}
-    <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500">
+    <div className="master-data-average-meta flex items-center justify-between gap-2 text-[11px] text-gray-500">
       <span>{rows.length} customer records · {meta.duplicateCount || 0} duplicate names · {meta.skippedRows || 0} skipped rows · {meta.uploadedAt ? `Updated ${new Date(meta.uploadedAt).toLocaleString()}` : 'No upload yet'}</span>
       <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search customer..." className="w-56 px-3 py-1.5 border border-[#e0ddd4] rounded-lg text-[12px]"/>
     </div>
@@ -986,7 +987,7 @@ function CustomerAveragePaymentDateTab() {
       Customer-ID matching: <strong>{mapping.customersMatchedToExcel || 0}</strong> matched to Excel · <strong>{mapping.customersUsingDefault || 0}</strong> use the {mapping.defaultDelayDays || 15}-day fallback · <strong>{mapping.customersWithConflictingExcelRows || 0}</strong> have conflicting duplicate Excel values · <strong>{mapping.customersWithAmbiguousDatabaseNames || 0}</strong> have ambiguous database names.
       Conflicting or ambiguous names are not guessed; they use the fallback until the master data is corrected.
     </div>}
-    <div className="overflow-auto border border-[#e0ddd4] rounded-lg flex-1">
+    <div className="master-data-table-wrap overflow-auto border border-[#e0ddd4] rounded-lg flex-1">
       <table className="w-full text-[12px]">
         <thead className="sticky top-0 bg-[#f7f6f2]"><tr>
           <th className="text-left px-3 py-2">Customer</th><th className="text-right px-3 py-2">Average days after invoice due date</th>

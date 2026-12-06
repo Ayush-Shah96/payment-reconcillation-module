@@ -1711,3 +1711,502 @@ body, .enterprise-shell { background: #F4F3EF; }
 
 /* Weekly variance sits immediately below the day-range label. */
 .forecast-week-range + .forecast-week-variance { margin-top: -1px; }
+
+/* -------------------------------------------------------------------------- */
+/* Responsive clarity pass: Forecast, Settings and Master Data                */
+/* -------------------------------------------------------------------------- */
+
+/* Forecast calendar focus controls. */
+.forecast-calendar-expand,
+.forecast-calendar-exit {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 11px;
+  border: 1px solid #DADCE3;
+  border-radius: 9px;
+  background: #fff;
+  color: #00072D;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+.forecast-calendar-expand:hover,
+.forecast-calendar-exit:hover {
+  border-color: #AAB4C8;
+  background: #F5F6F9;
+}
+.forecast-calendar-expand svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.forecast-calendar-exit { display: none; }
+.forecast-calendar-workspace.is-calendar-fullscreen {
+  position: fixed !important;
+  z-index: 1200 !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  min-height: 0 !important;
+  gap: 8px !important;
+  overflow: hidden !important;
+  padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)) !important;
+  background: #F4F3EF !important;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-workspace-toolbar {
+  flex: 0 0 42px;
+  min-height: 42px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-view-tabs,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-icon-button,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-today,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-period-caption,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-summary,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-meta,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-inline-error {
+  display: none !important;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-controls {
+  width: 100%;
+  justify-content: flex-end;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-month-switcher {
+  flex: 1 1 auto;
+  width: min(100%, 520px);
+  min-width: 0;
+  min-height: 40px;
+  margin-left: auto;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-month-switcher strong {
+  font-size: 14px;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-month-switcher button {
+  min-width: 40px;
+  min-height: 38px;
+  font-size: 21px;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-expand { display: none !important; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-exit { display: inline-flex; min-height: 40px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-shell {
+  min-height: 0;
+  flex: 1 1 auto;
+  border-radius: 9px;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-weekdays,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-week-row {
+  grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(82px, .95fr);
+  gap: 4px;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-weekdays { flex-basis: 30px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-weekdays > div { font-size: 9px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-day { flex-direction: row; gap: 5px; padding: 6px 5px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-date-column { flex: 0 0 27%; width: auto; flex-direction: column; align-items: flex-start; justify-content: space-between; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-date { font-size: 12px; line-height: 15px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-date em { display: inline-flex; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-variance-pill { min-width: 30px; min-height: 16px; font-size: 7px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-values { flex-direction: column; gap: 4px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-value { padding: 1px 0; font-size: clamp(7px, 1.05vw, 11px); text-align: right; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-week-total { padding: 5px 7px; gap: 4px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-week-total strong { font-size: 9px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-week-range { font-size: 8px; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-week-variance { font-size: 7px; }
+.enterprise-main:has(.forecast-calendar-workspace.is-calendar-fullscreen) > .enterprise-mobile-toggle { display: none !important; }
+
+/* A CSS-rotated fallback is used only when native landscape locking is unavailable. */
+@media (max-width: 767px) and (orientation: portrait) {
+  .forecast-calendar-workspace.is-calendar-fullscreen.is-landscape-fallback {
+    top: calc((100dvh - 100vw) / 2) !important;
+    left: calc((100vw - 100dvh) / 2) !important;
+    width: 100dvh !important;
+    height: 100vw !important;
+    transform: rotate(90deg);
+    transform-origin: center center;
+  }
+}
+
+/* Portrait phone layout: improve legibility and remove the narrow week-total strip. */
+@media (max-width: 767px) and (orientation: portrait) {
+  .forecast-calendar-workspace:not(.is-calendar-fullscreen) {
+    gap: 8px;
+    padding: 10px 9px 12px;
+  }
+  .forecast-workspace-toolbar { align-items: stretch; gap: 7px; }
+  .forecast-view-tabs {
+    width: 100%;
+    flex: 1 1 100%;
+    justify-content: stretch;
+    padding: 4px;
+    gap: 4px;
+  }
+  .forecast-view-tabs button {
+    flex: 1 1 0;
+    min-height: 35px;
+    padding: 0 7px;
+    font-size: 9px;
+  }
+  .forecast-calendar-controls {
+    width: 100%;
+    min-width: 0;
+    justify-content: space-between;
+    gap: 5px;
+  }
+  .forecast-calendar-icon-button,
+  .forecast-calendar-today,
+  .forecast-calendar-expand {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 9px;
+    font-size: 9px;
+  }
+  .forecast-calendar-expand { flex: 0 0 auto; }
+  .forecast-month-switcher {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .forecast-month-switcher button { min-width: 31px; min-height: 34px; }
+  .forecast-month-switcher strong { max-width: 130px; overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+  .forecast-calendar-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .forecast-summary-metric {
+    min-height: 54px;
+    gap: 3px;
+    padding: 7px 10px;
+    border-radius: 9px;
+  }
+  .forecast-summary-metric span { font-size: 8px; letter-spacing: .05em; }
+  .forecast-summary-metric strong { font-size: 15px; }
+  .forecast-calendar-meta {
+    min-height: 20px;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    font-size: 8px;
+  }
+  .forecast-calendar-meta .meta-source,
+  .forecast-calendar-meta .meta-default { display: none; }
+  .forecast-calendar-weekdays,
+  .forecast-calendar-week-row { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+  .forecast-calendar-weekdays { flex-basis: 25px; }
+  .forecast-calendar-weekdays > div { padding: 5px 1px; font-size: 8px; }
+  .forecast-calendar-weekdays > .forecast-week-heading,
+  .forecast-calendar-week-total { display: none; }
+  .forecast-calendar-grid { gap: 3px; }
+  .forecast-calendar-day { flex-direction: column; gap: 4px; padding: 5px 3px; border-radius: 6px; }
+  .forecast-calendar-date-column {
+    width: 100%;
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+  }
+  .forecast-calendar-date { font-size: 11px; line-height: 13px; }
+  .forecast-calendar-date em { display: none; }
+  .forecast-variance-pill { min-width: 0; min-height: 13px; padding: 1px 2px; font-size: 5.5px; }
+  .forecast-calendar-values { width: 100%; flex: 1 1 auto; justify-content: center; gap: 3px; }
+  .forecast-calendar-value { padding: 1px 0; font-size: 7px; line-height: 1.1; text-align: center; }
+  .forecast-graph-view { padding: 11px; }
+}
+
+/* Full-screen override after the portrait rules so the expanded view always
+   keeps all eight columns and contains only its month switcher and calendar. */
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-weekdays,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-week-row {
+  grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(82px, .95fr) !important;
+}
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-weekdays > .forecast-week-heading,
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-week-total { display: flex !important; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-day { flex-direction: row !important; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-date-column { width: auto !important; flex-direction: column !important; }
+.forecast-calendar-workspace.is-calendar-fullscreen .forecast-calendar-values { flex-direction: column !important; }
+
+/* Settings: scrollable compact section navigation and comfortable phone spacing. */
+.settings-workspace { min-width: 0; min-height: 0; }
+.settings-tabs-bar { position: relative; z-index: 2; }
+.settings-tabs-list { align-items: center; }
+.settings-tab-button { min-height: 38px; }
+.settings-main { min-width: 0; overscroll-behavior: contain; }
+.settings-card { width: 100%; }
+@media (max-width: 767px) {
+  .settings-workspace { flex-direction: column; }
+  .settings-tabs-bar {
+    width: 100%;
+    padding: 8px 10px !important;
+    border-bottom: 1px solid #DDE2EA;
+  }
+  .settings-tabs-list {
+    display: flex;
+    flex-wrap: nowrap !important;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 1px 1px 4px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .settings-tabs-list::-webkit-scrollbar { display: none; }
+  .settings-tab-button {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 8px 12px !important;
+    border-radius: 9px !important;
+    font-size: 11px !important;
+  }
+  .settings-main { padding: 10px !important; }
+  .settings-card {
+    max-width: none !important;
+    padding: 13px !important;
+    border-radius: 13px !important;
+    gap: 14px !important;
+  }
+  .settings-card > div { min-width: 0; }
+  .settings-card .rounded-xl.border.border-\[\#e0ddd4\] { padding: 14px !important; }
+  .settings-card table { min-width: 620px; }
+  .settings-card input:not([type="checkbox"]),
+  .settings-card select,
+  .settings-card textarea { max-width: 100%; }
+}
+
+/* Master Data: balanced desktop panels and a clear, scroll-friendly mobile layout. */
+.master-data-page { min-width: 0; min-height: 0; }
+.master-data-heading h2 { color: #17213A; font-size: 17px; font-weight: 850; }
+.master-data-heading p { max-width: 720px; color: #788397; font-size: 11px; }
+.master-data-tabs {
+  display: grid !important;
+  width: 100%;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px !important;
+  padding: 6px !important;
+  border-color: #DDE2EA !important;
+  border-radius: 12px !important;
+  background: #fff;
+}
+.master-data-tab {
+  min-width: 0;
+  min-height: 60px;
+  align-items: flex-start !important;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px !important;
+  padding: 9px 11px !important;
+  border: 1px solid transparent;
+  border-radius: 9px !important;
+  text-align: left;
+}
+.master-data-tab > svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.master-data-tab-label { font-size: 11px; font-weight: 850; line-height: 1.25; }
+.master-data-tab-desc { display: block; max-width: 100%; overflow: hidden; color: #8992A1; font-size: 8px; font-weight: 550; line-height: 1.3; text-overflow: ellipsis; }
+.master-data-tab[aria-selected="true"] { border-color: #00072D; background: #00072D !important; color: #fff !important; }
+.master-data-tab[aria-selected="true"] .master-data-tab-desc { color: #C5CDE0; }
+.master-data-outstanding { display: grid !important; grid-template-columns: minmax(330px, 420px) minmax(0, 1fr); }
+.master-data-upload-column { width: auto !important; }
+.master-data-column-guide > div,
+.master-data-upload-column > div { border-color: #E0E4EC !important; border-radius: 13px !important; }
+.master-data-panel { min-width: 0; border-color: #E0E4EC !important; border-radius: 13px !important; }
+.master-data-panel-toolbar {
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 9px !important;
+  padding: 10px 12px !important;
+  background: #F6F7FA !important;
+}
+.master-data-directory-toolbar > div:first-child,
+.master-data-people-toolbar > div:first-child { flex: 0 1 260px; min-width: 180px; }
+.master-data-directory-toolbar input,
+.master-data-people-toolbar input { max-width: 100%; }
+.master-data-directory-toolbar > div:last-of-type,
+.master-data-people-toolbar > div:last-of-type { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.master-data-table-wrap { min-width: 0; overscroll-behavior: contain; }
+.master-data-table-wrap table { border-collapse: separate; border-spacing: 0; }
+.master-data-people .master-data-table-wrap table { min-width: 650px; }
+.master-data-table-wrap thead th { position: sticky; top: 0; z-index: 5; background: #EEF1F6; color: #546178; }
+.master-data-average-meta { flex-wrap: wrap; }
+.master-data-average-meta > span { min-width: 0; line-height: 1.5; }
+.master-data-average-meta input { flex: 0 1 240px; min-width: 160px; }
+.master-data-average .master-data-table-wrap { min-height: 180px; }
+.master-data-average table { min-width: 360px; }
+
+@media (max-width: 1050px) {
+  .master-data-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .master-data-outstanding { grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); }
+}
+@media (max-width: 767px) {
+  .master-data-page {
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    gap: 10px !important;
+    padding: 12px !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .master-data-heading h2 { font-size: 16px; }
+  .master-data-heading p { margin-top: 3px; font-size: 10px; }
+  .master-data-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px !important;
+    padding: 5px !important;
+    border-radius: 11px !important;
+  }
+  .master-data-tab {
+    min-height: 55px;
+    justify-content: flex-start;
+    gap: 5px !important;
+    padding: 8px 9px !important;
+  }
+  .master-data-tab-label { font-size: 10px; line-height: 1.2; }
+  .master-data-tab-desc { display: none; }
+  .master-data-outstanding {
+    display: flex !important;
+    flex-direction: column;
+    flex: 0 0 auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    gap: 10px !important;
+  }
+  .master-data-upload-column { width: 100% !important; flex: 0 0 auto; }
+  .master-data-upload-column > div,
+  .master-data-column-guide > div { padding: 14px !important; }
+  .master-data-upload-column [class*="border-dashed"] { padding: 25px 12px !important; }
+  .master-data-column-guide { max-height: none; min-height: auto; overflow: visible !important; }
+  .master-data-column-guide > div > div:last-child { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .master-data-column-guide > div > div:last-child > div { margin-top: 0 !important; }
+  .master-data-panel-wrap { min-height: auto !important; flex: 0 0 auto !important; overflow: visible !important; }
+  .master-data-panel { width: 100%; min-height: 0; overflow: hidden; }
+  .master-data-directory-wrap,
+  .master-data-people-wrap,
+  .master-data-average-wrap { min-height: 0 !important; }
+  .master-data-directory,
+  .master-data-people,
+  .master-data-average { min-height: 0; height: auto; overflow: visible !important; }
+  .master-data-panel-toolbar {
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 11px !important;
+  }
+  .master-data-directory-toolbar > div:first-child,
+  .master-data-people-toolbar > div:first-child {
+    flex: 1 1 100%;
+    min-width: 0;
+    width: 100%;
+  }
+  .master-data-directory-toolbar > div:first-child input,
+  .master-data-people-toolbar > div:first-child input { width: 100% !important; }
+  .master-data-directory-toolbar > div:last-of-type,
+  .master-data-people-toolbar > div:last-of-type {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+  .master-data-directory-toolbar button,
+  .master-data-people-toolbar button { min-height: 34px; padding: 7px 10px !important; font-size: 10px !important; }
+  .master-data-table-wrap {
+    width: 100%;
+    max-height: 58vh !important;
+    min-height: 170px;
+    overflow: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .master-data-table-wrap table { width: max-content; min-width: 100%; }
+  .master-data-table-wrap th,
+  .master-data-table-wrap td { padding: 8px 9px !important; }
+  .master-data-add-form { padding: 12px !important; }
+  .master-data-add-form > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .master-data-add-form input,
+  .master-data-add-form select { width: 100% !important; min-width: 0; }
+  .master-data-average { padding: 12px !important; gap: 10px !important; }
+  .master-data-average-toolbar { align-items: stretch !important; }
+  .master-data-average-toolbar > div:first-child { width: 100%; }
+  .master-data-average-toolbar > div:last-child { display: flex; width: 100%; }
+  .master-data-average-toolbar button { flex: 1 1 0; min-height: 36px; }
+  .master-data-average-meta { align-items: stretch !important; flex-direction: column; gap: 7px !important; }
+  .master-data-average-meta input { width: 100%; min-width: 0; flex: 0 0 auto; }
+  .master-data-average .master-data-table-wrap { min-height: 180px; max-height: 52vh !important; }
+  .master-data-statements { overflow: visible !important; }
+  .master-data-statements > * { max-width: 100%; }
+}
+
+/* Forecast on mobile opens directly into a clean, calendar-only workspace. */
+@media (max-width: 767px) {
+  .forecast-calendar-workspace.is-auto-landscape {
+    position: fixed !important;
+    z-index: 1200 !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)) !important;
+    gap: 6px !important;
+    background: #F4F3EF !important;
+  }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-view-tabs,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-summary,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-meta,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-inline-error,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-icon-button,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-today,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-period-caption { display: none !important; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-workspace-toolbar { flex: 0 0 42px; min-height: 42px; justify-content: flex-end; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-controls { width: 100%; justify-content: flex-end; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-month-switcher { flex: 1 1 auto; width: min(100%, 520px); min-height: 40px; margin-left: auto; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-shell { min-height: 0; flex: 1 1 auto; border-radius: 9px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-weekdays,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-week-row { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(76px, .9fr); gap: 4px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-day { flex-direction: row; gap: 5px; padding: 5px 4px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-values { flex-direction: column; gap: 3px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-value { font-size: clamp(7px, 1.05vw, 11px); text-align: right; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-exit { display: none !important; }
+  .enterprise-main:has(.forecast-calendar-workspace.is-auto-landscape) > .enterprise-mobile-toggle,
+  .enterprise-main:has(.forecast-calendar-workspace.is-auto-landscape) > .enterprise-mobile-toggle.forecast-mobile-menu {
+    display: flex !important;
+    position: fixed !important;
+    z-index: 1305 !important;
+    top: max(8px, env(safe-area-inset-top)) !important;
+    left: max(8px, env(safe-area-inset-left)) !important;
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 9px !important;
+    background: #07152f !important;
+    color: #fff !important;
+    box-shadow: 0 2px 10px rgba(0,0,0,.18) !important;
+  }
+}
+
+/* KPI strips stay on one line at every breakpoint; overflow is horizontal. */
+.kpi-scroll-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  max-width: 100%;
+  width: 100%;
+  gap: 8px !important;
+  padding-bottom: 3px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+.kpi-scroll-row > * {
+  flex: 0 0 clamp(142px, 18vw, 220px) !important;
+  min-width: 0;
+}
+@media (max-width: 767px) {
+  .kpi-scroll-row > * { flex-basis: clamp(142px, 44vw, 190px) !important; }
+}

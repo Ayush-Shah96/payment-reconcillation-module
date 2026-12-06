@@ -247,7 +247,7 @@ export default function PaymentsPage() {
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Summary stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+      <div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 gap-2">
         {[
             { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${total} records`, color: 'text-green-700', border: 'border-l-green-500', filter: '' },
             { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', color: 'text-blue-700', border: 'border-l-blue-500', filter: 'MANUAL' },

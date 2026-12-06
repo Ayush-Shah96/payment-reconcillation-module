@@ -128,7 +128,7 @@ export default function ReconciliationPage() {
     {notice && <div role="status" className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-[10px] font-semibold text-blue-800">✓ {notice}</div>}
     {(loadError || actionError) && <div role="alert" className="forecast-inline-error">{loadError || actionError}</div>}
 
-    <div className="recon-kpi-grid">
+    <div className="recon-kpi-grid kpi-scroll-row">
       {[
         { label: 'Total received', amount: summary.amount, count: summary.receipts || 0, color: '#416b9f' },
         { label: 'Accepted · in payments', amount: summary.approvedAmount, count: summary.approved || 0, color: '#203b68' },

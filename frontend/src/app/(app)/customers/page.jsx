@@ -376,7 +376,7 @@ export default function CustomersPage() {
     return (<>
     <div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Summary stats */}
-      <div className="grid grid-cols-4 gap-2">
+      <div className="kpi-scroll-row grid grid-cols-4 gap-2">
         {loading && customers.length === 0 ? <SkeletonCard cols={4}/> : [
             { label: 'Total Customers', value: total.toString(), sub: `${activeCount} active`, color: 'text-[#1b4f99]', border: 'border-l-[#1b4f99]', filter: 'all' },
             { label: 'Total Outstanding', value: formatCurrency(totalOutstanding), sub: 'all invoices', color: 'text-gray-800', border: 'border-l-gray-400', filter: 'outstanding' },
