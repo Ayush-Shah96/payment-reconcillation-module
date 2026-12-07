@@ -780,17 +780,16 @@ ${cleanBody}
                 : sec.overdueEnabled
                     ? overdueInvoices.every(i => selectedInvoiceIds.has(i.id)) && notDueInvoices.every(i => !selectedInvoiceIds.has(i.id))
                     : notDueInvoices.every(i => selectedInvoiceIds.has(i.id)) && overdueInvoices.every(i => !selectedInvoiceIds.has(i.id));
-            function toggleAll() {
-                setSelectedInvoiceIds(prev => {
-                    const n = new Set();
-                    if (!(allSelected && !(selectableTotal === 0))) {
-                        if (sec.overdueEnabled)
-                            overdueInvoices.forEach(i => n.add(i.id));
-                        if (sec.notDueEnabled)
-                            notDueInvoices.forEach(i => n.add(i.id));
-                    }
-                    return n;
-                });
+            function selectAll() {
+                const n = new Set();
+                if (sec.overdueEnabled)
+                    overdueInvoices.forEach(i => n.add(i.id));
+                if (sec.notDueEnabled)
+                    notDueInvoices.forEach(i => n.add(i.id));
+                setSelectedInvoiceIds(n);
+            }
+            function deselectAll() {
+                setSelectedInvoiceIds(new Set());
             }
             function toggleOne(inv, enabled) {
                 if (!enabled)
@@ -818,9 +817,10 @@ ${cleanBody}
             return (<>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Invoices</label>
-                    <button onClick={toggleAll} className="text-[10px] text-[#1b4f99] hover:underline font-medium">
-                      {allSelected && selectableTotal > 0 ? 'Deselect all' : 'Select all'}
-                    </button>
+                    <span className="flex items-center gap-2">
+                      <button onClick={selectAll} disabled={allSelected && selectableTotal > 0} className="text-[10px] text-[#1b4f99] hover:underline font-medium disabled:opacity-40 disabled:no-underline">Select all</button>
+                      <button onClick={deselectAll} disabled={selectedInvoiceIds.size === 0} className="text-[10px] text-[#1b4f99] hover:underline font-medium disabled:opacity-40 disabled:no-underline">Deselect all</button>
+                    </span>
                   </div>
                   <div className="mb-2">
                     <div className="flex items-center justify-between mb-1">
