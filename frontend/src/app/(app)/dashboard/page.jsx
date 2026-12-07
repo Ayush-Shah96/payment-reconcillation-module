@@ -450,9 +450,9 @@ export default function DashboardPage() {
             })), 'Dashboard_Invoices', 'Invoices');
         }
     }
-    function invMatchesFilter(inv) {
+    function invMatchesFilter(inv, ignoreBucket = false) {
         // ── Aging buckets (from stat cards) ──
-        if (aging) {
+        if (aging && !ignoreBucket) {
             const matchAging = aging === 'not-due' ? inv.daysOverdue < 0 :
                 aging === '1-30' ? inv.daysOverdue >= 1 && inv.daysOverdue <= 30 :
                     aging === '31-60' ? inv.daysOverdue >= 31 && inv.daysOverdue <= 60 :
@@ -462,9 +462,9 @@ export default function DashboardPage() {
                 return false;
         }
         // ── Status quick filters ──
-        if (statusFilter === 'overdue' && inv.daysOverdue < 0)
+        if (!ignoreBucket && statusFilter === 'overdue' && inv.daysOverdue < 0)
             return false;
-        if (statusFilter === 'critical' && inv.daysOverdue < 90)
+        if (!ignoreBucket && statusFilter === 'critical' && inv.daysOverdue < 90)
             return false;
         // ── Due date before ──
         if (dueTill) {
@@ -655,11 +655,40 @@ export default function DashboardPage() {
     const flatInvoices = filtered.flatMap((c) => (Array.isArray(c.invoices) ? c.invoices : [])
         .filter((i) => !i.isPaid)
         .map((i) => ({ ...i, customerName: c.name, customerId: c.id, customer: c }))).sort(invSortCompare);
-    const agingBuckets = stats ? [
-        { label: '1–30 Days', value: '1-30', amount: stats.aging.bucket1_30, count: stats.aging.count1_30, colorVal: 'text-amber-700', border: 'border-l-amber-400' },
-        { label: '31–60 Days', value: '31-60', amount: stats.aging.bucket31_60, count: stats.aging.count31_60, colorVal: 'text-orange-700', border: 'border-l-orange-500' },
-        { label: '61–90 Days', value: '61-90', amount: stats.aging.bucket61_90, count: stats.aging.count61_90, colorVal: 'text-red-600', border: 'border-l-red-500' },
-        { label: '90+ Days', value: '90+', amount: stats.aging.bucket90plus, count: stats.aging.count90plus, colorVal: 'text-red-800 font-bold', border: 'border-l-red-800' },
+    // KPI cards describe exactly the customers/invoices in the current scope (search, salesman, SREP, amount/date filters ...),
+    // not the whole company. The aging / overdue quick-filters set by clicking a card itself are ignored here so the cards stay
+    // comparable with each other while one of them is selected.
+    const kpiScope = (() => {
+        const hasSrep = !!srepId;
+        const SALES_ROLES = ['SALES_TEAM', 'SREP1', 'SREP2', 'SREP3'];
+        let outstanding = 0, overdue = 0, notDue = 0, countNotDue = 0, customersN = 0, overdueCustomers = 0;
+        const bucket = { a: [0, 0], b: [0, 0], c: [0, 0], d: [0, 0] };
+        for (const c of customers) {
+            const links = c.staffLinks || [];
+            if (hasSrep && !links.some((l) => l.role && SALES_ROLES.includes(l.role) && l.staffId === srepId)) continue;
+            let any = false, anyOverdue = false;
+            for (const i of (c.invoices || [])) {
+                if (i.isPaid) continue;
+                if (!invMatchesFilter({ ...i, customerEmail: c.email1, customerPhone: c.phone, staffLinks: links }, true)) continue;
+                const amt = Number(i.outstandingAmount) || 0, d = Number(i.daysOverdue) || 0;
+                any = true; outstanding += amt;
+                if (d >= 0) { overdue += amt; anyOverdue = true; } else { notDue += amt; countNotDue += 1; }
+                const k = d >= 91 ? 'd' : d >= 61 ? 'c' : d >= 31 ? 'b' : d >= 1 ? 'a' : null;
+                if (k) { bucket[k][0] += amt; bucket[k][1] += 1; }
+            }
+            if (any) customersN += 1;
+            if (anyOverdue) overdueCustomers += 1;
+        }
+        return { totalOutstanding: outstanding, totalOverdue: overdue, notYetDue: notDue, countNotYetDue: countNotDue,
+            totalCustomers: customersN, overdueCustomers,
+            aging: { bucket1_30: bucket.a[0], count1_30: bucket.a[1], bucket31_60: bucket.b[0], count31_60: bucket.b[1], bucket61_90: bucket.c[0], count61_90: bucket.c[1], bucket90plus: bucket.d[0], count90plus: bucket.d[1] } };
+    })();
+    const kpi = stats && customers.length > 0 ? kpiScope : stats;
+    const agingBuckets = kpi ? [
+        { label: '1–30 Days', value: '1-30', amount: kpi.aging.bucket1_30, count: kpi.aging.count1_30, colorVal: 'text-amber-700', border: 'border-l-amber-400' },
+        { label: '31–60 Days', value: '31-60', amount: kpi.aging.bucket31_60, count: kpi.aging.count31_60, colorVal: 'text-orange-700', border: 'border-l-orange-500' },
+        { label: '61–90 Days', value: '61-90', amount: kpi.aging.bucket61_90, count: kpi.aging.count61_90, colorVal: 'text-red-600', border: 'border-l-red-500' },
+        { label: '90+ Days', value: '90+', amount: kpi.aging.bucket90plus, count: kpi.aging.count90plus, colorVal: 'text-red-800 font-bold', border: 'border-l-red-800' },
     ] : [];
     const hasActiveFilters = !!(appliedAging || appliedDueTill || appliedAmtMin || appliedAmtMax || appliedStatusFilter || appliedShowSnoozed || appliedOdMin || appliedOdMax || appliedInvDateFrom || appliedInvDateTo || appliedDueDateFrom || appliedInvAmtMin || appliedInvAmtMax || appliedInvNum || appliedPayStatus !== 'all' || appliedCustomerEmail || appliedCustomerPhone || appliedSalesmanIds.length > 0 || appliedSrepId);
     if (loading)
@@ -686,10 +715,10 @@ export default function DashboardPage() {
       <div className="p-3 md:p-4 flex flex-col gap-2.5 bg-[#f4f3ef] h-full">
           {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{loadError} <button onClick={loadData} className="ml-2 underline font-semibold">Retry</button></div>}
           {/* ── Stats Row ── */}
-          {stats && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
-              <StatCard label="Total Outstanding" value={formatCurrency(stats.totalOutstanding)} sub={`${stats.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); }} active={false}/>
-              <StatCard label="Total Overdue" value={formatCurrency(stats.totalOverdue)} sub={`${stats.overdueCustomers} customers`} borderClass="border-l-red-500" valueClass="text-red-600" onClick={() => handleStatClick('overdue')} active={statusFilter === 'overdue'}/>
-              <StatCard label="Not Yet Due" value={formatCurrency(stats.notYetDue)} sub={`${stats.countNotYetDue} invoices`} borderClass="border-l-green-500" valueClass="text-green-700" onClick={() => handleStatClick('not-due')} active={aging === 'not-due'}/>
+          {kpi && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
+              <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); }} active={false}/>
+              <StatCard label="Total Overdue" value={formatCurrency(kpi.totalOverdue)} sub={`${kpi.overdueCustomers} customers`} borderClass="border-l-red-500" valueClass="text-red-600" onClick={() => handleStatClick('overdue')} active={statusFilter === 'overdue'}/>
+              <StatCard label="Not Yet Due" value={formatCurrency(kpi.notYetDue)} sub={`${kpi.countNotYetDue} invoices`} borderClass="border-l-green-500" valueClass="text-green-700" onClick={() => handleStatClick('not-due')} active={aging === 'not-due'}/>
               {agingBuckets.map((b) => (<StatCard key={b.value} label={b.label} value={formatCurrency(b.amount)} sub={`${b.count} inv`} borderClass={b.border} valueClass={b.colorVal} onClick={() => handleStatClick(b.value)} active={aging === b.value}/>))}
             </div>)}
 
