@@ -280,6 +280,11 @@ function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap
     const notDueRows = unpaid.filter(i => !isInvoiceOverdue(i));
     const overdueTableTotal = overdueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
     const notDueTableTotal = notDueRows.reduce((sum, invoice) => sum + (Number(invoice.outstandingAmount) || 0), 0);
+    // Overdue amount is followed by the oldest overdue age in brackets, e.g. "1,60,80,994 (10 days)".
+    const maxOverdueDays = overdueRows.reduce((max, invoice) => Math.max(max, invoiceDaysOverdue(invoice)), 0);
+    const overdueAmountWithDays = overdueRows.length > 0
+        ? `${formatCurrency(overdueTableTotal)} (${maxOverdueDays} ${maxOverdueDays === 1 ? 'day' : 'days'})`
+        : formatCurrency(overdueTableTotal);
     return {
         CUSTOMER_NAME: customer.name,
         CUSTOMER_TO_EMAILS: getCustomerEmails(customer).join(', '),
@@ -289,8 +294,8 @@ function buildTokenValues(customer, selectedInvoices, companyName, staffEmailMap
         EMAIL2: customer.email2 || '',
         EMAIL3: customer.email3 || '',
         TOTAL_OUTSTANDING_AMOUNT: formatCurrency(customer.totalOutstanding),
-        OVERDUE_AMOUNT: formatCurrency(overdueTableTotal),
-        OVERDUE_TABLE_TOTAL: formatCurrency(overdueTableTotal),
+        OVERDUE_AMOUNT: overdueAmountWithDays,
+        OVERDUE_TABLE_TOTAL: overdueAmountWithDays,
         NOT_DUE_AMOUNT: formatCurrency(notDueTableTotal),
         NOT_DUE_TABLE_TOTAL: formatCurrency(notDueTableTotal),
         OUTSTANDING_COUNT: String(unpaid.length),
@@ -386,7 +391,7 @@ function EmailChipField({ label, chips, input, setInput, onAdd, onRemove }) {
 export function EmailModal({ customer, invoice, onClose, onSent }) {
     const companyName = useCompanyName();
     const invoices = sortInvoicesByDueDate((invoice ? [invoice] : (customer.invoices || [])).map(normalizeEmailInvoice));
-    const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(new Set(invoices.map(i => i.id)));
+    const [selectedInvoiceIds, setSelectedInvoiceIds] = useState(new Set(invoices.filter(i => !i.isPaid && isInvoiceOverdue(i)).map(i => i.id))); // Due invoices only; Not Due is opt-in
     const selectedInvoices = invoices.filter(i => selectedInvoiceIds.has(i.id));
     const [mode, setMode] = useState('ext');
     const [isExpanded, setIsExpanded] = useState(false);
@@ -516,10 +521,11 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
         const raw = bodyForMode(m, saved?.body ?? DEFAULT_TEMPLATES[`email_${m}`]?.body ?? '');
         rawBodyRef.current = raw;
         bodyEditedRef.current = false;
-        // Format 1 preselects unpaid invoices from both the overdue and not-due sections.
+        // Preselect only Due (overdue) invoices. Not Due invoices are added to the mail only when ticked manually
+        // (a template that has no Due section at all still preselects its Not Due invoices).
         const sec = sectionsFromBody(raw);
         setSelectedInvoiceIds(new Set(invoices
-            .filter(inv => !inv.isPaid && (isInvoiceOverdue(inv) ? sec.overdueEnabled : sec.notDueEnabled))
+            .filter(inv => !inv.isPaid && (isInvoiceOverdue(inv) ? sec.overdueEnabled : (sec.notDueEnabled && !sec.overdueEnabled)))
             .map(inv => inv.id)));
         if (saved) {
             setSubject(applyTokensToPlain(saved.subject, customer, map, companyName, selectedInvoices, nameMap, rMap));
