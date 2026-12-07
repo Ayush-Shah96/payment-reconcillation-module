@@ -1,17 +1,19 @@
 export const DEFAULT_TEMPLATES = {
     email_ext: {
-        subject: 'Outstanding Invoice Reminder — {{OUR_COMPANY_NAME}}',
+        subject: 'Outstanding and Upcoming Invoice Payments — {{OUR_COMPANY_NAME}}',
         body: `Dear {{CUSTOMER_NAME}},
 
 We hope this message finds you well.
 
-This is a friendly reminder that you have outstanding invoice(s) with a total due amount of ₹{{OVERDUE_TABLE_TOTAL}}.
+Please review the following outstanding invoice details:
 
 {{OVERDUE_TABLE}}
 
-We kindly request you to arrange payment at the earliest. If you have already made the payment, please share the transaction details so we can update our records.
+{{NOT_DUE_TABLE}}
 
-For any queries, please feel free to reach us.`,
+We request you to kindly arrange settlement of due invoices at the earliest and ensure that upcoming payments are made by their respective due dates. If any payment has already been made, please share the transaction details so that we may update our records accordingly.
+
+Should you require any clarification, please feel free to contact us.`,
     },
     email_ext_notdue: {
         subject: 'Outstanding and Upcoming Invoice Payments — {{OUR_COMPANY_NAME}}',

@@ -1114,8 +1114,7 @@ function ActivityTab() {
   </div>;
 }
 const MODAL_TEMPLATE_DEFS = [
-    { key: 'email_ext', name: 'Format 1', isWhatsapp: false, hint: 'Sent directly to customer for overdue invoices' },
-    { key: 'email_ext_notdue', name: 'Format 1 – Overdue + Future Payments', isWhatsapp: false, hint: 'Includes separate overdue and upcoming invoice totals and tables' },
+    { key: 'email_ext', name: 'Format 1', isWhatsapp: false, hint: 'Customer email with separate overdue and upcoming invoice tables' },
     { key: 'email_int', name: 'Format 2', isWhatsapp: false, hint: 'Sent to internal team for escalation' },
     { key: 'email_esc', name: 'Format 3', isWhatsapp: false, hint: 'Senior management escalation email' },
     { key: 'email_f4', name: 'Format 4', isWhatsapp: false, hint: 'Gentle reminder to customer' },

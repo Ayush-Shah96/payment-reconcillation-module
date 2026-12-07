@@ -6,8 +6,7 @@ import { useCompanyName } from '@/hooks/useCompanyName';
 import { useToast } from '@/lib/toast';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 const MODES = [
-    { key: 'ext', label: 'Format 1 – Overdue Payments' },
-    { key: 'ext_notdue', label: 'Format 2 – Overdue + Not Due Invoices' },
+    { key: 'ext', label: 'Format 1 – Due + Not Due Invoices' },
     { key: 'esc', label: 'Format 3' },
     { key: 'f4', label: 'Format 4' },
     { key: 'f5', label: 'Format 5' },
@@ -65,21 +64,20 @@ function canonicalizeTokens(text) {
 }
 function bodyForMode(modeKey, body) {
     let canonical = canonicalizeTokens(body || '');
-    // Format 1 is strictly an overdue-payment reminder, even when an older saved
-    // copy of the template happens to contain a Not Due table token.
-    if (modeKey === 'ext')
-        return canonical.split('{{NOT_DUE_TABLE}}').join('');
+    if (modeKey !== 'ext')
+        return canonical;
 
-    // Format 2 always contains a second table for not-due/future invoices. This
-    // also upgrades older saved Format 2 templates that only had an overdue token.
-    if (modeKey === 'ext_notdue' && !canonical.includes('{{NOT_DUE_TABLE}}') && !canonical.includes('{{ALL_OUTSTANDING_TABLE}}')) {
-        const overdueToken = canonical.includes('{{OVERDUE_TABLE}}')
-            ? '{{OVERDUE_TABLE}}'
-            : canonical.includes(LEGACY_TABLE_TOKEN) ? LEGACY_TABLE_TOKEN : null;
-        if (overdueToken) {
-            const at = canonical.indexOf(overdueToken) + overdueToken.length;
-            canonical = canonical.slice(0, at) + '\n\n{{NOT_DUE_TABLE}}' + canonical.slice(at);
-        }
+    // Format 1 is now the single customer-facing format. Always keep distinct
+    // overdue and not-due table tokens so each section can be selected and hidden
+    // independently. Convert the old all-in-one token into the two sections.
+    canonical = canonical
+        .split('{{ALL_OUTSTANDING_TABLE}}').join('{{OVERDUE_TABLE}}')
+        .split(LEGACY_TABLE_TOKEN).join('{{OVERDUE_TABLE}}');
+    if (!canonical.includes('{{OVERDUE_TABLE}}'))
+        canonical = `${canonical.trimEnd()}\n\n{{OVERDUE_TABLE}}`;
+    if (!canonical.includes('{{NOT_DUE_TABLE}}')) {
+        const at = canonical.indexOf('{{OVERDUE_TABLE}}') + '{{OVERDUE_TABLE}}'.length;
+        canonical = canonical.slice(0, at) + '\n\n{{NOT_DUE_TABLE}}' + canonical.slice(at);
     }
     return canonical;
 }
@@ -113,6 +111,8 @@ function pad(str, len, right = false) {
 }
 function buildInvoiceTextTable(invoices) {
     const rows = sortInvoicesByDueDate(invoices.filter((i) => !i.isPaid).map(normalizeEmailInvoice));
+    if (rows.length === 0)
+        return '';
     const totalAmt = rows.reduce((s, i) => s + i.invoiceAmount, 0);
     const totalOut = rows.reduce((s, i) => s + i.outstandingAmount, 0);
     const enabledCols = getEnabledColumns('external');
@@ -135,6 +135,8 @@ function buildInvoiceTextTable(invoices) {
 // ── Styled HTML table (for .eml) ───────────────────────────────────────────────
 function buildInvoiceHtmlTable(invoices) {
     const rows = sortInvoicesByDueDate(invoices.filter((i) => !i.isPaid).map(normalizeEmailInvoice));
+    if (rows.length === 0)
+        return '';
     const totalAmt = rows.reduce((s, i) => s + i.invoiceAmount, 0);
     const totalOut = rows.reduce((s, i) => s + i.outstandingAmount, 0);
     const enabledCols = getEnabledColumns('external');
@@ -194,24 +196,29 @@ function filterTableInvoices(invoices, kind) {
     const def = TABLE_TOKEN_DEFS.find(d => d.kind === kind);
     return def ? unpaid.filter(def.match) : unpaid;
 }
+const DUE_HEADING = 'Due Invoices';
 const NOT_DUE_HEADING = 'Not Due Invoices';
-// HTML block for one table token. The Not Due block carries its own heading and is empty when nothing is selected.
+// Each table token is rendered only when at least one matching invoice is selected.
 function buildTableBlock(kind, invoices) {
     const list = filterTableInvoices(invoices, kind);
-    if (kind !== 'notdue')
-        return buildInvoiceHtmlTable(list);
     if (list.length === 0)
         return '';
-    return `<p style="margin:14px 0 2px;font-family:Arial,sans-serif;font-size:13px;font-weight:700;color:#1b4f99">${NOT_DUE_HEADING}</p>` + buildInvoiceHtmlTable(list);
+    const table = buildInvoiceHtmlTable(list);
+    if (!table)
+        return '';
+    const heading = kind === 'notdue' ? NOT_DUE_HEADING : kind === 'all' ? 'Outstanding Invoices' : DUE_HEADING;
+    return `<p style="margin:14px 0 2px;font-family:Arial,sans-serif;font-size:13px;font-weight:700;color:#1b4f99">${heading}</p>` + table;
 }
 // Plain-text block for one table token (same rules as buildTableBlock).
 function buildTextTableBlock(kind, invoices) {
     const list = filterTableInvoices(invoices, kind);
-    if (kind !== 'notdue')
-        return buildInvoiceTextTable(list);
     if (list.length === 0)
         return '';
-    return `${NOT_DUE_HEADING}\n${buildInvoiceTextTable(list)}`;
+    const table = buildInvoiceTextTable(list);
+    if (!table)
+        return '';
+    const heading = kind === 'notdue' ? NOT_DUE_HEADING : kind === 'all' ? 'Outstanding Invoices' : DUE_HEADING;
+    return `${heading}\n${table}`;
 }
 function escapeHtml(s) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -308,7 +315,7 @@ function buildResolvedHtml(rawBody, customer, selectedInvoices, companyName, sta
         const tbl = buildTableBlock(def.kind, selectedInvoices);
         html = html.split(def.token).join(`<div data-email-table="${def.kind}">${tbl}</div>`);
     }
-    html = html.split(LEGACY_TABLE_TOKEN).join(`<div data-email-table="overdue">${buildInvoiceHtmlTable(filterTableInvoices(selectedInvoices, 'overdue'))}</div>`);
+    html = html.split(LEGACY_TABLE_TOKEN).join(`<div data-email-table="overdue">${buildTableBlock('overdue', selectedInvoices)}</div>`);
     for (const [name, val] of Object.entries(tokens)) {
         html = html.split(`{{${name}}}`).join(`<span data-email-chip="${name}">${escapeHtml(val)}</span>`);
     }
@@ -345,8 +352,7 @@ function sectionsFromBody(rawBody) {
     const none = !hasOverdue && !hasNotDue && !hasAll;
     return {
         overdueEnabled: hasAll || hasOverdue || none,
-        // A template can select Not Due invoices only when it contains the matching
-        // table token. Format 1 intentionally contains only the overdue table.
+        // Format 1 includes both independently selectable invoice sections.
         notDueEnabled: hasAll || hasNotDue || none,
         notDueInTemplate: hasAll || hasNotDue || none,
     };
@@ -502,13 +508,15 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
         const map = staffEmailMap.current;
         const nameMap = staffNameEmailMap.current;
         const rMap = roleStaffMap.current;
-        const saved = tpls.find(t => t.key === `email_${m}`);
+        // Older installations may have saved the combined template under the
+        // former Format 2 key. Reuse it as Format 1 when no Format 1 override exists.
+        const saved = tpls.find(t => t.key === `email_${m}`)
+            || (m === 'ext' ? tpls.find(t => t.key === 'email_ext_notdue') : null);
         const salesmanEmails = resolveSalesmenEmails(selectedInvoices, nameMap).split(',').map(s => s.trim()).filter(Boolean);
         const raw = bodyForMode(m, saved?.body ?? DEFAULT_TEMPLATES[`email_${m}`]?.body ?? '');
         rawBodyRef.current = raw;
         bodyEditedRef.current = false;
-        // Preselect all unpaid invoices that belong to this format's scope:
-        // Format 1 = overdue only; Format 2 = overdue and not-due invoices.
+        // Format 1 preselects unpaid invoices from both the overdue and not-due sections.
         const sec = sectionsFromBody(raw);
         setSelectedInvoiceIds(new Set(invoices
             .filter(inv => !inv.isPaid && (isInvoiceOverdue(inv) ? sec.overdueEnabled : sec.notDueEnabled))
@@ -592,7 +600,8 @@ ${bodyHtml}
         const sigText = (signatureHtml || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').trim();
         // For non-custom modes, reconstruct from raw template text with pipe table
         if (mode !== 'custom') {
-            const tpl = savedTemplates.find(t => t.key === `email_${mode}`);
+            const tpl = savedTemplates.find(t => t.key === `email_${mode}`)
+                || (mode === 'ext' ? savedTemplates.find(t => t.key === 'email_ext_notdue') : null);
             const templateBody = bodyForMode(mode, tpl?.body ?? DEFAULT_TEMPLATES[`email_${mode}`]?.body);
             if (templateBody) {
                 const values = buildTokenValues(customer, selectedInvoices, companyName, map, nameMap, rMap);
@@ -600,7 +609,7 @@ ${bodyHtml}
                 for (const def of TABLE_TOKEN_DEFS) {
                     text = text.split(def.token).join(buildTextTableBlock(def.kind, selectedInvoices));
                 }
-                text = text.split(LEGACY_TABLE_TOKEN).join(buildInvoiceTextTable(filterTableInvoices(selectedInvoices, 'overdue')));
+                text = text.split(LEGACY_TABLE_TOKEN).join(buildTextTableBlock('overdue', selectedInvoices));
                 text = text.replace(/\*(.*?)\*/g, '$1');
                 text = `${text}\n\n${sigText}`.trim();
                 return text.length > 1000 ? text.slice(0, 1000) + '…' : text;

@@ -148,7 +148,7 @@ export const ALL_COLUMNS = [
     {
         id: 'poDate',
         label: 'PO Date',
-        default: false,
+        default: true,
         textWidth: 14,
         canvasWidth: 140,
         getTextValue: extraField('PO Date'),
@@ -192,6 +192,7 @@ export const ALL_COLUMNS = [
 export const EXT_PREFIX = 'ext:';
 const STORAGE_KEY_EXT = 'invoice_columns';
 const STORAGE_KEY_INT = 'invoice_columns_internal';
+const STORAGE_KEY_PO_DATE_MIGRATED = 'invoice_columns_po_date_migrated';
 function storageKey(mode) {
     return mode === 'internal' ? STORAGE_KEY_INT : STORAGE_KEY_EXT;
 }
@@ -216,8 +217,19 @@ export function getEnabledColumns(mode = 'external') {
         const stored = localStorage.getItem(storageKey(mode));
         if (stored) {
             const parsed = JSON.parse(stored);
-            return parsed.filter((id) => valid.has(id) || id.startsWith(EXT_PREFIX));
+            const enabled = parsed.filter((id) => valid.has(id) || id.startsWith(EXT_PREFIX));
+            // Add PO Date once for existing external-column preferences while
+            // preserving the user's ability to remove it afterwards.
+            if (mode === 'external' && localStorage.getItem(STORAGE_KEY_PO_DATE_MIGRATED) !== 'true') {
+                if (!enabled.includes('poDate'))
+                    enabled.push('poDate');
+                localStorage.setItem(STORAGE_KEY_PO_DATE_MIGRATED, 'true');
+                localStorage.setItem(storageKey(mode), JSON.stringify(enabled));
+            }
+            return enabled;
         }
+        if (mode === 'external')
+            localStorage.setItem(STORAGE_KEY_PO_DATE_MIGRATED, 'true');
     }
     catch { }
     return getDefaultColumnIds(mode);
