@@ -251,10 +251,11 @@ function invoiceDaysOverdue(invoice) {
 }
 function isInvoiceOverdue(invoice) {
     const due = localDateOnly(invoice.dueDate);
-    if (!due) return (Number(invoice.daysOverdue) || 0) > 0;
+    if (!due) return (Number(invoice.daysOverdue) || 0) >= 0;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    return due.getTime() < today.getTime();
+    // An invoice due today is already Due (same rule as the Invoices page: daysOverdue >= 0), not Not Due.
+    return due.getTime() <= today.getTime();
 }
 function sortInvoicesByDueDate(invoices) {
     return [...invoices].sort((a, b) => {
