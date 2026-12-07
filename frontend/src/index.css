@@ -2142,8 +2142,8 @@ body, .enterprise-shell { background: #F4F3EF; }
   .master-data-statements > * { max-width: 100%; }
 }
 
-/* Forecast on mobile opens directly into a clean, calendar-only workspace. */
-@media (max-width: 767px) {
+/* Phone in landscape: clean, calendar-first workspace with a menu button and month switcher. */
+@media (orientation: landscape) and (max-height: 500px) {
   .forecast-calendar-workspace.is-auto-landscape {
     position: fixed !important;
     z-index: 1200 !important;
@@ -2209,4 +2209,87 @@ body, .enterprise-shell { background: #F4F3EF; }
 }
 @media (max-width: 767px) {
   .kpi-scroll-row > * { flex-basis: clamp(142px, 44vw, 190px) !important; }
+}
+
+
+/* ===== Forecast calendar: larger numbers + variance % (final override) ===== */
+.forecast-calendar-workspace .forecast-calendar-week-row,
+.forecast-calendar-workspace .forecast-calendar-weekdays { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(104px, 1fr); }
+.forecast-calendar-workspace .forecast-calendar-day { flex-direction: row; align-items: stretch; gap: 8px; padding: 6px 8px; min-height: 0; }
+.forecast-calendar-workspace .forecast-calendar-date { font-size: 15px; font-weight: 800; }
+.forecast-calendar-workspace .forecast-calendar-date em { font-size: 8px; }
+.forecast-calendar-workspace .forecast-calendar-values { flex: 1 1 auto; justify-content: center; gap: 2px; }
+.forecast-calendar-workspace .forecast-calendar-value,
+.forecast-calendar-workspace .forecast-calendar-week-total strong { font-size: 13px; font-weight: 800; line-height: 1.4; text-align: right; white-space: nowrap; }
+.forecast-calendar-workspace .forecast-variance-pill { display: inline-flex; min-width: 40px; min-height: 18px; padding: 2px 5px; font-size: 10px; font-weight: 800; }
+.forecast-calendar-workspace .forecast-week-range,
+.forecast-calendar-workspace .forecast-week-variance { font-size: 11px; }
+.forecast-calendar-workspace .forecast-calendar-weekdays > * { font-size: 11px; }
+
+@media (max-width: 767px) and (orientation: portrait) {
+  .forecast-calendar-workspace .forecast-calendar-week-row,
+  .forecast-calendar-workspace .forecast-calendar-weekdays { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .forecast-calendar-workspace .forecast-calendar-week-total,
+  .forecast-calendar-workspace .forecast-calendar-weekdays > :last-child { display: none; }
+  .forecast-calendar-workspace .forecast-calendar-day { flex-direction: column; gap: 3px; padding: 5px 3px; min-height: 76px; }
+  .forecast-calendar-workspace .forecast-calendar-date-column { display: flex; align-items: center; justify-content: space-between; gap: 2px; }
+  .forecast-calendar-workspace .forecast-calendar-date { font-size: 12px; }
+  .forecast-calendar-workspace .forecast-calendar-value { font-size: 11px; }
+  .forecast-calendar-workspace .forecast-variance-pill { min-width: 0; min-height: 13px; padding: 1px 2px; font-size: 8px; }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-day { padding: 3px 5px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-date { font-size: 12px; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-value,
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-week-total strong { font-size: 11px; line-height: 1.25; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-variance-pill { min-width: 0; min-height: 13px; padding: 1px 3px; font-size: 8px; }
+}
+
+/* ===== Forecast calendar: final tweaks (no text labels, original cell height, % shown, switcher clear of menu) ===== */
+.forecast-calendar-workspace .forecast-calendar-value::before,
+.forecast-calendar-workspace .forecast-calendar-week-total strong::before { content: none !important; display: none !important; }
+.forecast-calendar-workspace .forecast-calendar-day { min-height: 0 !important; }
+.forecast-calendar-workspace .forecast-calendar-value,
+.forecast-calendar-workspace .forecast-calendar-week-total strong { display: block; justify-content: flex-end; text-align: right; }
+.forecast-calendar-workspace .forecast-variance-pill { display: inline-flex !important; min-width: 36px; min-height: 16px; padding: 1px 4px; font-size: 10px; font-weight: 800; }
+.forecast-calendar-workspace .forecast-week-variance { display: inline-flex; }
+@media (max-width: 767px) and (orientation: portrait) {
+  .forecast-calendar-workspace .forecast-variance-pill { display: inline-flex !important; min-width: 0; min-height: 13px; padding: 1px 3px; font-size: 8.5px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .forecast-calendar-workspace.is-auto-landscape .forecast-variance-pill { display: inline-flex !important; min-width: 0; min-height: 13px; padding: 1px 3px; font-size: 9px; }
+  /* menu button stays top-left; month switcher sits on the opposite (right) side */
+  .forecast-calendar-workspace.is-auto-landscape .forecast-workspace-toolbar { justify-content: flex-end !important; padding-left: 56px !important; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-controls { width: auto !important; margin-left: auto !important; justify-content: flex-end !important; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-month-switcher { flex: 0 0 auto !important; width: auto !important; margin: 0 0 0 auto !important; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-month-switcher strong { min-width: 120px; max-width: none; }
+}
+
+/* ===== Phone landscape: sidebar behaves as a drawer above the Forecast calendar and is tappable ===== */
+@media (orientation: landscape) and (max-height: 500px) {
+  .enterprise-sidebar { position: fixed !important; top: 0; bottom: 0; left: 0; width: 252px !important; min-width: 252px !important; flex-basis: 252px !important; transform: translateX(-105%); transition: transform .2s ease; z-index: 1400 !important; overflow-y: auto; }
+  .enterprise-sidebar.mobile-open { transform: translateX(0) !important; }
+  .enterprise-sidebar.is-collapsed .enterprise-brand-copy,
+  .enterprise-sidebar.is-collapsed .enterprise-nav-label,
+  .enterprise-sidebar.is-collapsed .enterprise-user-copy,
+  .enterprise-sidebar.is-collapsed .enterprise-collapse { display: initial; }
+  .enterprise-sidebar.is-collapsed .enterprise-nav-link { justify-content: flex-start; padding: 0 12px; }
+  .enterprise-sidebar.is-collapsed .enterprise-brand { justify-content: flex-start; }
+  .enterprise-mobile-scrim { position: fixed !important; inset: 0; z-index: 1350 !important; display: block !important; border: 0; background: rgba(12,22,40,.42); }
+  .enterprise-main { width: 100% !important; }
+  .enterprise-mobile-toggle { display: grid; pointer-events: auto !important; }
+  .enterprise-main:has(.forecast-calendar-workspace.is-auto-landscape) > .enterprise-mobile-toggle { z-index: 1300 !important; }
+}
+
+/* ===== Phone landscape: in-toolbar menu button (tappable) + readable white sidebar labels ===== */
+.forecast-landscape-menu { display: none; }
+.enterprise-sidebar .enterprise-nav-label { color: #fff; }
+.enterprise-sidebar .enterprise-nav-link:not(.is-active) .enterprise-nav-label { color: rgba(255,255,255,.88); }
+@media (orientation: landscape) and (max-height: 500px) {
+  .forecast-calendar-workspace.is-auto-landscape .forecast-landscape-menu { display: grid; flex: 0 0 auto; place-items: center; width: 38px; height: 38px; margin-right: auto; border: 0; border-radius: 9px; background: #07152f; color: #fff; cursor: pointer; touch-action: manipulation; }
+  .enterprise-main:has(.forecast-calendar-workspace.is-auto-landscape) > .enterprise-mobile-toggle,
+  .enterprise-main:has(.forecast-calendar-workspace.is-auto-landscape) > .enterprise-mobile-toggle.forecast-mobile-menu { display: none !important; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-workspace-toolbar { padding-left: 0 !important; justify-content: space-between !important; align-items: center; }
+  .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-controls { margin-left: 0 !important; }
 }

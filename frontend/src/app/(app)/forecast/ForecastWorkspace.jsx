@@ -161,32 +161,22 @@ export default function ForecastWorkspace() {
     setAutoLandscape(false);
   }, []);
 
-  // Forecast is a calendar-first experience on phones: enter the compact
-  // calendar-only layout immediately on route entry, regardless of orientation.
-  // Native orientation locking is best-effort; browsers may require an installed
-  // PWA and/or a user gesture, so the responsive layout remains the fallback.
+  // Phones: portrait keeps the normal, readable portrait layout (no forced rotation). When the phone is turned
+  // to landscape, switch to the calendar-first layout (menu button for the sidebar + month switcher).
   useEffect(() => {
-    const mobileQuery = window.matchMedia('(max-width: 767px)');
+    const landscapePhone = window.matchMedia('(orientation: landscape) and (max-height: 500px)');
     const syncMobileForecast = () => {
-      const isMobile = mobileQuery.matches;
-      setAutoLandscape(isMobile && view === 'calendar');
-      setLandscapeFallback(isMobile && window.matchMedia('(orientation: portrait)').matches);
-      if (isMobile && view === 'calendar') {
-        try { window.screen?.orientation?.lock?.('landscape')?.catch?.(() => {}); } catch (_) {}
-      } else {
-        try { window.screen?.orientation?.unlock?.(); } catch (_) {}
-      }
+      setAutoLandscape(landscapePhone.matches && view === 'calendar');
+      setLandscapeFallback(false);
     };
     syncMobileForecast();
-    mobileQuery.addEventListener?.('change', syncMobileForecast);
+    landscapePhone.addEventListener?.('change', syncMobileForecast);
     window.addEventListener('resize', syncMobileForecast, { passive: true });
     window.addEventListener('orientationchange', syncMobileForecast, { passive: true });
-    window.screen?.orientation?.addEventListener?.('change', syncMobileForecast);
     return () => {
-      mobileQuery.removeEventListener?.('change', syncMobileForecast);
+      landscapePhone.removeEventListener?.('change', syncMobileForecast);
       window.removeEventListener('resize', syncMobileForecast);
       window.removeEventListener('orientationchange', syncMobileForecast);
-      window.screen?.orientation?.removeEventListener?.('change', syncMobileForecast);
     };
   }, [view]);
 
@@ -348,6 +338,7 @@ export default function ForecastWorkspace() {
 
   return <div ref={calendarRef} className={`forecast-calendar-workspace${calendarExpanded ? ' is-calendar-fullscreen' : ''}${autoLandscape ? ' is-auto-landscape' : ''}${landscapeFallback ? ' is-landscape-fallback' : ''}`}>
     <div className="forecast-workspace-toolbar">
+      {autoLandscape && <button type="button" className="forecast-landscape-menu" aria-label="Open navigation" onClick={() => window.dispatchEvent(new Event('open-app-sidebar'))}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>}
       <div className="forecast-view-tabs" role="tablist" aria-label="Forecast view">
         {modes.map(mode => <button type="button" role="tab" aria-selected={view === mode.key} className={view === mode.key ? 'is-active' : ''} key={mode.key} onClick={() => setView(mode.key)}>{mode.label}</button>)}
       </div>

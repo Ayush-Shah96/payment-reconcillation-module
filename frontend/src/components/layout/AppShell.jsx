@@ -37,8 +37,18 @@ export function AppShell({ children }) {
   const pathname = usePathname();
   const { data: session } = useSession();
   const { effectiveUser, isImpersonating } = useEffectiveSession();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsedPref, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isDrawerMode, setIsDrawerMode] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1023px), (orientation: landscape) and (max-height: 500px)');
+    const sync = () => setIsDrawerMode(mq.matches);
+    sync();
+    mq.addEventListener?.('change', sync);
+    const openDrawer = () => setMobileOpen(true);
+    window.addEventListener('open-app-sidebar', openDrawer);
+    return () => { mq.removeEventListener?.('change', sync); window.removeEventListener('open-app-sidebar', openDrawer); };
+  }, []);
   const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [sidebarVisibility, setSidebarVisibility] = useState({});
@@ -75,10 +85,11 @@ export function AppShell({ children }) {
   const activeSection = ROUTE_TAB_MAP.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1];
   const routeAccessDenied = !!activeSection && !canAccess(activeSection);
   const fallback = visibleApps[0];
+  const collapsed = collapsedPref && !isDrawerMode;
   const sidebarWidth = collapsed ? 76 : 252;
 
   function toggleCollapse() {
-    const next = !collapsed; setCollapsed(next);
+    const next = !collapsedPref; setCollapsed(next);
     try { localStorage.setItem('sidebar-collapsed', String(next)); } catch { }
   }
   function NavItem({ item }) {
