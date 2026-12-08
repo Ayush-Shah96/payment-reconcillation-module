@@ -1,0 +1,6 @@
+UPDATE public."User"
+SET
+    alias = 'SAMIK -BULK',
+    "updatedAt" = NOW()
+WHERE lower(username) = lower('SAMIK -BULK')
+  AND role::text = 'SALESMAN';
