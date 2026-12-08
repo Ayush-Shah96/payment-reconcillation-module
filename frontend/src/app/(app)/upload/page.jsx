@@ -22,7 +22,7 @@ const TABS = [
         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v14H4V6a1 1 0 011-1z"/></svg>,
     },
     {
-        key: 'statements', label: 'Bank Statements', desc: 'Upload bank account statements for the Reconcillation page',
+        key: 'statements', label: 'Bank Statements', desc: 'Upload bank statements (.xlsx, .xls - several files at once) for the Reconcillation page',
         icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 10l9-6 9 6M5 10v8m4-8v8m6-8v8m4-8v8M3 20h18" /></svg>,
     },
 ];

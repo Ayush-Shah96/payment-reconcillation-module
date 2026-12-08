@@ -90,11 +90,8 @@ def parse_date(value) -> date | None:
     if isinstance(value, date):
         return value
     if isinstance(value, str):
-        for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d.%m.%Y"):
-            try:
-                return datetime.strptime(value.strip(), fmt).date()
-            except ValueError:
-                continue
+        from apps.reconciliation.banks import to_date
+        return to_date(value)
     return None
 
 

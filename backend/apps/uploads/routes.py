@@ -124,6 +124,11 @@ def _read_spreadsheet_raw(filename: str, content: bytes) -> list[list[Any]]:
             workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
             try:
                 worksheet = workbook.active
+                # Some banks (e.g. ICICI) write a wrong worksheet dimension such as A1; in read-only mode
+                # openpyxl then sees a single empty row. Reset it so every row is read.
+                reset = getattr(worksheet, "reset_dimensions", None)
+                if callable(reset):
+                    reset()
                 return [list(row) for row in worksheet.iter_rows(values_only=True)]
             finally:
                 workbook.close()
