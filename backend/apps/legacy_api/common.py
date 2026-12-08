@@ -185,19 +185,55 @@ def _customer_payload(db, c):
               "ccMails": _json(c.get("cc_mails"), []), "locationTags": _json(c.get("location_tags"), [])})
     return d
 
+def _salesman_identity_key(value):
+    """Normalise a salesperson label for matching User identities to Staff."""
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
 def _visible_salesman_names(db, user):
     # Return names visible to a SALESMAN login; None means unrestricted.
     if user.get("role") != "SALESMAN":
         return None
+    # Staff.name is the canonical identity used by invoice extraFields.Salesman.
+    # Match User.alias, then username, then display name. This avoids treating
+    # a shortened display name (e.g. "Samik") as the identity of a distinct
+    # account whose username is "SAMIK -BULK".
+    staff_rows = _rows(db, '''SELECT name FROM public."Staff"
+        WHERE role::text IN ('SALES_TEAM','SREP1','SREP2','SREP3')''')
+    staff_by_key = {}
+    for staff in staff_rows:
+        staff_name = str(staff.get("name") or "").strip()
+        key = _salesman_identity_key(staff_name)
+        if key:
+            staff_by_key.setdefault(key, set()).add(staff_name)
+
     # Inactive salesmen are loaded too: a mapping to a salesman who has left
     # the company must keep showing that salesman's invoices, forecast and
     # companies to the successor. Only active logins take part in the
     # reporting-line traversal below.
-    users = _rows(db, "SELECT id,alias,name,\"isActive\" AS is_active,\"reportingToId\" AS reporting_to_id FROM public.\"User\" WHERE role::text='SALESMAN'")
-    mappings = _rows(db, "SELECT \"handlerId\" AS handler_id,\"salesmanId\" AS salesman_id FROM public.\"SalesmanMapping\"")
+    users = _rows(db, '''SELECT id,alias,name,username,"isActive" AS is_active,
+        "reportingToId" AS reporting_to_id FROM public."User"
+        WHERE role::text='SALESMAN' ''')
+    mappings = _rows(db, '''SELECT "handlerId" AS handler_id,
+        "salesmanId" AS salesman_id FROM public."SalesmanMapping"''')
     by_id = {str(row["id"]): row for row in users}
     if not by_id.get(str(user["id"]), {}).get("is_active"):
         return []
+
+    def identity_name(row):
+        if not row:
+            return ""
+        # Prefer a Staff match from any reliable identity field. Username must
+        # be considered before display name: legacy users may have a shortened
+        # display name while their username retains the full Staff identity.
+        for field in ("alias", "username", "name"):
+            key = _salesman_identity_key(row.get(field))
+            matches = staff_by_key.get(key, set())
+            if len(matches) == 1:
+                return next(iter(matches)).strip().lower()
+        fallback = str(row.get("alias") or row.get("name") or row.get("username") or "").strip()
+        return fallback.lower()
+
     juniors = {}
     for row in users:
         manager = row.get("reporting_to_id")
@@ -216,16 +252,13 @@ def _visible_salesman_names(db, user):
     names = set()
     for uid in scope:
         row = by_id.get(uid)
-        if not row:
-            continue
-        own = str(row.get("alias") or row.get("name") or "").strip()
+        own = identity_name(row)
         if own:
-            names.add(own.lower())
+            names.add(own)
         for mapped_id in mapped.get(uid, []):
-            mapped_row = by_id.get(mapped_id)
-            mapped_name = str((mapped_row or {}).get("alias") or (mapped_row or {}).get("name") or "").strip()
+            mapped_name = identity_name(by_id.get(mapped_id))
             if mapped_name:
-                names.add(mapped_name.lower())
+                names.add(mapped_name)
     return sorted(names)
 
 def _customer_scope_sql(db, user, alias="c"):

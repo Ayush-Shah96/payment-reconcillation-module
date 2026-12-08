@@ -1,6 +1,8 @@
 """Implemented users API handlers using the original 23-table PostgreSQL schema."""
 from fastapi import APIRouter
 import json
+import re
+import bcrypt
 from config.tab_access import TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
@@ -199,35 +201,126 @@ def remove_mapping(request: Request, db: Session = Depends(get_db), user=Depends
     if not mid: raise HTTPException(400,"Missing id")
     db.execute(text('DELETE FROM public."SalesmanMapping" WHERE id=:id'),{"id":mid}); db.commit(); return {"ok":True}
 
+def _staff_identity_key(value):
+    """Case/punctuation-insensitive key for matching Staff and User identities."""
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
 @router.post("/users/sync-staff")
 def sync_staff(db: Session = Depends(get_db), user=Depends(_require_user)):
+    '''Idempotently reconcile Staff salespeople with existing SALESMAN logins.
+
+    Match priority is username, alias, email, then display name. Username is
+    deliberately checked before display name because older accounts can have
+    shortened display names that collide with another salesperson's name.
+    The Staff name is always written back as the canonical User.alias.
+    '''
     _admin(user)
-    staff_rows=_rows(db,'''SELECT id,name,email,role::text AS role FROM public."Staff"
-        WHERE role::text IN ('SALES_TEAM','SREP1','SREP2','SREP3') ORDER BY name''')
-    results=[]
+    staff_rows = _rows(db, '''SELECT id,name,email,role::text AS role
+        FROM public."Staff"
+        WHERE role::text IN ('SALES_TEAM','SREP1','SREP2','SREP3')
+        ORDER BY name''')
+    salesman_users = _rows(db, '''SELECT id,name,email,alias,username
+        FROM public."User" WHERE role::text='SALESMAN' ''')
+    all_usernames = {
+        str(row.get("username") or "").strip().casefold()
+        for row in _rows(db, """SELECT username FROM public."User" WHERE COALESCE(username, '')<>''""")
+    }
+    claimed_user_ids = set()
+    results = []
+
     for staff in staff_rows:
-        name=str(staff.get("name") or "").strip()
+        name = str(staff.get("name") or "").strip()
         if not name:
-            results.append({"name":name,"role":staff["role"],"status":"skipped (missing name)"}); continue
-        username=re.sub(r"[^a-z0-9.]+","",re.sub(r"\s+",".",name.lower())).strip(".")
-        existing=_one(db,'SELECT id,name,email,alias FROM public."User" WHERE lower(COALESCE(alias,''))=lower(:name) LIMIT 1',{"name":name})
-        if not existing:
-            existing=_one(db,'SELECT id,name,email,alias FROM public."User" WHERE lower(COALESCE(username,''))=lower(:username) OR lower(COALESCE(email,''))=lower(:email) OR lower(COALESCE(name,''))=lower(:name) LIMIT 1',{"username":username,"email":staff.get("email") or (username+"@staff.collections.local"),"name":name})
-        if existing:
-            if not existing.get("alias"):
-                db.execute(text('UPDATE public."User" SET alias=:alias,"updatedAt"=now() WHERE id=:id'),{"alias":name,"id":existing["id"]})
-            results.append({"name":name,"role":staff["role"],"status":"already exists","email":existing.get("email") or username})
+            results.append({"name": name, "role": staff["role"], "status": "skipped (missing name)"})
             continue
-        password=__import__("secrets").token_urlsafe(10)
-        hashed=bcrypt.hashpw(password.encode(),bcrypt.gensalt(rounds=12)).decode()
-        uid=_id()
-        db.execute(text('''INSERT INTO public."User" (id,name,username,email,password,role,alias,"isActive","createdAt","updatedAt","createdById")
+
+        staff_key = _staff_identity_key(name)
+        if not staff_key:
+            results.append({"name": name, "role": staff["role"], "status": "skipped (name has no letters or digits)"})
+            continue
+
+        candidates = [row for row in salesman_users if str(row["id"]) not in claimed_user_ids]
+        existing = None
+        ambiguous_field = None
+        for field in ("username", "alias"):
+            matches = [row for row in candidates if _staff_identity_key(row.get(field)) == staff_key]
+            if matches:
+                if len(matches) == 1:
+                    existing = matches[0]
+                else:
+                    ambiguous_field = field
+                break
+
+        if existing is None and ambiguous_field is None and staff.get("email"):
+            staff_email = str(staff["email"]).strip().casefold()
+            matches = [row for row in candidates
+                       if str(row.get("email") or "").strip().casefold() == staff_email]
+            if matches:
+                if len(matches) == 1:
+                    existing = matches[0]
+                else:
+                    ambiguous_field = "email"
+
+        if existing is None and ambiguous_field is None:
+            matches = [row for row in candidates if _staff_identity_key(row.get("name")) == staff_key]
+            if matches:
+                if len(matches) == 1:
+                    existing = matches[0]
+                else:
+                    ambiguous_field = "name"
+
+        if ambiguous_field:
+            results.append({
+                "name": name,
+                "role": staff["role"],
+                "status": f"ambiguous ({ambiguous_field} matches multiple salesman logins)",
+            })
+            continue
+
+        if existing:
+            changed = str(existing.get("alias") or "").strip() != name
+            if changed:
+                db.execute(text('''UPDATE public."User"
+                    SET alias=:alias,"updatedAt"=now() WHERE id=:id'''),
+                    {"alias": name, "id": existing["id"]})
+                existing["alias"] = name
+            claimed_user_ids.add(str(existing["id"]))
+            results.append({
+                "name": name,
+                "role": staff["role"],
+                "userId": existing["id"],
+                "status": "matched and alias corrected" if changed else "already matched",
+                "username": existing.get("username"),
+            })
+            continue
+
+        username = re.sub(r"[^a-z0-9.]+", "", re.sub(r"\s+", ".", name.lower())).strip(".")
+        username = username or "salesman"
+        base_username = username
+        suffix = 2
+        while username.casefold() in all_usernames:
+            username = f"{base_username}.{suffix}"
+            suffix += 1
+        all_usernames.add(username.casefold())
+
+        password = __import__("secrets").token_urlsafe(10)
+        hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode()
+        uid = _id()
+        db.execute(text('''INSERT INTO public."User"
+            (id,name,username,email,password,role,alias,"isActive","createdAt","updatedAt","createdById")
             VALUES (:id,:name,:username,NULL,:password,'SALESMAN',:alias,true,now(),now(),:creator)'''),
-            {"id":uid,"name":name,"username":username,"password":hashed,"alias":name,"creator":user["id"]})
-        results.append({"name":name,"role":staff["role"],"status":"created","email":username,"password":password})
+            {"id": uid, "name": name, "username": username, "password": hashed,
+             "alias": name, "creator": user["id"]})
+        claimed_user_ids.add(uid)
+        results.append({"name": name, "role": staff["role"], "status": "created",
+                        "userId": uid, "username": username, "password": password})
+
     db.commit()
-    created=[r for r in results if r["status"]=="created"]
-    return {"created":len(created),"skipped":len(results)-len(created),"results":results}
+    created = [row for row in results if row["status"] == "created"]
+    skipped = [row for row in results if row["status"].startswith("skipped") or row["status"].startswith("ambiguous")]
+    corrected = [row for row in results if row["status"] == "matched and alias corrected"]
+    return {"created": len(created), "corrected": len(corrected), "skipped": len(skipped), "results": results}
 
 @router.get("/users/activity")
 def user_activity(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
