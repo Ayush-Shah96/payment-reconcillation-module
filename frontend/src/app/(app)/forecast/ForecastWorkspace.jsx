@@ -50,8 +50,8 @@ function VarianceChip({ row }) {
 
 const CHART_SERIES = [
   { key: 'due', label: 'Due', color: '#DC3545' },
-  { key: 'collected', label: 'Collected', color: '#198754' },
   { key: 'forecast', label: 'Forecast', color: '#2457C5' },
+  { key: 'collected', label: 'Collected', color: '#198754' },
 ];
 function ComparisonChart({ data, emptyLabel = 'No forecast data available for this period.' }) {
   const chartWidth = Math.max(620, data.length * (data.length > 14 ? 55 : 112) + 78);
@@ -73,7 +73,7 @@ function ComparisonChart({ data, emptyLabel = 'No forecast data available for th
       {CHART_SERIES.map(series => <span key={series.key}><i style={{ background: series.color }}/>{series.label}</span>)}
     </div>
     <div className="forecast-chart-scroll">
-      <svg className="forecast-comparison-chart" width={chartWidth} height={chartHeight} viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label="Due, collected and forecast comparison chart">
+      <svg className="forecast-comparison-chart" width={chartWidth} height={chartHeight} viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label="Due, forecast and collected comparison chart">
         {tickLabels.map((tick, index) => {
           const yy = y(tick);
           return <g key={index}>
@@ -361,16 +361,16 @@ export default function ForecastWorkspace() {
 
     <div className="forecast-calendar-summary">
       <div className="forecast-summary-metric due"><span>Due</span><strong>{croreInteger(activeStats.due)}</strong></div>
-      <div className="forecast-summary-metric collected"><span>Collected</span><strong>{croreInteger(activeStats.collected)}</strong></div>
       <div className="forecast-summary-metric forecast"><span>Forecast</span><strong>{croreInteger(activeStats.forecast)}</strong></div>
+      <div className="forecast-summary-metric collected"><span>Collected</span><strong>{croreInteger(activeStats.collected)}</strong></div>
       <div className="forecast-summary-metric variance"><span>Collection variance</span><strong className={`forecast-summary-variance ${varianceClass}`}>{activeStats.variance === null ? '—' : `${activeStats.variance > 0 ? '+' : ''}${Math.round(activeStats.variance)}%`}</strong></div>
     </div>
 
     {view === 'calendar' && <>
       <div className="forecast-calendar-meta">
         <span><i className="meta-dot due-dot"/> Due</span>
-        <span><i className="meta-dot collected-dot"/> Collected</span>
         <span><i className="meta-dot forecast-dot"/> Forecast</span>
+        <span><i className="meta-dot collected-dot"/> Collected</span>
         <span><i className="meta-dot variance-dot"/> Variance</span>
         <span className="meta-source">{meta?.latestRunDate ? `Latest upload: ${meta.latestRunDate}` : 'No outstanding upload recorded'}</span>
         {Number(meta?.customersUsingDefault || 0) > 0 && <span className="meta-default">15-day fallback: {meta.customersUsingDefault}</span>}
@@ -395,11 +395,15 @@ export default function ForecastWorkspace() {
               {row.forecastEstimated && <span className="forecast-calendar-footnote">Est.</span>}
             </button> : <div key={`blank-${weekIndex}-${index}`} className="forecast-calendar-blank"/>)}
             <div className="forecast-calendar-week-total" aria-label={`Weekly totals ${week.label}`}>
-              <span className="forecast-week-range">{week.label}</span>
-              <span className="forecast-week-variance" title="(Collected − Forecast) ÷ Forecast for elapsed dates with a valid forecast">{week.variance === null ? '—' : `${week.variance > 0 ? '+' : ''}${Math.round(week.variance)}%`}</span>
-              <strong className="due" title={`Due ${exactRupees(week.due)}`}>{croreInteger(week.due)}</strong>
-              <strong className="forecast" title={`Forecast ${exactRupees(week.forecast)}`}>{croreInteger(week.forecast)}</strong>
-              <strong className="collected" title={`Collected ${exactRupees(week.collected)}`}>{croreInteger(week.collected)}</strong>
+              <div className="forecast-calendar-date-column">
+                <span className="forecast-calendar-date forecast-week-range">{week.label}</span>
+                <span className="forecast-variance-pill forecast-week-variance" title="(Collected − Forecast) ÷ Forecast for elapsed dates with a valid forecast">{week.variance === null ? '—' : `${week.variance > 0 ? '+' : ''}${Math.round(week.variance)}%`}</span>
+              </div>
+              <div className="forecast-calendar-values" aria-label="Week due, forecast and collected">
+                <strong className="forecast-calendar-value due" title={`Due ${exactRupees(week.due)}`}>{croreInteger(week.due)}</strong>
+                <strong className="forecast-calendar-value forecast" title={`Forecast ${exactRupees(week.forecast)}`}>{croreInteger(week.forecast)}</strong>
+                <strong className="forecast-calendar-value collected" title={`Collected ${exactRupees(week.collected)}`}>{croreInteger(week.collected)}</strong>
+              </div>
             </div>
           </div>)}
         </div>}
