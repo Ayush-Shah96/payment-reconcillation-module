@@ -2293,3 +2293,56 @@ body, .enterprise-shell { background: #F4F3EF; }
   .forecast-calendar-workspace.is-auto-landscape .forecast-workspace-toolbar { padding-left: 0 !important; justify-content: space-between !important; align-items: center; }
   .forecast-calendar-workspace.is-auto-landscape .forecast-calendar-controls { margin-left: 0 !important; }
 }
+
+/* Discounting — Sheet 8 (bill discounting summary) */
+.sheet8-head { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 8px 12px; border: 1px solid #DCE0E7; border-radius: 9px; background: #E8EDF6; color: #1A2B4B; }
+.sheet8-title { display: flex; align-items: center; gap: 9px; font-size: 11px; }
+.sheet8-title strong { font-size: 14px; letter-spacing: .02em; }
+.sheet8-date { height: 28px; padding: 0 7px; border: 1px solid #B9C4D8; border-radius: 6px; background: #D6E4F7; color: #00072D; font-size: 11px; font-weight: 800; }
+.sheet8-param { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 750; }
+.sheet8-input-wrap { display: inline-flex; align-items: center; gap: 3px; }
+.sheet8-input { height: 26px; min-width: 0; padding: 0 6px; border: 1px solid #C9D1E0; border-radius: 5px; background: #FFFBD6; color: #00072D; font-size: 10px; font-weight: 750; font-variant-numeric: tabular-nums; text-align: right; outline: none; }
+.sheet8-input[type="date"] { width: 118px; text-align: left; font-size: 9px; }
+.sheet8-input:focus { border-color: #00072D; box-shadow: 0 0 0 2px rgba(0,7,45,.1); background: #fff; }
+.sheet8-input:disabled { opacity: .5; }
+.sheet8-suffix { color: #59657A; font-size: 10px; font-weight: 700; }
+.sheet8-sub { display: block; margin-top: 2px; color: #7A8499; font-size: 8px; font-weight: 600; white-space: normal; }
+.sheet8-warn { color: #A15C00; }
+.sheet8-neg { color: #B3261E; }
+.sheet8-off td { opacity: .62; }
+.sheet8-table tfoot td { position: sticky; bottom: 0; z-index: 3; border-top: 2px solid #1A2B4B; background: #E8EDF6; color: #1A2B4B; font-size: 10px; font-weight: 850; }
+.sheet8-table .discounting-company-cell { white-space: normal; }
+.sheet8-expand-head, .sheet8-expand-cell { min-width: 64px; }
+.sheet8-expand { border: 0; background: transparent; color: #315a91; font-size: 9px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.sheet8-detail-row > td { padding: 0; background: #F7F9FC; }
+.sheet8-detail-empty { padding: 10px 16px; color: #59657A; font-size: 10px; }
+.sheet8-detail { width: 100%; margin: 0; border-collapse: collapse; font-size: 9px; }
+.sheet8-detail th { position: static; min-width: 0; padding: 6px 9px; border: 0; border-bottom: 1px solid #D9DEEA; background: #EEF2F9; color: #1A2B4B; font-size: 8px; font-weight: 800; text-align: left; white-space: nowrap; }
+.sheet8-detail th.numeric-head { text-align: right; }
+.sheet8-detail td { padding: 5px 9px; border: 0; border-bottom: 1px solid #E8EBF0; background: transparent; white-space: nowrap; }
+.sheet8-excluded td { opacity: .45; text-decoration: line-through; }
+.sheet8-yes { color: #16805d; font-weight: 800; }
+.sheet8-no { color: #B3261E; font-weight: 800; }
+
+.sheet8-toolbar { flex-wrap: wrap; }
+.sheet8-spacer { flex: 1 1 auto; }
+.sheet8-unsaved { color: #A15C00; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.sheet8-save { min-width: 70px; border-color: #16805d; background: #16805d; }
+.sheet8-save:disabled { border-color: #00072D; background: #00072D; }
+.sheet8-dirty td { background: #FFFBEA; }
+.sheet8-notice { position: relative; flex: 0 0 auto; padding: 9px 34px 9px 12px; border: 1px solid #BFD3EC; border-radius: 9px; background: #EEF4FC; color: #1A2B4B; font-size: 10px; line-height: 1.5; }
+.sheet8-notice-warn { margin-top: 4px; color: #A15C00; font-weight: 650; }
+.sheet8-notice-close { position: absolute; top: 5px; right: 9px; border: 0; background: transparent; color: #59657A; font-size: 16px; line-height: 1; cursor: pointer; }
+.sheet8-pick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px; border-bottom: 1px solid #D9DEEA; background: #EEF2F9; color: #1A2B4B; font-size: 9px; font-weight: 750; }
+.sheet8-pick-bar button { height: 22px; padding: 0 8px; border: 1px solid #C9D1E0; border-radius: 5px; background: #fff; color: #24314A; font-size: 9px; font-weight: 750; cursor: pointer; }
+.sheet8-pick-bar small { margin-left: auto; color: #62718B; font-size: 8px; font-weight: 600; }
+.sheet8-unpicked td { color: #7A8499; }
+.sheet8-unpicked td .sheet8-input { background: #fff; }
+.sheet8-custom { background: #FFF2CC; border-color: #E0B94A; }
+.sheet8-detail .sheet8-input[type="date"] { width: 104px; }
+
+.sheet8-blank { background: transparent; }
+
+.sheet8-ro { display: inline-block; min-width: 24px; padding: 2px 4px; }
+.sheet8-ro.sheet8-custom { border: 1px solid #E0B94A; border-radius: 4px; }
+.sheet8-editing { background: #FFF2CC; border-color: #E0B94A; }
