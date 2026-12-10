@@ -4,6 +4,7 @@ import json
 import re
 import bcrypt
 from config.tab_access import TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from infrastructure import response_cache
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Users'])
@@ -80,6 +81,7 @@ def update_user_tab_access(target_id: str, body: dict, db: Session = Depends(get
     enabled = [item["label"] for item in TAB_ACCESS_ITEMS if tabs[item["key"]]]
     _audit(db, user, "USER_TAB_ACCESS_UPDATED", f"Updated tab access for {target['id']}: {', '.join(enabled) or 'no tabs'}")
     db.commit()
+    response_cache.clear_access(target["id"])
     return {"success": True, "userId": target["id"], "tabs": tabs}
 
 
@@ -144,7 +146,7 @@ def edit_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_u
         sets.append('role=CAST(:role AS public."UserRole")'); params["role"]=body["role"]
     if body.get("newPassword"):
         sets.append('password=:password'); params["password"]=bcrypt.hashpw(str(body["newPassword"]).encode(),bcrypt.gensalt(12)).decode()
-    if sets: sets.append('"updatedAt"=now()'); db.execute(text(f'UPDATE public."User" SET {",".join(sets)} WHERE id=:id'),params); _audit(db,user,"USER_EDITED",f"Edited user {uid}"); db.commit()
+    if sets: sets.append('"updatedAt"=now()'); db.execute(text(f'UPDATE public."User" SET {",".join(sets)} WHERE id=:id'),params); _audit(db,user,"USER_EDITED",f"Edited user {uid}"); db.commit(); response_cache.clear_access(uid)
     return {"user":_one(db,'SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive" FROM public."User" WHERE id=:id',{"id":uid}),"clipboardMessage":"Password reset" if body.get("newPassword") else ""}
 
 @router.delete("/users")
@@ -154,7 +156,7 @@ def deactivate_user(request: Request, db: Session = Depends(get_db), user=Depend
     if uid==user["id"]: raise HTTPException(400,"Cannot deactivate yourself")
     r=db.execute(text('UPDATE public."User" SET "isActive"=false,"updatedAt"=now() WHERE id=:id'),{"id":uid})
     if not r.rowcount: raise HTTPException(404,"User not found")
-    _audit(db,user,"PROFILE_UPDATE",f"Deactivated user {uid}"); db.commit(); return {"ok":True,"deactivated":True}
+    _audit(db,user,"PROFILE_UPDATE",f"Deactivated user {uid}"); db.commit(); response_cache.clear_access(uid); return {"ok":True,"deactivated":True}
 
 @router.get("/users/mappings")
 def get_mappings(db: Session = Depends(get_db), user=Depends(_require_user)):

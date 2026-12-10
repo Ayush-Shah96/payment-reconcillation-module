@@ -18,9 +18,57 @@ export function apiFetch(input, init = {}) {
     if (token && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${token}`);
     }
-    return fetch(input, {
+    const method = String(init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    const request = fetch(input, {
         ...init,
         headers,
         credentials: 'same-origin',
     });
+    // Anything saved invalidates the read cache below, so a screen never shows data older than the person's own change.
+    if (method !== 'GET' && method !== 'HEAD') request.then(response => { if (response.ok) clearApiCache(); }, () => {});
+    return request;
 }
+
+/* ---- Short in-memory cache for the Reconciliation screens -------------------------------------------------------------
+   Switching tabs re-uses the last answer for up to a minute (sales and accounts act on the same receipts, so it is kept short).
+   Any save anywhere in the app empties it. Refresh buttons call cachedGet(url, { force: true }). */
+const CACHE_MS = 60 * 1000;
+const answers = new Map();
+const inflight = new Map();
+
+function tokenTag() {
+    try { return (window.localStorage.getItem(TOKEN_KEY) || '').slice(-16); } catch { return ''; }
+}
+let epoch = 0;
+export function clearApiCache() {
+    epoch += 1;
+    answers.clear();
+    inflight.clear();
+}
+export async function cachedGet(url, { force = false } = {}) {
+    const key = `${tokenTag()}|${url}`;
+    if (!force) {
+        const hit = answers.get(key);
+        if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+        if (inflight.has(key)) return inflight.get(key);
+    }
+    const target = force ? `${url}${url.includes('?') ? '&' : '?'}refresh=true` : url;
+    const startedAt = epoch;
+    const call = (async () => {
+        const response = await apiFetch(target, { cache: 'no-store' });
+        if (!response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            const error = new Error(payload.detail || payload.message || `Request failed (${response.status})`);
+            error.status = response.status;
+            throw error;
+        }
+        const data = await response.json();
+        if (startedAt === epoch) answers.set(key, { at: Date.now(), data });
+        return data;
+    })().finally(() => { if (inflight.get(key) === call) inflight.delete(key); });
+    inflight.set(key, call);
+    return call;
+}
+
+// Saves made with plain fetch() (uploads, invoice updates) must empty this cache too.
+if (typeof window !== 'undefined') window.addEventListener('collections-api-cache-cleared', clearApiCache);

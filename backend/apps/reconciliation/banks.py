@@ -4,7 +4,8 @@ Pure functions (no database, no web framework):
 
 * ``expand_uploads``  - unpack ZIP archives into their statement files;
 * ``detect_bank``     - identify YES / Kotak / RBL / ICICI / HSBC from the CONTENTS of a sheet (never the file name);
-* ``parse_statement`` - keep the CREDIT rows only and standardise them to bank, date, particulars, UTR, amount;
+* ``parse_statement`` - read EVERY transaction line (credits and debits, with transaction id and running balance) and
+                       also return the credits on their own, standardised to bank, date, particulars, UTR, amount;
 * ``classify``        - apply the configurable exclusion patterns and the REGULAR / DISCOUNTING payer list.
 
 How each bank marks a credit (from the real statements):
@@ -234,14 +235,35 @@ def _cell(row, index):
     return row[index] if index is not None and index < len(row) else None
 
 
+_EXCEL_TEXT = re.compile(r'^="(.*)"$', re.S)
+
+
 def _clean(text) -> str:
-    return re.sub(r"\s+", " ", str(text if text is not None else "")).strip()
+    """Whitespace-trimmed text. Kotak's CSV wraps text cells as ="..." so Excel keeps them as text; that wrapper is removed."""
+    value = str(text if text is not None else "").strip()
+    wrapped = _EXCEL_TEXT.match(value)
+    if wrapped:
+        value = wrapped.group(1)
+    return re.sub(r"\s+", " ", value).strip()
 
 
-_UTR_PATTERNS = (
-    re.compile(r"\b([A-Z]{4}[0-9A-Z]\d{10,}|[A-Z]{4}R\d{10,}|[A-Z]{3,5}\d{9,}[A-Z0-9]*)\b"),   # bank-coded UTRs, e.g. YESBN..., HDFCR...
-    re.compile(r"\b(\d{12,22})\b"),                                                           # numeric UTR / reference
+# Bank-coded references (UTRs). Tried tier by tier; inside a tier the LONGEST match wins, because some statements print a short
+# internal reference next to the full UTR (e.g. HDFC100166157771 beside HDFCR52026100166157771).
+_UTR_TIERS = (
+    (re.compile(r"\b([A-Z]{4}[0-9A-Z]\d{10,}|[A-Z]{4,6}\d{10,}[A-Z0-9]*|[A-Z]{3,5}\d{9,}[A-Z0-9]*)\b"),),  # HDFCR52026..., KKBKH2627..., AXISCN1493...
+    (re.compile(r"\b(IN\d{13,16})\b"),),                                                              # NEFT references printed as IN2262...
+    (re.compile(r"\b([A-Z]{4}\d[0-9A-Z]{9,})\b"),),                                                    # IDFB6285M8319100
+    (re.compile(r"\bFCM-([0-9A-Z]{8,})\b"),),                                                          # IFT-<name>-FCM-261003PG9K1B
+    (re.compile(r"\b(\d{12,22})\b"),),                                                                # purely numeric reference
 )
+_TXN_ID_COLS = ("transactionid", "bankreference", "txnid", "transid", "tranid", "transactionno", "transactionnumber", "txnno", "transactionrefno")
+_SERIAL_COLS = ("slno", "srno", "sno", "serialno", "serialnumber")
+_BALANCE_COLS = ("balance", "balanceinr", "balanceamt", "balanceamount", "balanceamountinr", "closingbalance", "runningbalance",
+                 "availablebalance")
+_WITHDRAWAL_COLS = ("withdrawlamt", "withdrawalamt", "withdrawalamtinr", "withdrawlamtinr", "withdrawalamount", "withdrawlamount",
+                    "withdrawals", "withdrawal", "debitamount", "debitamt", "debit", "debits", "dramount", "amountdebited")
+_DEBIT_FLAGS = {"D", "DR", "DEBIT", "DR."}
+_CREDIT_FLAGS = {"C", "CR", "CREDIT", "CR."}
 
 
 def _usable_reference(value: str) -> str:
@@ -252,69 +274,172 @@ def _usable_reference(value: str) -> str:
     return v
 
 
-def extract_utr(narration: str) -> str | None:
-    """Best-effort UTR from a narration (only used when the statement has no reference column)."""
-    text = narration.upper()
-    for pattern in _UTR_PATTERNS:
-        match = pattern.search(text)
-        if match:
-            return match.group(1)
+def _bank_coded(value: str) -> str | None:
+    """A reference that looks like a real bank UTR (HDFCR52026..., YESBR1202...), not an internal advice number (RTGSINW-0117...)."""
+    found = _UTR_TIERS[0][0].findall(str(value or "").upper())
+    return max(found, key=len) if found else None
+
+
+def _account_holder(grid: list[list]) -> str | None:
+    """The account holder printed in a statement's header ("Account Name :X", a Name: cell followed by X, or an Account name column)."""
+    label = re.compile(r"^\s*(?:account\s*name|name)\s*(?::\s*(.*)|)$", re.I)
+    for r, row in enumerate(grid[:30]):
+        cells = [c for c in (row or [])]
+        for i, cell in enumerate(cells):
+            m = label.match(_clean(cell)) if isinstance(cell, str) else None
+            if not m:
+                continue
+            if (m.group(1) or "").strip():
+                return m.group(1).strip().upper()
+            below = _clean(grid[r + 1][i]) if r + 1 < len(grid) and i < len(grid[r + 1] or []) else ""
+            if norm(cell) == "accountname" and below and not below.endswith(":"):
+                return below.upper()                   # a column heading (HSBC): the value is underneath
+            nxt = next((_clean(c) for c in cells[i + 1:] if _clean(c)), "")
+            if nxt:
+                return nxt.upper()
     return None
 
 
+def extract_utr(narration: str) -> str | None:
+    """Best-effort UTR from a narration (used when the statement has no usable reference column).
+    Cheques, CMS credits and HSBC ``TFR+`` lines carry no UTR and correctly return None."""
+    text = narration.upper()
+    for tier in _UTR_TIERS:
+        found = [m for pattern in tier for m in pattern.findall(text)]
+        if found:
+            return max(found, key=len)
+    return None
+
+
+def to_balance(value, flag=None) -> Decimal | None:
+    """Running balance: plain number, ``(1,000.00)``, a ``Dr`` suffix, or a separate Dr/Cr flag column mean a negative balance."""
+    if value is None or isinstance(value, bool):
+        return None
+    negative = str(flag or "").strip().upper() in _DEBIT_FLAGS
+    if isinstance(value, str):
+        text = value.strip()
+        if re.search(r"(?i)\bdr\.?$", text) or (text.startswith("(") and text.endswith(")")):
+            negative = True
+        text = re.sub(r"(?i)\s*(dr|cr)\.?$", "", text.strip("()"))
+        amount = to_amount(text)
+    else:
+        amount = to_amount(value)
+    if amount is None:
+        return None
+    return -abs(amount) if negative else amount
+
+
+def _chronological(lines: list[dict]) -> list[dict]:
+    """Banks print statements either oldest-first (ICICI, YES) or newest-first (HSBC, RBL, Kotak). Lines are kept oldest-first, so the
+    last stored line of a day is that day's closing balance. The direction is read from the running balances, else from the dates."""
+    def net(line):
+        return (line["deposit"] or 0) - (line["withdrawal"] or 0)
+    pairs = [(a, b) for a, b in zip(lines, lines[1:]) if a["balance"] is not None and b["balance"] is not None]
+    newest_first = sum(1 for a, b in pairs if a["balance"] - net(a) == b["balance"])
+    oldest_first = sum(1 for a, b in pairs if a["balance"] + net(b) == b["balance"])
+    if newest_first != oldest_first:
+        reverse = newest_first > oldest_first
+    else:
+        reverse = len(lines) > 1 and lines[0]["date"] > lines[-1]["date"]
+    return lines[::-1] if reverse else lines
+
+
 def parse_statement(grid: list[list], filename: str = "") -> dict:
-    """Parse one statement sheet. Step 1 of the reconciliation: keep the CREDIT rows only. Returns
-    ``{"bank", "credits": [{bank, date, particulars, utr, amount}], "rows", "debits", "skipped", "headerRow", "generic"}``;
-    ``bank`` is None when the sheet is not a statement at all."""
+    """Parse one statement sheet. Every transaction line is kept (``lines``: credits AND debits, with transaction id and running
+    balance) and the credits are also returned on their own (``credits``) for reconciliation.
+
+    ``{"bank", "credits": [{bank, date, particulars, utr, amount}], "lines": [{bank, date, txnId, particulars, utr, withdrawal,
+    deposit, balance, direction}], "rows", "debits", "skipped", "headerRow", "generic", "columns", "warnings"}``; ``bank`` is None when the
+    sheet is not a statement at all. ``columns`` says which header was used for each field so the layout can be checked."""
     bank, header_index = detect_bank(grid)
     generic = None
     if bank is None:
         header_index, generic = detect_generic(grid)
         if generic is None:
-            return {"bank": None, "credits": [], "rows": 0, "debits": 0, "skipped": 0, "headerRow": None, "generic": False}
+            return {"bank": None, "credits": [], "lines": [], "rows": 0, "debits": 0, "skipped": 0, "headerRow": None, "generic": False, "columns": {}, "warnings": [], "accountHolder": None}
         bank = guess_bank(grid, filename)
     keys = _norm_row(grid[header_index])
     c_date = _first_col(keys, _DATE_COLS)
     c_narr = _first_col(keys, _NARRATION_COLS)
     c_utr = _first_col(keys, _UTR_COLS)
+    c_withdrawal = None
     if generic is not None:
         c_amount = generic.get("credit", generic.get("amount"))
         c_flag = generic.get("flag")
+        if "credit" in generic:
+            c_withdrawal = _first_col(keys, _WITHDRAWAL_COLS)
     else:
         c_amount = _first_col(keys, _AMOUNT_COLS[bank])
         # Kotak: the FIRST "Dr / Cr" describes the transaction; the second describes the balance.
         c_flag = _first_col(keys, _FLAG_COLS[bank], occurrence=0) if bank in _FLAG_COLS else None
+        if bank not in _FLAG_COLS:
+            c_withdrawal = _first_col(keys, _WITHDRAWAL_COLS)
         if c_date is None or c_amount is None or (bank in _FLAG_COLS and c_flag is None):
             raise ValueError(f"The {BANK_LABEL[bank]} statement is missing its date, amount or Dr/Cr column")
+    c_balance = _first_col(keys, _BALANCE_COLS)
+    c_balance_flag = _first_col(keys, ("drcr", "debitcredit", "crdr"), occurrence=1) if bank == "KOTAK" else None
+    c_txn = _first_col(keys, _TXN_ID_COLS)
+    c_serial = _first_col(keys, _SERIAL_COLS)
+    header = grid[header_index]
+    name_of = lambda i: (str(header[i]).strip() if i is not None and i < len(header) else None)
+    columns = {"date": name_of(c_date), "narration": name_of(c_narr), "reference": name_of(c_utr), "amount": name_of(c_amount),
+               "withdrawal": name_of(c_withdrawal), "balance": name_of(c_balance), "txnId": name_of(c_txn) or name_of(c_utr) or name_of(c_serial)}
 
-    credits, total_rows, skipped, debits = [], 0, 0, 0
+    warnings = []
+    if c_balance is None:
+        warnings.append("No balance column was found, so the Balance INR column will be empty for this statement")
+    if c_flag is None and c_withdrawal is None:
+        warnings.append("No withdrawal / debit column was found, so debits are not listed for this statement")
+    bank_label = BANK_LABEL[bank]
+    credits, lines, total_rows, skipped, debits = [], [], 0, 0, 0
     for row in grid[header_index + 1:]:
         if not row or all(c in (None, "") for c in row):
             continue
         total_rows += 1
-        if c_flag is not None:
-            flag = _clean(_cell(row, c_flag)).upper()
-            if flag not in {"C", "CR", "CREDIT", "CR."}:
-                debits += 1
-                continue
+        flag = _clean(_cell(row, c_flag)).upper() if c_flag is not None else None
         amount = to_amount(_cell(row, c_amount))
-        if amount is None or amount <= 0:
-            debits += 1                                # blank Deposit / Credit column = a debit row
-            continue
+        deposit = withdrawal = None
+        if flag is not None:
+            if flag in _CREDIT_FLAGS and amount is not None and amount > 0:
+                deposit = amount
+            elif flag in _DEBIT_FLAGS and amount is not None and amount > 0:
+                withdrawal = amount
+        else:
+            if amount is not None and amount > 0:
+                deposit = amount
+            if c_withdrawal is not None:
+                w = to_amount(_cell(row, c_withdrawal))
+                if w is not None and w != 0 and deposit is None:
+                    withdrawal = abs(w)                # HSBC prints debits as negative numbers
         receipt_date = to_date(_cell(row, c_date))
+        if deposit is None and withdrawal is None:
+            continue                                   # opening balance, totals, footnotes: not a transaction
         if receipt_date is None:
-            skipped += 1                               # totals, repeated headers, footnotes
+            if deposit is not None:
+                skipped += 1                           # totals, repeated headers, footnotes
             continue
         narration = _clean(_cell(row, c_narr)) if c_narr is not None else ""
         reference = _clean(_cell(row, c_utr)) if c_utr is not None else ""
         if not narration:
             narration = reference
-        credits.append({
-            "bank": BANK_LABEL[bank], "date": receipt_date, "particulars": narration, "amount": amount,
-            "utr": _usable_reference(reference) or extract_utr(narration) or None,
-        })
-    return {"bank": bank, "credits": credits, "rows": total_rows, "debits": debits, "skipped": skipped,
-            "headerRow": header_index + 1, "generic": generic is not None}
+        ref = _usable_reference(reference)
+        utr = ref if _bank_coded(ref) else (_bank_coded(narration) or ref or extract_utr(narration) or None)
+        txn_id = _clean(_cell(row, c_txn)) if c_txn is not None else ""
+        if txn_id.upper() in {"NONREF", "NA", "N/A", "NIL", "NULL"}:
+            txn_id = ""
+        if not txn_id:
+            txn_id = _usable_reference(reference) or (_clean(_cell(row, c_serial)) if c_serial is not None else "")
+        balance = to_balance(_cell(row, c_balance), _cell(row, c_balance_flag) if c_balance_flag is not None else None) if c_balance is not None else None
+        lines.append({"bank": bank_label, "date": receipt_date, "txnId": txn_id or None, "particulars": narration, "utr": utr,
+                      "withdrawal": withdrawal, "deposit": deposit, "balance": balance, "direction": "CR" if deposit is not None else "DR"})
+        if deposit is None:
+            debits += 1
+        else:
+            credits.append({"bank": bank_label, "date": receipt_date, "particulars": narration, "amount": deposit, "utr": utr})
+    lines = _chronological(lines)
+    return {"bank": bank, "credits": credits, "lines": lines, "rows": total_rows, "debits": debits, "skipped": skipped,
+            "headerRow": header_index + 1, "generic": generic is not None, "columns": columns, "warnings": warnings,
+            "accountHolder": _account_holder(grid[:header_index + 2])}
 
 
 # ---------------------------------------------------------------------------------------------

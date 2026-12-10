@@ -367,7 +367,7 @@ function resolveEmailTokens(text, customer, staffEmailMap, companyName, selected
     const values = buildTokenValues(customer, selectedInvoices || [], companyName, staffEmailMap, staffNameEmailMap || new Map(), roleStaffMap || new Map());
     return resolveTokens(text, values);
 }
-function EmailChipField({ label, chips, input, setInput, onAdd, onRemove }) {
+export function EmailChipField({ label, chips, input, setInput, onAdd, onRemove }) {
     function commit() {
         const val = input.trim();
         if (val && val.includes('@') && !chips.includes(val)) {

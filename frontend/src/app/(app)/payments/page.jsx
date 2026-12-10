@@ -1,18 +1,32 @@
 'use client';
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { useDebounce } from '@/lib/useDebounce';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { formatCurrency, formatDate, todayISO } from '@/lib/utils';
 import { fetchJson } from '@/lib/http';
 import { exportToExcel } from '@/lib/excel';
 import { useToast } from '@/lib/toast';
 import { useUnsavedWarning } from '@/hooks/useUnsavedWarning';
 import { CustomerCombobox } from '@/components/CustomerCombobox';
+import SalesReceipts from '@/components/payments/SalesReceipts';
+import CollectedView from '@/components/reconciliation/CollectedView';
+import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
 const SOURCE_CONFIG = {
     MANUAL: { label: 'Manual', cls: 'bg-blue-50 text-blue-700 border border-blue-200' },
-    SNAPSHOT_INFERRED: { label: 'Inferred', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
+    SNAPSHOT_INFERRED: { label: 'From upload', cls: 'bg-amber-50 text-amber-700 border border-amber-200' },
     FILE_UPLOAD: { label: 'Imported', cls: 'bg-purple-50 text-purple-700 border border-purple-200' },
 };
-export default function PaymentsPage() {
+const sourceLabel = (p) => SOURCE_CONFIG[p.source]?.label || p.source;
+const customerOf = (p) => p.invoice?.customer?.name || p.customerName || '';
+const invoiceOf = (p) => p.invoice?.invoiceNumber || p.invoiceNumber || '';
+const LEDGER_COLUMNS = [
+    { key: 'customer', label: 'Customer', type: 'text', value: customerOf },
+    { key: 'invoice', label: 'Invoice No', type: 'text', value: invoiceOf },
+    { key: 'amount', label: 'Amount', type: 'number', value: (p) => p.amount },
+    { key: 'date', label: 'Payment Date', type: 'date', value: (p) => p.paymentDate },
+    { key: 'source', label: 'Source', type: 'text', value: sourceLabel },
+    { key: 'note', label: 'Note', type: 'text', value: (p) => p.note },
+];
+const SHOW_STEP = 200;
+function PaymentsLedger() {
     const [payments, setPayments] = useState([]);
     const [invoices, setInvoices] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -21,71 +35,70 @@ export default function PaymentsPage() {
     const [form, setForm] = useState({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
     const defaultDate = todayISO();
     const [saving, setSaving] = useState(false);
-    const [search, setSearch] = useState('');
-    const debouncedSearch = useDebounce(search, 400);
-    const [localSourceFilter, setLocalSourceFilter] = useState('');
-    const [sortKey, setSortKey] = useState('paymentDate');
-    const [sortDir, setSortDir] = useState('desc');
     const [confirmId, setConfirmId] = useState(null);
     const [deleting, setDeleting] = useState(null);
     const [dupWarning, setDupWarning] = useState(false);
     const [selectedPaymentIds, setSelectedPaymentIds] = useState(new Set());
     const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
     const [bulkDeleting, setBulkDeleting] = useState(null);
-    const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
-    const [summary, setSummary] = useState({ totalReceived: 0, manualCount: 0, inferredCount: 0, importedCount: 0 });
+    const [limit, setLimit] = useState(SHOW_STEP);
     const fileRef = useRef(null);
-    const sentinelRef = useRef(null);
-    const loadingRef = useRef(false);
-    const pageRef = useRef(page);
-    const totalPagesRef = useRef(1);
     const genRef = useRef(0);
     const { toast, toastWithUndo } = useToast();
     useUnsavedWarning(showForm);
-    const loadPayments = useCallback(async (p = 1, q = search, sk = sortKey, sd = sortDir) => {
-        const gen = genRef.current;
+    // The whole ledger is loaded once; the column headers sort and filter it here.
+    const loadPayments = useCallback(async () => {
+        const gen = ++genRef.current;          // an older answer arriving late is dropped
         setLoading(true);
-        loadingRef.current = true;
-        const params = new URLSearchParams();
-        if (q)
-            params.set('search', q);
-        params.set('sortKey', sk);
-        params.set('sortDir', sd);
-        params.set('page', String(p));
-        params.set('pageSize', '50000');
-        const res = await fetch(`/api/payments?${params}`);
-        if (gen !== genRef.current)
-            return;
-        if (res.ok) {
+        try {
+            const res = await fetch('/api/payments?sortKey=paymentDate&sortDir=desc&pageSize=100000');
+            if (!res.ok)
+                throw new Error(`Could not load payments (${res.status})`);
             const data = await res.json();
-            const pmts = Array.isArray(data.payments) ? data.payments : [];
-            setPayments(prev => p <= 1 ? pmts : [...prev, ...pmts]);
-            setTotal(data.total);
-            setPage(data.page);
-            totalPagesRef.current = data.totalPages;
-            setSummary({ totalReceived: Number(data.summary?.totalReceived ?? 0), manualCount: Number(data.summary?.manualCount ?? 0), inferredCount: Number(data.summary?.inferredCount ?? 0), importedCount: Number(data.summary?.importedCount ?? 0) });
+            if (gen === genRef.current)
+                setPayments(Array.isArray(data.payments) ? data.payments : []);
         }
-        setLoading(false);
-        loadingRef.current = false;
-    }, [sortKey, sortDir]);
+        catch (err) {
+            if (gen === genRef.current)
+                toast(err?.message || 'Could not load payments', 'error');
+        }
+        finally {
+            if (gen === genRef.current)
+                setLoading(false);
+        }
+    }, [toast]);
     useEffect(() => {
-        loadPayments(1, debouncedSearch);
-        fetchJson('/api/invoices?page=1&pageSize=5000&includePayments=false', undefined, { invoices: [], total: 0 }).then(d => setInvoices(d.invoices || []));
-    }, [loadPayments, debouncedSearch]);
-    useEffect(() => { pageRef.current = page; }, [page]);
-    useEffect(() => {
-        const sentinel = sentinelRef.current;
-        if (!sentinel)
-            return;
-        const observer = new IntersectionObserver(entries => {
-            if (entries[0].isIntersecting && pageRef.current < totalPagesRef.current && !loadingRef.current) {
-                loadPayments(pageRef.current + 1);
-            }
-        }, { threshold: 0.1 });
-        observer.observe(sentinel);
-        return () => observer.disconnect();
+        setSelectedPaymentIds(new Set());
+        loadPayments();
     }, [loadPayments]);
+    const table = useColumnTable(payments, LEDGER_COLUMNS);
+    const displayPayments = table.rows;
+    // A row hidden by a filter must not stay selected for deletion.
+    useEffect(() => {
+        setSelectedPaymentIds(new Set());
+        setLimit(SHOW_STEP);
+    }, [table.filters]);
+    const summary = useMemo(() => displayPayments.reduce((t, p) => ({
+        totalReceived: t.totalReceived + Number(p.amount || 0),
+        manualCount: t.manualCount + (p.source === 'MANUAL' ? 1 : 0),
+        inferredCount: t.inferredCount + (p.source === 'SNAPSHOT_INFERRED' ? 1 : 0),
+        importedCount: t.importedCount + (p.source === 'FILE_UPLOAD' ? 1 : 0),
+    }), { totalReceived: 0, manualCount: 0, inferredCount: 0, importedCount: 0 }), [displayPayments]);
+    const total = displayPayments.length;
+    // The invoice list is only needed by the Record Payment form, so it is not downloaded until the form is opened.
+    const loadFormInvoices = useCallback(async () => {
+        const all = [];
+        for (let p = 1, pages = 1; p <= pages; p += 1) {
+            const data = await fetchJson(`/api/invoices?page=${p}&pageSize=5000&includePayments=false`, undefined, { invoices: [], totalPages: 0 });
+            all.push(...(data.invoices || []));
+            pages = data.totalPages || 0;
+        }
+        setInvoices(all);
+    }, []);
+    useEffect(() => {
+        if (showForm)
+            loadFormInvoices();
+    }, [showForm, loadFormInvoices]);
     // Derived: unique customers from unpaid invoices
     const customers = Array.from(new Map(invoices.filter(inv => inv?.customer?.id).map((inv) => [inv.customer.id, inv.customer])).values()).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
     const invoicesForCustomer = invoices.filter((inv) => inv?.customer?.id === selectedCustomerId);
@@ -97,18 +110,27 @@ export default function PaymentsPage() {
         const inv = invoices.find((i) => i.id === invoiceId);
         setForm((prev) => ({ ...prev, invoiceId, amount: inv ? inv.outstandingAmount.toFixed(2) : prev.amount }));
     }
+    async function errorText(res, fallback) {
+        const payload = await res.json().catch(() => ({}));
+        return payload.detail || payload.message || `${fallback} (${res.status})`;
+    }
     async function handleFileUpload(file) {
         const fd = new FormData();
         fd.append('file', file);
-        await fetch('/api/upload?type=payments', { method: 'POST', body: fd });
-        loadPayments(1);
+        const res = await fetch('/api/upload?type=payments', { method: 'POST', body: fd });
+        if (!res.ok)
+            toast(await errorText(res, 'Import failed'), 'error');
+        loadPayments();
     }
-    function checkDuplicate() {
+    // Asks the server, so a matching payment is found even if it is not on a page that has been scrolled to.
+    async function checkDuplicate() {
         if (!form.invoiceId || !form.amount || !form.paymentDate)
             return false;
-        return payments.some((p) => (p.invoice?.invoiceNumber || p.invoiceNumber) === invoices.find((i) => i.id === form.invoiceId)?.invoiceNumber &&
-            p.amount === parseFloat(form.amount) &&
-            p.paymentDate.startsWith(form.paymentDate));
+        const res = await fetch(`/api/payments?invoiceId=${encodeURIComponent(form.invoiceId)}&pageSize=1000`);
+        if (!res.ok)
+            return false;
+        const data = await res.json();
+        return (data.payments || []).some((p) => p.amount === parseFloat(form.amount) && String(p.paymentDate).startsWith(form.paymentDate));
     }
     async function handleSaveFifo() {
         if (!selectedCustomerId || !form.amount || !form.paymentDate) {
@@ -127,10 +149,17 @@ export default function PaymentsPage() {
             if (remaining <= 0)
                 break;
             const apply = Math.min(remaining, inv.outstandingAmount);
-            await fetch('/api/payments', {
+            const res = await fetch('/api/payments', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ invoiceId: inv.id, amount: apply, paymentDate: form.paymentDate, note: form.note || 'FIFO allocation' }),
             });
+            if (!res.ok) {
+                toast(`${await errorText(res, 'Could not save')} — ₹${remaining.toFixed(2)} was not allocated`, 'error');
+                setSaving(false);
+                loadPayments();
+                loadFormInvoices();
+                return;
+            }
             remaining -= apply;
             anyApplied = true;
         }
@@ -144,10 +173,7 @@ export default function PaymentsPage() {
         setDupWarning(false);
         setForm({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
         toast(`Payment split across invoices (FIFO)${remaining > 0 ? ` — ₹${remaining.toFixed(2)} unallocated` : ''}`);
-        await loadPayments(1);
-        // Reload invoices too so customer totals are fresh
-        const invRes = await fetchJson('/api/invoices?page=1&pageSize=5000&includePayments=false', undefined, { invoices: [], total: 0 });
-        setInvoices(invRes.invoices || []);
+        await loadPayments();
         setSaving(false);
     }
     async function handleSave(forceSave = false) {
@@ -155,23 +181,27 @@ export default function PaymentsPage() {
             toast('Fill all required fields', 'error');
             return;
         }
-        if (!forceSave && checkDuplicate()) {
+        if (!forceSave && await checkDuplicate()) {
             setDupWarning(true);
             return;
         }
         setDupWarning(false);
         setSaving(true);
-        await fetch('/api/payments', {
+        const saved = await fetch('/api/payments', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...form, amount: parseFloat(form.amount) }),
         });
         setSaving(false);
+        if (!saved.ok) {          // the form stays open with what was typed
+            toast(await errorText(saved, 'Could not record the payment'), 'error');
+            return;
+        }
         setShowForm(false);
         setSelectedCustomerId('');
         const savedForm = { ...form };
         setForm({ invoiceId: '', amount: '', paymentDate: todayISO(), note: '' });
-        loadPayments(1);
+        loadPayments();
         toastWithUndo('Payment recorded', async () => {
             const res = await fetch(`/api/payments?invoiceId=${savedForm.invoiceId}`);
             if (res.ok) {
@@ -179,7 +209,7 @@ export default function PaymentsPage() {
                 const match = data.payments.find(p => Math.abs(p.amount - parseFloat(savedForm.amount)) < 0.01);
                 if (match) {
                     await fetch(`/api/payments?id=${match.id}`, { method: 'DELETE' });
-                    loadPayments(1);
+                    loadPayments();
                     toast('Payment undone');
                 }
             }
@@ -191,14 +221,14 @@ export default function PaymentsPage() {
         await fetch(`/api/payments?id=${id}`, { method: 'DELETE' });
         setDeleting(null);
         setConfirmId(null);
-        loadPayments(page);
+        loadPayments();
         if (payment) {
             toastWithUndo(`Payment of ${formatCurrency(payment.amount)} deleted`, async () => {
                 await fetch('/api/payments', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ invoiceId: payment.invoiceId || '', amount: payment.amount, paymentDate: payment.paymentDate.split('T')[0], note: payment.note || '' }),
                 });
-                loadPayments(page);
+                loadPayments();
             });
         }
         else {
@@ -216,69 +246,41 @@ export default function PaymentsPage() {
         });
         setBulkDeleting(null);
         setSelectedPaymentIds(new Set());
-        loadPayments(page);
+        loadPayments();
         if (res.ok)
             toast(`Deleted ${ids.length} payment(s)`);
         else
             toast('Failed to delete some payments', 'error');
     }
-    const displayPayments = localSourceFilter
-        ? payments.filter(p => p.source === localSourceFilter)
-        : payments;
-    function handleSearch(val) {
-        genRef.current++;
-        setSearch(val);
-        setPage(1);
-        setPayments([]);
-    }
-    function handleSort(key) {
-        const nextDir = sortKey === key ? (sortDir === 'asc' ? 'desc' : 'asc') : 'desc';
-        setSortKey(key);
-        setSortDir(nextDir);
-        genRef.current++;
-        setPage(1);
-        setPayments([]);
-    }
-    function SortIcon({ col }) {
-        if (sortKey !== col)
-            return <span className="text-gray-300 ml-0.5 text-[10px]">↕</span>;
-        return <span className="text-[#1b4f99] ml-0.5 font-bold text-[10px]">{sortDir === 'asc' ? '↑' : '↓'}</span>;
+    async function handleExport() {
+        await exportToExcel(displayPayments.map((p) => ({
+            'Customer': customerOf(p) || '—', 'Invoice No': invoiceOf(p) || '—',
+            'Amount': p.amount, 'Payment Date': formatDate(p.paymentDate) || '',
+            'Source': sourceLabel(p), 'Note': p.note || '',
+        })), 'Payments', 'Payments');
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
-    return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
+    return (<div className="p-4 md:p-5 flex flex-col gap-3 flex-1 min-h-0 h-full overflow-hidden bg-[#f4f3ef]">
       {/* Summary stats */}
       <div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 gap-2">
         {[
-            { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${total} records`, color: 'text-green-700', border: 'border-l-green-500', filter: '' },
-            { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', color: 'text-blue-700', border: 'border-l-blue-500', filter: 'MANUAL' },
-            { label: 'Inferred from Upload', value: summary.inferredCount.toString(), sub: 'auto-detected', color: 'text-amber-700', border: 'border-l-amber-400', filter: 'SNAPSHOT_INFERRED' },
-            { label: 'Imported', value: summary.importedCount.toString(), sub: 'from payment file', color: 'text-purple-700', border: 'border-l-purple-500', filter: 'FILE_UPLOAD' },
-        ].map((s) => {
-            const isActive = localSourceFilter === s.filter && s.filter !== '';
-            return (<div key={s.label} onClick={() => s.filter !== undefined ? setLocalSourceFilter(localSourceFilter === s.filter ? '' : s.filter) : undefined} className={`border border-[#e0ddd4] border-l-4 ${s.border} rounded-lg px-3 py-2.5 ${s.filter !== undefined ? 'cursor-pointer hover:shadow-sm' : ''} transition-all ${isActive ? 'bg-[#1b4f99] border-l-[#1b4f99] border-[#1b4f99]' : 'bg-white'}`}>
-            <p className={`text-[9.5px] font-semibold uppercase tracking-[0.07em] mb-1 ${isActive ? 'text-white/80' : 'text-gray-400'}`}>{s.label}</p>
-            <p className={`text-[15px] font-semibold tabular-nums ${isActive ? 'text-white' : s.color}`}>{s.value}</p>
-            <p className={`text-[10.5px] mt-0.5 ${isActive ? 'text-white/70' : 'text-gray-400'}`}>{s.sub}</p>
-          </div>);
-        })}
+            { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${total} records`, color: 'text-green-700', border: 'border-l-green-500' },
+            { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', color: 'text-blue-700', border: 'border-l-blue-500' },
+            { label: 'From uploads', value: summary.inferredCount.toString(), sub: 'auto-detected', color: 'text-amber-700', border: 'border-l-amber-400' },
+            { label: 'Imported', value: summary.importedCount.toString(), sub: 'from payment file', color: 'text-purple-700', border: 'border-l-purple-500' },
+        ].map((s) => (<div key={s.label} className={`bg-white border border-[#e0ddd4] border-l-4 ${s.border} rounded-lg px-3 py-2.5`}>
+            <p className="text-[9.5px] font-semibold uppercase tracking-[0.07em] mb-1 text-gray-400">{s.label}</p>
+            <p className={`text-[15px] font-semibold tabular-nums ${s.color}`}>{s.value}</p>
+            <p className="text-[10.5px] mt-0.5 text-gray-400">{s.sub}</p>
+          </div>))}
       </div>
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 bg-white border border-[#e0ddd4] rounded-lg px-3 py-2 shadow-sm">
-        <div className="relative">
-          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
-          </svg>
-          <input type="text" placeholder="Search customer or invoice…" value={search} onChange={(e) => handleSearch(e.target.value)} className={`pl-8 pr-3 py-1.5 border rounded-full text-[12.5px] w-52 focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 ${search ? 'border-[#1b4f99] ring-2 ring-blue-100' : 'border-[#c5c2ae]'}`}/>
-        </div>
-
+        <ActiveFilters table={table} />
         <div className="ml-auto flex items-center gap-2">
           <span className="text-[12px] text-gray-400">{total} records</span>
-          <button onClick={() => exportToExcel(displayPayments.map((p) => ({
-            'Customer': p.invoice?.customer?.name || p.customerName || '—', 'Invoice No': p.invoice?.invoiceNumber || p.invoiceNumber || '—',
-            'Amount': p.amount, 'Payment Date': formatDate(p.paymentDate) || '',
-            'Source': SOURCE_CONFIG[p.source]?.label || p.source, 'Note': p.note || '',
-        })), 'Payments', 'Payments')} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-700 rounded-lg text-[12px] font-medium transition-colors">
+          <button onClick={handleExport} disabled={!total} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-700 rounded-lg text-[12px] font-medium transition-colors">
             <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
             </svg>
@@ -358,7 +360,7 @@ export default function PaymentsPage() {
       {/* Inferred payments info */}
       {summary.inferredCount > 0 && (<div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5 flex items-center gap-2 text-[12px] text-amber-700">
           <svg className="w-4 h-4 text-amber-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-          <span><strong>{summary.inferredCount} inferred payments</strong> were auto-detected when outstanding amounts decreased across uploads. Review and delete any that are incorrect.</span>
+          <span><strong>{summary.inferredCount} payments</strong> were recorded because an upload showed the invoice reduced or no longer listed. Review and delete any that are incorrect.</span>
         </div>)}
 
       {/* Table */}
@@ -368,19 +370,14 @@ export default function PaymentsPage() {
             <thead className="sticky top-0 z-10">
               <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
                 <th className="px-2 py-2.5 w-8">
-                  <input type="checkbox" checked={selectedPaymentIds.size === payments.length && payments.length > 0} onChange={e => {
+                  <input type="checkbox" aria-label="Select all shown" checked={selectedPaymentIds.size === displayPayments.length && displayPayments.length > 0} onChange={e => {
             if (e.target.checked)
-                setSelectedPaymentIds(new Set(payments.map(p => p.id)));
+                setSelectedPaymentIds(new Set(displayPayments.map(p => p.id)));
             else
                 setSelectedPaymentIds(new Set());
         }} className="cursor-pointer"/>
                 </th>
-                <th onClick={() => handleSort('customer')} className={`text-left px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortKey === 'customer' ? 'text-gray-800' : 'text-gray-500'}`}>Customer<SortIcon col="customer"/></th>
-                <th onClick={() => handleSort('invoiceNumber')} className={`text-left px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortKey === 'invoiceNumber' ? 'text-gray-800' : 'text-gray-500'}`}>Invoice No<SortIcon col="invoiceNumber"/></th>
-                <th onClick={() => handleSort('amount')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortKey === 'amount' ? 'text-gray-800' : 'text-gray-500'}`}>Amount<SortIcon col="amount"/></th>
-                <th onClick={() => handleSort('paymentDate')} className={`text-center px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortKey === 'paymentDate' ? 'text-gray-800' : 'text-gray-500'}`}>Payment Date<SortIcon col="paymentDate"/></th>
-                <th onClick={() => handleSort('source')} className={`text-center px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortKey === 'source' ? 'text-gray-800' : 'text-gray-500'}`}>Source<SortIcon col="source"/></th>
-                <th className="text-left px-4 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Note</th>
+                {LEDGER_COLUMNS.map(c => <ColumnHeader key={c.key} table={table} column={c.key} className="text-left px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-500"/>)}
                 <th className="px-4 py-2.5"></th>
               </tr>
               {selectedPaymentIds.size > 0 && (<tr className="bg-red-50">
@@ -409,11 +406,11 @@ export default function PaymentsPage() {
                       <svg className="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/>
                       </svg>
-                      <p className="text-[13px] font-medium text-gray-600">No payments recorded yet</p>
+                      <p className="text-[13px] font-medium text-gray-600">{payments.length ? 'Nothing matches the column filters' : 'No payments recorded yet'}</p>
                       <p className="text-[12px] mt-1">Payments are recorded when invoices are marked as paid, inferred from uploads, or entered manually.</p>
                     </div>
                   </td>
-                </tr>) : displayPayments.map((p) => (<tr key={p.id} className={`hover:bg-[#fafaf7] transition-colors ${confirmId === p.id ? 'bg-red-50' : ''} ${selectedPaymentIds.has(p.id) ? 'bg-blue-50/40' : ''}`}>
+                </tr>) : displayPayments.slice(0, limit).map((p) => (<tr key={p.id} className={`hover:bg-[#fafaf7] transition-colors ${confirmId === p.id ? 'bg-red-50' : ''} ${selectedPaymentIds.has(p.id) ? 'bg-blue-50/40' : ''}`}>
                   <td className="px-2 py-2.5">
                     <input type="checkbox" checked={selectedPaymentIds.has(p.id)} onChange={() => {
                 const next = new Set(selectedPaymentIds);
@@ -442,10 +439,8 @@ export default function PaymentsPage() {
                 </tr>))}
             </tbody>
           </table>
-          <div ref={sentinelRef} className="h-4"/>
-          {loading && payments.length > 0 && (<div className="text-center py-4 text-gray-400 text-[12px]">Loading more…</div>)}
-          {!loading && payments.length > 0 && payments.length < total && (<div className="text-center py-2 text-[11px] text-amber-600 font-medium">
-              Showing {payments.length} of {total} records — scroll down or refine filters to see more
+          {displayPayments.length > limit && (<div className="text-center py-3">
+              <button type="button" onClick={() => setLimit(n => n + SHOW_STEP)} className="forecast-control font-bold">Show more ({displayPayments.length - limit} remaining)</button>
             </div>)}
         </div>
       </div>
@@ -478,5 +473,22 @@ export default function PaymentsPage() {
         handleFileUpload(f);
         e.target.value = '';
     } }}/>
+    </div>);
+}
+
+/** Payments page: Invoices (the sales team picks invoices for each bank receipt and marks it paid), Collected (from
+ *  outstanding uploads) and the payment ledger. Who can open the page at all is decided by the administrator (Settings -> tab access). */
+const VIEWS = [['invoices', 'Invoices'], ['collected', 'Collected'], ['ledger', 'Payment Ledger']];
+
+export default function PaymentsPage() {
+    const [view, setView] = useState('invoices');
+    return (<div className="flex flex-col h-full overflow-hidden bg-[#f4f3ef]">
+      <div className="recon-view-tabs mx-4 md:mx-5 mt-3" role="tablist" aria-label="Payments view">
+        {VIEWS.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={view === key} className={view === key ? 'is-active' : ''} onClick={() => setView(key)}>{label}</button>)}
+      </div>
+      {view === 'ledger' ? <div className="flex-1 min-h-0 flex flex-col"><PaymentsLedger /></div>
+        : <div className="flex-1 min-h-0 overflow-auto px-4 md:px-5 py-3">
+            {view === 'invoices' ? <SalesReceipts /> : <div className="flex flex-col gap-[11px]"><CollectedView endpoint="/api/reconciliation/sales/collections" /></div>}
+          </div>}
     </div>);
 }

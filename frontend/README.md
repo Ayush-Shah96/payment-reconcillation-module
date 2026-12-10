@@ -42,3 +42,11 @@ After replacing the frontend, run `npm ci` and `npm run dev` (or `npm run build`
 - Customer frontend normalizes missing summary fields and pagination metadata before rendering.
 - Invoice and payment views guard missing nested customer/invoice relations and fall back to flat API fields.
 - These changes prevent crashes; they do not by themselves certify all workflows or database behaviour.
+
+
+## Role-focused workspaces (December 2026)
+- Added `/work` as a role-aware work queue with task counts, queue value, actionable previews and shortcuts.
+- Added `/work/bank-receipts` as a dedicated Sales payment inbox using the existing receipt and invoice-allocation APIs.
+- Added the Work entry to the main navigation; the Sales receipt route remains protected by the existing Payments tab-access check.
+- Registered the existing read-only workspace API router (`/api/work/queue` and customer overview) with the combined backend API router.
+- The Accounts queue links into the existing Reconciliation workspace; no accounting write-back integration or automatic invoice-ledger mutation has been introduced.

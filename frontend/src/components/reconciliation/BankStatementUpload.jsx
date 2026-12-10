@@ -1,6 +1,11 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
+import { downloadFile, queryString } from '@/lib/downloadFile';
+import { useSession } from 'next-auth/react';
+import { useEffectiveSession } from '@/lib/effective-session';
+
+const ADMIN_ROLES = ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'];
 
 function inr(value) {
     const n = Number(value || 0);
@@ -12,11 +17,14 @@ async function errorOf(res, fallback) {
 }
 
 export default function BankStatementUpload() {
+    const { data: session } = useSession();
+    const { effectiveUser, isImpersonating } = useEffectiveSession();
+    const isAdmin = ADMIN_ROLES.includes(String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase());
     const fileRef = useRef(null);
-    const legacyRef = useRef(null);
     const [uploading, setUploading] = useState(false);
+    const [period, setPeriod] = useState({ start: '', end: '' });
     const [report, setReport] = useState(null);
-    const [legacyReport, setLegacyReport] = useState(null);
+    const [downloading, setDownloading] = useState(false);
     const [error, setError] = useState('');
     const [rules, setRules] = useState({ exclude: '', discountingPayers: '' });
     const [rulesSaved, setRulesSaved] = useState('');
@@ -36,10 +44,17 @@ export default function BankStatementUpload() {
     async function upload(event) {
         const files = Array.from(event.target.files || []);
         if (!files.length) return;
+        if (period.start && period.end && period.start > period.end) {
+            setError('The "from" date is after the "to" date.');
+            event.target.value = '';
+            return;
+        }
         setUploading(true); setError(''); setReport(null);
         try {
             const fd = new FormData();
             files.forEach(file => fd.append('files', file));
+            if (period.start) fd.append('start', period.start);
+            if (period.end) fd.append('end', period.end);
             const res = await apiFetch('/api/reconciliation/upload/statements', { method: 'POST', body: fd });
             if (!res.ok) throw await errorOf(res, 'Upload failed');
             setReport((await res.json()).summary);
@@ -52,22 +67,12 @@ export default function BankStatementUpload() {
         }
     }
 
-    async function uploadLegacy(event) {
-        const file = event.target.files?.[0];
-        if (!file) return;
-        setUploading(true); setError(''); setLegacyReport(null);
-        try {
-            const fd = new FormData();
-            fd.append('file', file);
-            const res = await apiFetch('/api/reconciliation/upload', { method: 'POST', body: fd });
-            if (!res.ok) throw await errorOf(res, 'Upload failed');
-            setLegacyReport((await res.json()).summary);
-        } catch (err) {
-            setError(err?.message || 'Upload failed.');
-        } finally {
-            setUploading(false);
-            if (legacyRef.current) legacyRef.current.value = '';
-        }
+    async function downloadConsolidated() {
+        if (!report?.exportRange) return;
+        setDownloading(true); setError('');
+        try { await downloadFile(`/api/reconciliation/consolidated${queryString(report.exportRange)}`, 'Consolidated_Statements.xlsx'); }
+        catch (err) { setError(err?.message || 'Could not download the Excel.'); }
+        finally { setDownloading(false); }
     }
 
     async function saveRules() {
@@ -116,27 +121,37 @@ export default function BankStatementUpload() {
     return (<div className="flex flex-col gap-3 max-w-[820px]">
       <div className={card}>
         <h3 className="font-semibold text-[13px] text-gray-900 mb-1">Bank Statements</h3>
-        <p className="text-[12px] text-gray-500 mb-4">Select all the bank statements together - several files at once are fine (.xlsx / .xls; .csv and ZIP also work) for YES, Kotak, RBL, ICICI and HSBC. The bank is identified from the contents, never from the file name. Only credits are taken and the exclusion rules below are applied. Each credit is then matched, on the Reconcillation page, to the system's own invoices (the Outstanding Invoices data) and a consolidated Excel can be downloaded there.</p>
+        <p className="text-[12px] text-gray-500 mb-4">Select all the bank statements together - several files at once are fine (.xlsx / .xls; .csv and ZIP also work) for YES, Kotak, RBL, ICICI and HSBC. The bank is identified from the contents, never from the file name. Every line is kept for Reconciliation → Bank Statement; debits and transfers between our own accounts are filtered out, and the remaining credits go to the salesmen (Payments → Bank receipts) and to the administrators' consolidated Excel.</p>
+        <fieldset className="mb-3 flex flex-wrap items-end gap-3 border-0 p-0">
+          <legend className="mb-1 text-[11px] font-semibold text-gray-700">Transaction dates to take from these statements</legend>
+          {[['start', 'From'], ['end', 'To']].map(([key, label]) => <label key={key} className="flex flex-col text-[10px] text-gray-500">{label}
+            <input type="date" value={period[key]} onChange={e => setPeriod(p => ({ ...p, [key]: e.target.value }))} className="rounded-lg border border-[#d8d5cc] px-2 py-1.5 text-[12px] text-gray-800" /></label>)}
+          <span className="pb-2 text-[11px] text-gray-500">{period.start || period.end ? 'Only these dates are imported; the Bank Statement and closing balance show them.' : 'Leave empty to take every date in the files.'}</span>
+        </fieldset>
         <input ref={fileRef} type="file" multiple accept=".zip,.csv,.xls,.xlsx,.xlsm" onChange={upload} className="hidden" id="bank-statement-upload" />
         <label htmlFor="bank-statement-upload" className={`${button} ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>
-          {uploading ? 'Reading statements…' : 'Upload bank statements (one or many files)'}
+          {uploading ? 'Reading statements…' : 'Upload bank statements (the 5 Excel files, or a ZIP)'}
         </label>
         {error && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
         {report && (<div role="status" className="mt-3 flex flex-col gap-2 text-[12px]">
           {report.missingBanks?.length > 0 && <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800">Not in this upload: <strong>{report.missingBanks.join(', ')}</strong>. Check that no statement is missing.</div>}
           <ol className="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-green-800 list-decimal list-inside leading-5">
-            <li><strong>Credits:</strong> {report.rowsRead} rows read, {report.debitsDropped} debits / non-credits dropped, <strong>{report.credits} credits</strong> worth {inr(report.creditsAmount)}. {report.excluded} excluded by your rules ({inr(report.excludedAmount)}) leaves <strong>{report.salesCredits}</strong> ({inr(report.salesAmount)}); {report.regular} regular, {report.discounting} discounting.</li>
+            <li><strong>Lines:</strong> {report.rowsRead} rows read, <strong>{report.lines} transaction lines</strong> kept for Reconciliation → Bank Statement ({report.debitLines} debits worth {inr(report.debitLinesAmount)}; {report.linesImported} new).</li>
+            <li><strong>Credits:</strong> <strong>{report.credits} credits</strong> worth {inr(report.creditsAmount)}. Filtered out as internal: {report.internalByUtr + (report.internalOlder || 0)} transfer{report.internalByUtr + (report.internalOlder || 0) === 1 ? '' : 's'} whose UTR is also a debit{report.internalOlder ? ` (${report.internalOlder} found in an earlier upload)` : ''}, {report.internalByAmount || 0} sent from our own account name with the same amount debited in another bank, and {Math.max(0, report.excluded - report.internalByUtr - (report.internalByAmount || 0))} by your rules. <strong>{report.salesCredits} sales credits</strong> remain ({inr(report.salesAmount)}); {report.regular} regular, {report.discounting} discounting.</li>
             <li><strong>Customer:</strong> {report.matchedToCustomer} matched, {report.unmatchedToCustomer} not matched.</li>
-            <li><strong>Invoice:</strong> {report.matchedToInvoice} matched to a system invoice (number in narration or exact amount), {report.customerOnly} customer-only. Filter these on the Reconcillation page.</li>
-            <li>{report.imported} imported, {report.alreadyPresent} already present.</li>
+            <li><strong>Invoice:</strong> {report.matchedToInvoice} matched to a system invoice (number in narration or exact amount), {report.customerOnly} customer-only.</li>
+            <li>{report.imported} credits imported, {report.alreadyPresent} already present.</li>
+            {(report.period?.start || report.period?.end) && <li><strong>Dates:</strong> {report.period.start || 'start'} to {report.period.end || 'end'} only; {report.outsidePeriod} transaction line{report.outsidePeriod === 1 ? '' : 's'} outside these dates left out.</li>}
             {!report.invoicesAvailable && <li className="text-amber-800 list-none">The system has no open invoices yet, so credits cannot be matched to invoices. Upload them in the Outstanding Invoices tab.</li>}
-            {!report.rulesConfigured && <li className="text-amber-800 list-none">No exclusion rules are set yet, so internal transfers, loan drawdowns and partner funding are still counted. Add them below.</li>}
+            {!report.rulesConfigured && <li className="text-amber-800 list-none">No exclusion rules are set yet, so loan drawdowns and partner funding are still counted (internal transfers are caught by UTR only). Add your patterns below.</li>}
           </ol>
+          {report.exportRange && isAdmin && <div><button type="button" onClick={downloadConsolidated} disabled={downloading} className={`${button} ${downloading ? 'opacity-60' : ''}`}>{downloading ? 'Preparing…' : `Download consolidated Excel (${report.exportRange.start} to ${report.exportRange.end})`}</button></div>}
           <table className="w-full text-[11px] border border-[#e0ddd4] rounded-lg overflow-hidden">
-            <thead className="bg-[#f6f4ee] text-left"><tr><th className="px-2 py-1">File / sheet</th><th className="px-2 py-1">Bank</th><th className="px-2 py-1 text-right">Rows</th><th className="px-2 py-1 text-right">Credits</th><th className="px-2 py-1 text-right">Amount</th><th className="px-2 py-1 text-right">Debits dropped</th><th className="px-2 py-1 text-right">No date</th></tr></thead>
+            <thead className="bg-[#f6f4ee] text-left"><tr><th className="px-2 py-1">File / sheet</th><th className="px-2 py-1">Bank</th><th className="px-2 py-1 text-right">Rows</th><th className="px-2 py-1 text-right">Credits</th><th className="px-2 py-1 text-right">Amount</th><th className="px-2 py-1 text-right">Debits</th><th className="px-2 py-1 text-right">No date</th><th className="px-2 py-1">Columns used</th></tr></thead>
             <tbody>{(report.files || []).filter(f => f.status === 'read').map(f => <tr key={f.file} className="border-t border-[#eee9dd]">
               <td className="px-2 py-1">{f.file}{f.layout === 'generic' && <span className="ml-1 text-amber-700">(unfamiliar layout, read by column names)</span>}</td><td className="px-2 py-1">{f.bank}</td><td className="px-2 py-1 text-right">{f.rows}</td>
-              <td className="px-2 py-1 text-right">{f.credits}</td><td className="px-2 py-1 text-right">{inr(f.creditsAmount)}</td><td className="px-2 py-1 text-right">{f.debitsDropped}</td><td className="px-2 py-1 text-right">{f.skippedNoDate}</td></tr>)}</tbody>
+              <td className="px-2 py-1 text-right">{f.credits}</td><td className="px-2 py-1 text-right">{inr(f.creditsAmount)}</td><td className="px-2 py-1 text-right">{f.debitsDropped}</td><td className="px-2 py-1 text-right">{f.skippedNoDate}</td>
+              <td className="px-2 py-1 text-[10px] text-gray-500">Balance: {f.columns?.balance || <span className="text-amber-700">not found</span>} · ID: {f.columns?.txnId || <span className="text-amber-700">none</span>}{f.warnings?.map(w => <div key={w} className="text-amber-700">⚠ {w}</div>)}</td></tr>)}</tbody>
           </table>
           <table className="w-full text-[11px] border border-[#e0ddd4] rounded-lg overflow-hidden">
             <thead className="bg-[#f6f4ee] text-left"><tr><th className="px-2 py-1">Bank</th><th className="px-2 py-1 text-right">Credits</th><th className="px-2 py-1 text-right">Amount</th><th className="px-2 py-1 text-right">Excluded</th><th className="px-2 py-1 text-right">Imported</th></tr></thead>
@@ -171,14 +186,6 @@ export default function BankStatementUpload() {
               <td className="px-2 py-1 text-right">{inr(row.amount)}</td><td className="px-2 py-1">{row.reason}</td>
               <td className="px-2 py-1"><button type="button" onClick={() => restore(row)} className="text-[#1b4f99] font-semibold">Include</button></td></tr>)}</tbody></table>
         </div>}
-      </div>
-
-      <div className={card}>
-        <h3 className="font-semibold text-[13px] text-gray-900 mb-1">Consolidated statement (older format)</h3>
-        <p className="text-[12px] text-gray-500 mb-3">The previous single consolidated workbook with Date, Particulars and AMT columns is still accepted.</p>
-        <input ref={legacyRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" onChange={uploadLegacy} className="hidden" id="bank-statement-legacy-upload" />
-        <label htmlFor="bank-statement-legacy-upload" className={`px-3 py-2 rounded-lg border border-[#d8d5cc] text-[12px] font-semibold text-gray-700 cursor-pointer inline-flex ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>Upload consolidated file</label>
-        {legacyReport && <div role="status" className="mt-3 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-[12px] text-green-800">{legacyReport.filename}: {legacyReport.imported} receipts imported, {legacyReport.alreadyPresent} already present. Total in file {inr(legacyReport.sourceTotal)}.</div>}
       </div>
     </div>);
 }

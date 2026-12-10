@@ -17,8 +17,8 @@ export function ImpersonationOverlay() {
                 setTargetName(name);
         }
         check();
-        const interval = setInterval(check, 2000);
-        return () => clearInterval(interval);
+        window.addEventListener('collections-impersonation-changed', check);
+        return () => window.removeEventListener('collections-impersonation-changed', check);
     }, []);
     useEffect(() => {
         if (showPopover && !readCookie('impersonate'))

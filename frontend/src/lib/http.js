@@ -7,9 +7,14 @@ function cloneValue(value) {
     return JSON.parse(JSON.stringify(value));
 }
 
+let epoch = 0;
 export function clearApiGetCache() {
+    epoch += 1;
     getCache.clear();
+    inFlightGets.clear();
 }
+// Saves made with plain fetch() elsewhere in the app must empty this cache too.
+if (typeof window !== 'undefined') window.addEventListener('collections-api-cache-cleared', clearApiGetCache);
 
 export async function safeJson(res, fallback) {
     const text = await res.text();
@@ -49,10 +54,11 @@ export async function fetchJson(url, init, fallback) {
     if (inFlightGets.has(key))
         return cloneValue(await inFlightGets.get(key));
 
+    const startedAt = epoch;
     const request = (async () => {
         const res = await fetch(url, init);
         const value = await safeJson(res, fallback);
-        if (res.ok) getCache.set(key, { value: cloneValue(value), savedAt: Date.now() });
+        if (res.ok && startedAt === epoch) getCache.set(key, { value: cloneValue(value), savedAt: Date.now() });
         return value;
     })();
     inFlightGets.set(key, request);

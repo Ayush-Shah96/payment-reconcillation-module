@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useDebounce } from '@/lib/useDebounce';
 import { formatCurrency, formatDate, agingBadgeColor } from '@/lib/utils';
 import { exportToExcel } from '@/lib/excel';
@@ -16,35 +16,72 @@ export default function InvoicesPage() {
     const [total, setTotal] = useState(0);
     const [selectedIds, setSelectedIds] = useState(new Set());
     const debouncedSearch = useDebounce(search, 300);
-    const load = useCallback(async (p = page, sk = sortKey, sd = sortDir) => {
-        setLoading(true);
-        const params = new URLSearchParams();
+    const [summary, setSummary] = useState({ count: 0, overdueCount: 0, outstanding: 0 });
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const loadSeq = useRef(0);
+    // Everything that decides which invoices are listed; the same query drives the table and the Excel export.
+    const listParams = useCallback((p, pageSize) => {
+        const params = new URLSearchParams({ sortKey, sortDir, page: String(p), pageSize: String(pageSize), includePayments: 'false' });
         if (debouncedSearch)
             params.set('search', debouncedSearch);
-        params.set('sortKey', sk);
-        params.set('sortDir', sd);
-        params.set('page', String(p));
-        params.set('pageSize', '5000');
-        params.set('includePayments', 'false');
-        const res = await fetch(`/api/invoices?${params}`);
-        if (res.ok) {
+        if (localFilter)
+            params.set('card', localFilter);
+        return params;
+    }, [debouncedSearch, localFilter, sortKey, sortDir]);
+    const load = useCallback(async () => {
+        const seq = ++loadSeq.current;      // a slower, older answer must not replace a newer one
+        setLoading(true);
+        setError('');
+        try {
+            const params = listParams(page, 100);
+            params.set('summary', 'true');
+            const res = await fetch(`/api/invoices?${params}`);
+            if (!res.ok)
+                throw new Error(`Could not load invoices (${res.status})`);
             const data = await res.json();
+            if (seq !== loadSeq.current)
+                return;
+            // After invoices are marked paid the last page can disappear.
+            if (page > 1 && page > data.totalPages) {
+                setPage(Math.max(1, data.totalPages));
+                return;
+            }
             setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
             setTotal(data.total);
-            setPage(data.page);
-            setTotalPages(data.totalPages);
+            setTotalPages(Math.max(1, data.totalPages));
+            if (data.summary)
+                setSummary(data.summary);
         }
-        setLoading(false);
-    }, [page, debouncedSearch, sortKey, sortDir]);
+        catch (err) {
+            if (seq === loadSeq.current)
+                setError(err?.message || 'Could not load invoices.');
+        }
+        finally {
+            if (seq === loadSeq.current)
+                setLoading(false);
+        }
+    }, [page, listParams]);
     useEffect(() => { load(); }, [load]);
-    async function markPaid(id, isPaid) {
-        await fetch('/api/invoices', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id, isPaid }),
-        });
-        load();
+    // A selection never outlives the filter it was made under, so a bulk action cannot touch rows that are out of sight.
+    useEffect(() => { setSelectedIds(new Set()); }, [debouncedSearch, localFilter]);
+    async function save(body) {
+        setError('');
+        try {
+            const res = await fetch('/api/invoices', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (!res.ok) {
+                const payload = await res.json().catch(() => ({}));
+                throw new Error(payload.detail || payload.message || `Update failed (${res.status})`);
+            }
+            await load();
+            return true;
+        }
+        catch (err) {
+            setError(err?.message || 'Could not update. Please try again.');
+            return false;
+        }
     }
+    const markPaid = (id, isPaid) => save({ id, isPaid });
     const allSelected = invoices.length > 0 && invoices.every((inv) => selectedIds.has(inv.id));
     const someSelected = invoices.some((inv) => selectedIds.has(inv.id));
     function toggleSelect(id) {
@@ -57,33 +94,23 @@ export default function InvoicesPage() {
             return next;
         });
     }
+    // The header box ticks or unticks the rows on this page and leaves other pages' ticks alone.
     function toggleSelectAll() {
-        if (allSelected) {
-            setSelectedIds(new Set());
-        }
-        else {
-            setSelectedIds(new Set(invoices.map((inv) => inv.id)));
-        }
+        setSelectedIds((prev) => {
+            const next = new Set(prev);
+            invoices.forEach((inv) => (allSelected ? next.delete(inv.id) : next.add(inv.id)));
+            return next;
+        });
     }
     async function bulkMarkPaid() {
         if (!confirmMarkPaid({ count: selectedIds.size }))
             return;
-        await fetch('/api/invoices', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ids: [...selectedIds], isPaid: true }),
-        });
-        setSelectedIds(new Set());
-        load();
+        if (await save({ ids: [...selectedIds], isPaid: true }))
+            setSelectedIds(new Set());
     }
     async function bulkMarkUnpaid() {
-        await fetch('/api/invoices', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ids: [...selectedIds], isPaid: false }),
-        });
-        setSelectedIds(new Set());
-        load();
+        if (await save({ ids: [...selectedIds], isPaid: false }))
+            setSelectedIds(new Set());
     }
     function handleSort(key) {
         const nextDir = sortKey === key ? (sortDir === 'asc' ? 'desc' : 'asc') : 'desc';
@@ -95,34 +122,37 @@ export default function InvoicesPage() {
         setSearch(val);
         setPage(1);
     }
-    const displayInvoices = localFilter
-        ? invoices.filter(i => {
-            if (localFilter === 'overdue')
-                return !i.isPaid && i.daysOverdue >= 0;
-            if (localFilter === 'not_due')
-                return !i.isPaid && i.daysOverdue < 0;
-            if (localFilter === 'paid')
-                return i.isPaid;
-            if (localFilter === 'outstanding')
-                return !i.isPaid;
-            return true;
-        })
-        : invoices;
-    const overdueCount = invoices.filter((i) => !i.isPaid && i.daysOverdue >= 0).length;
-    const notDueCount = invoices.filter((i) => !i.isPaid && i.daysOverdue < 0).length;
-    const totalOutstanding = invoices.filter((i) => !i.isPaid).reduce((s, i) => s + i.outstandingAmount, 0);
-    function handleExport() {
-        exportToExcel(displayInvoices.map((inv) => ({
-            'Customer': inv.customer?.name || inv.customerName || '—',
-            'Invoice No': inv.invoiceNumber,
-            'Invoice Date': formatDate(inv.invoiceDate) || '',
-            'Due Date': formatDate(inv.dueDate) || '',
-            'Invoice Amount': inv.invoiceAmount,
-            'Outstanding Amount': inv.outstandingAmount,
-            'Days Overdue': inv.daysOverdue,
-            'Status': inv.isPaid ? 'Paid' : inv.daysOverdue >= 0 ? 'Overdue' : 'Not Due',
-            'Note': inv.note || '',
-        })), 'Invoices', 'Invoices');
+    async function handleExport() {
+        setBusy(true);
+        setError('');
+        try {
+            const all = [];
+            for (let p = 1, pages = 1; p <= pages; p += 1) {
+                const res = await fetch(`/api/invoices?${listParams(p, 5000)}`, { cache: 'no-store' });
+                if (!res.ok)
+                    throw new Error(`Could not export (${res.status})`);
+                const data = await res.json();
+                all.push(...data.invoices);
+                pages = data.totalPages;
+            }
+            await exportToExcel(all.map((inv) => ({
+                'Customer': inv.customer?.name || inv.customerName || '—',
+                'Invoice No': inv.invoiceNumber,
+                'Invoice Date': formatDate(inv.invoiceDate) || '',
+                'Due Date': formatDate(inv.dueDate) || '',
+                'Invoice Amount': inv.invoiceAmount,
+                'Outstanding Amount': inv.outstandingAmount,
+                'Days Overdue': inv.daysOverdue,
+                'Status': inv.isPaid ? 'Paid' : inv.daysOverdue >= 0 ? 'Overdue' : 'Not Due',
+                'Note': inv.note || '',
+            })), 'Invoices', 'Invoices');
+        }
+        catch (err) {
+            setError(err?.message || 'Could not export.');
+        }
+        finally {
+            setBusy(false);
+        }
     }
     function SortIcon({ col }) {
         if (sortKey !== col)
@@ -138,12 +168,12 @@ export default function InvoicesPage() {
             </div>))}
         </div>) : (<div className="kpi-scroll-row grid grid-cols-3 gap-3">
           {[
-                { label: 'Total Invoices', value: total.toString(), cls: 'text-gray-800', border: 'border-l-gray-400', filter: '' },
-                { label: 'Overdue', value: overdueCount.toString(), cls: 'text-red-600', border: 'border-l-red-500', filter: 'overdue' },
-                { label: 'Outstanding', value: formatCurrency(totalOutstanding), cls: 'text-[#1b4f99]', border: 'border-l-[#1b4f99]', filter: 'outstanding' },
+                { label: 'Total Invoices', value: summary.count.toString(), cls: 'text-gray-800', border: 'border-l-gray-400', filter: '' },
+                { label: 'Overdue', value: summary.overdueCount.toString(), cls: 'text-red-600', border: 'border-l-red-500', filter: 'overdue' },
+                { label: 'Outstanding', value: formatCurrency(summary.outstanding), cls: 'text-[#1b4f99]', border: 'border-l-[#1b4f99]', filter: 'outstanding' },
             ].map((s) => {
                 const isActive = localFilter === s.filter && s.filter !== '';
-                return (<div key={s.label} onClick={() => s.filter !== undefined ? setLocalFilter(localFilter === s.filter ? '' : s.filter) : undefined} className={`border border-[#e0ddd4] border-l-4 ${s.border} rounded-lg px-3 py-2.5 ${s.filter !== undefined ? 'cursor-pointer hover:shadow-sm' : ''} transition-all ${isActive ? 'bg-[#1b4f99] border-l-[#1b4f99] border-[#1b4f99]' : 'bg-white'}`}>
+                return (<div key={s.label} onClick={() => s.filter !== undefined ? (setPage(1), setLocalFilter(localFilter === s.filter ? '' : s.filter)) : undefined} className={`border border-[#e0ddd4] border-l-4 ${s.border} rounded-lg px-3 py-2.5 ${s.filter !== undefined ? 'cursor-pointer hover:shadow-sm' : ''} transition-all ${isActive ? 'bg-[#1b4f99] border-l-[#1b4f99] border-[#1b4f99]' : 'bg-white'}`}>
               <p className={`text-[10px] font-semibold uppercase tracking-[0.07em] mb-1 ${isActive ? 'text-white/80' : 'text-gray-400'}`}>{s.label}</p>
               <p className={`text-[16px] font-semibold tabular-nums ${isActive ? 'text-white' : s.cls}`}>{s.value}</p>
             </div>);
@@ -161,14 +191,16 @@ export default function InvoicesPage() {
 
         <div className="ml-auto flex items-center gap-2">
           <span className="text-[11.5px] text-gray-400">{invoices.length} shown of {total}</span>
-          <button onClick={handleExport} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-700 rounded-lg text-[12px] font-medium transition-colors">
+          <button onClick={handleExport} disabled={busy || !total} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-700 rounded-lg text-[12px] font-medium transition-colors">
             <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
             </svg>
-            Export Excel
+            {busy ? 'Preparing…' : 'Export Excel'}
           </button>
         </div>
       </div>
+
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
 
       {/* Table */}
       <div className="bg-white border border-[#e0ddd4] rounded-lg overflow-hidden shadow-sm flex-1 min-h-0 flex flex-col">
@@ -204,14 +236,14 @@ export default function InvoicesPage() {
             <tbody className="divide-y divide-[#f0efe9]">
               {loading ? (Array.from({ length: 5 }).map((_, i) => (<tr key={i} className="animate-pulse">
                     {Array.from({ length: 10 }).map((_, j) => (<td key={j} className="px-3 py-2.5"><div className={`h-3 bg-gray-200 rounded ${j === 0 ? 'w-4' : j === 1 ? 'w-28' : j === 2 ? 'w-20' : j === 3 ? 'w-24' : j === 4 ? 'w-16' : j === 5 ? 'w-14' : j === 6 ? 'w-16' : j === 7 ? 'w-10' : j === 8 ? 'w-14' : 'w-12'}`}/></td>))}
-                  </tr>))) : displayInvoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-14">
+                  </tr>))) : invoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-14">
                   <div className="text-gray-400">
                     <svg className="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
                     </svg>
                     <p className="text-[13px] font-medium text-gray-600">No invoices match filter</p>
                   </div>
-                </td></tr>) : displayInvoices.map((inv) => (<tr key={inv.id} className={`hover:bg-[#fafaf7] transition-colors ${inv.isPaid ? 'opacity-55' : ''} ${selectedIds.has(inv.id) ? 'bg-blue-50/40' : ''}`}>
+                </td></tr>) : invoices.map((inv) => (<tr key={inv.id} className={`hover:bg-[#fafaf7] transition-colors ${inv.isPaid ? 'opacity-55' : ''} ${selectedIds.has(inv.id) ? 'bg-blue-50/40' : ''}`}>
                   <td className="px-3 py-2.5">
                     <input type="checkbox" checked={selectedIds.has(inv.id)} onChange={() => toggleSelect(inv.id)} className="w-3.5 h-3.5 rounded accent-[#1b4f99] cursor-pointer"/>
                   </td>
@@ -248,8 +280,12 @@ export default function InvoicesPage() {
         </div>
       </div>
 
-      {!loading && invoices.length > 0 && invoices.length < total && (<div className="text-center py-2 text-[11px] text-amber-600 font-medium">
-          Showing {invoices.length} of {total} invoices — refine filters to see more
+      {!loading && total > 0 && (<div className="flex items-center justify-between gap-3 rounded-lg border border-[#e0ddd4] bg-white px-3 py-2 text-[11.5px] text-gray-600">
+          <span>Page {page} of {totalPages} · {total.toLocaleString()} invoices · {invoices.length} rows loaded</span>
+          <div className="flex items-center gap-2">
+            <button disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border px-3 py-1.5 disabled:opacity-40">Previous</button>
+            <button disabled={page >= totalPages} onClick={() => setPage(page + 1)} className="rounded border px-3 py-1.5 disabled:opacity-40">Next</button>
+          </div>
         </div>)}
     </div>);
 }

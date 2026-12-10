@@ -142,6 +142,11 @@ def delete_snapshots(request: Request, db: Session = Depends(get_db), user=Depen
                 affected_customers.discard(cid)
 
         db.execute(text('DELETE FROM public."Snapshot" WHERE id=ANY(:ids)'), {"ids": snap_ids})
+        # The deleted uploads no longer count as collections anywhere (Forecast, Collected, Payments).
+        from apps.analytics.outstanding_ledger import remove_uploads
+        from apps.reconciliation.collected import sync_register
+        remove_uploads(db, snap_ids)
+        sync_register(db)
         for cid in sorted(affected_customers):
             paid_row = _one(db, '''SELECT COUNT(*) FILTER (WHERE "isPaid"=false AND "outstandingAmount">0.004) AS open
                 FROM public."Invoice" WHERE "customerId"=:cid''', {"cid": cid})

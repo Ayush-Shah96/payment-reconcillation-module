@@ -2,7 +2,9 @@
 
 Everything the module WRITES lives in its own PostgreSQL schema, ``recon``:
 
-    recon.receipt   one row per bank credit, with its accounts decision, salesperson acknowledgement and allocation
+    recon.statement_line  every line of the uploaded bank statements (credits AND debits, with balance) - the Payments > Bank Statement view
+    recon.receipt   one row per bank credit that is not internal, with its accounts decision, salesperson acknowledgement and allocation
+    recon.collected every invoice collection since go-live, with the matched bank credit - the Collected tab
     recon.setting   exclusion patterns and the discounting payer list
     recon.audit     who did what
 
@@ -12,6 +14,7 @@ any other Collections table.
 """
 from __future__ import annotations
 
+import hashlib
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -21,9 +24,13 @@ RECEIPT = "recon.receipt"
 SETTING = "recon.setting"
 AUDIT = "recon.audit"
 ALLOCATION = "recon.allocation"
+COLLECTED = "recon.collected"
+LINE = "recon.statement_line"
 TABLE = RECEIPT                                   # kept for the routes' f-strings
 
 RULES_KEY = "rules"
+OWN_NAMES_KEY = "ownNames"
+STATEMENT_RANGE_KEY = "statementRange"
 
 
 # Small local helpers: this module does not import anything from the Collections code base.
@@ -88,6 +95,31 @@ _CREATE = [
         "createdAt" timestamp NOT NULL DEFAULT now())""",
     'CREATE INDEX IF NOT EXISTS receipt_date_idx ON recon.receipt ("receiptDate", excluded)',
     'CREATE INDEX IF NOT EXISTS receipt_customer_idx ON recon.receipt ("customerKey")',
+    # A hand-made include/exclude must survive re-saving the rules and the internal-transfer check.
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS overridden boolean NOT NULL DEFAULT false',
+    'CREATE INDEX IF NOT EXISTS receipt_utr_idx ON recon.receipt (upper(utr))',
+    # How the salesman picked the invoices (BEST / FIFO / MANUAL), and whether he changed the proposal before saving.
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "matchMethod" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "matchEdited" boolean NOT NULL DEFAULT false',
+    """CREATE TABLE IF NOT EXISTS recon.statement_line (
+        id text PRIMARY KEY,
+        seq bigserial,
+        bank text NOT NULL,
+        "lineDate" date NOT NULL,
+        "txnId" text,
+        particulars text NOT NULL DEFAULT '',
+        utr text,
+        withdrawal numeric(18,2),
+        deposit numeric(18,2),
+        balance numeric(18,2),
+        direction text NOT NULL,
+        "sourceFile" text,
+        "importBatch" text,
+        "dedupeKey" text NOT NULL UNIQUE,
+        "uploadedById" text,
+        "createdAt" timestamp NOT NULL DEFAULT now())""",
+    'CREATE INDEX IF NOT EXISTS line_date_idx ON recon.statement_line ("lineDate", bank)',
+    'CREATE INDEX IF NOT EXISTS line_utr_idx ON recon.statement_line (upper(utr)) WHERE direction = \'DR\'',
     """CREATE TABLE IF NOT EXISTS recon.allocation (
         id text PRIMARY KEY,
         "receiptId" text NOT NULL REFERENCES recon.receipt(id) ON DELETE CASCADE,
@@ -103,6 +135,36 @@ _CREATE = [
         key text PRIMARY KEY,
         value text NOT NULL,
         "updatedAt" timestamp NOT NULL DEFAULT now())""",
+    # Remitter names an administrator assigned to a customer, so the next credit with that name is matched by itself.
+    """CREATE TABLE IF NOT EXISTS recon.alias (
+        "nameKey" text PRIMARY KEY,
+        "customerKey" text NOT NULL,
+        "createdByName" text,
+        "createdAt" timestamp NOT NULL DEFAULT now())""",
+    # Everything collected since this feature went live: one row per invoice collection booked from the outstanding uploads
+    # (or entered by hand), with the bank credit it was matched to. See apps/reconciliation/collected.py.
+    """CREATE TABLE IF NOT EXISTS recon.collected (
+        "entryId" text PRIMARY KEY,
+        "collectedOn" date NOT NULL,
+        source text NOT NULL,
+        "customerId" text,
+        "customerName" text,
+        "invoiceId" text,
+        "invoiceNumber" text,
+        "invoiceKey" text,
+        "dueDate" date,
+        "dueAmount" numeric(16,2),
+        "collectedAmount" numeric(16,2) NOT NULL,
+        salesman text,
+        "receiptIds" text,
+        "receiptDate" date,
+        bank text,
+        utr text,
+        "matchBasis" text,
+        "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedAt" timestamp NOT NULL DEFAULT now())""",
+    'CREATE INDEX IF NOT EXISTS collected_date_idx ON recon.collected ("collectedOn")',
+    'CREATE INDEX IF NOT EXISTS collected_customer_idx ON recon.collected ("customerId")',
     """CREATE TABLE IF NOT EXISTS recon.audit (
         id text PRIMARY KEY,
         "userId" text,
@@ -124,6 +186,69 @@ def ensure_table(db) -> None:
                {"namespace": _SCHEMA_LOCK_NAMESPACE, "lock_id": _SCHEMA_LOCK_ID})
     for statement in _CREATE:
         db.execute(text(statement))
+    repair_imported_text(db)
+
+
+_REAL_UTR = ("NONREF", "NA", "N/A", "NIL", "NULL", "")
+
+
+def repair_imported_text(db) -> dict:
+    """Put right rows stored by an earlier import: Kotak's ="..." wrapper left around the narration or UTR, and "NONREF" saved as a UTR
+    although the narration carries the real one. A credit that exists both wrapped and clean was imported twice: the extra copy is
+    excluded (not deleted, so it can be included again). Safe to run any number of times."""
+    from apps.reconciliation.banks import _clean, extract_utr
+    from apps.reconciliation.parser import dedupe_key, extract_company
+
+    def free_key(table, row_id, base):
+        """The key a fresh upload of the clean statement would produce, so that it is recognised as already present."""
+        for n in range(1, 20):
+            key = hashlib.sha1(f"{base}#{n}".encode()).hexdigest()
+            if not one_of(db, f'SELECT 1 AS x FROM {table} WHERE "dedupeKey"=:k AND id <> :id', {"k": key, "id": row_id}):
+                return key
+        return None
+
+    def better_utr(utr, particulars):
+        value = _clean(utr)
+        if value.upper() in _REAL_UTR:
+            return extract_utr(particulars)
+        return value
+
+    done = {"receipts": 0, "duplicates": 0, "lines": 0, "duplicateLines": 0}
+    dirty = """particulars LIKE '="%' OR utr LIKE '="%' OR upper(utr) = 'NONREF'"""
+    for r in rows_of(db, f'''SELECT id, "receiptDate" AS d, bank, particulars, amount, utr, "companyName" AS company, excluded, overridden,
+            status, "allocatedInvoiceId" AS alloc FROM {RECEIPT} WHERE {dirty}'''):
+        particulars, utr = _clean(r["particulars"]), better_utr(r["utr"], _clean(r["particulars"]))
+        wrapped = particulars != r["particulars"]
+        if wrapped and not r["excluded"] and not r["overridden"] and r["status"] == "PENDING" and not r["alloc"]:
+            twin = one_of(db, f'''SELECT id FROM {RECEIPT} WHERE id <> :id AND "receiptDate"=:d AND bank=:bank AND amount=:amt
+                    AND particulars=:p AND excluded=false LIMIT 1''', {"id": r["id"], "d": r["d"], "bank": r["bank"], "amt": r["amount"], "p": particulars})
+            if twin:
+                db.execute(text(f'''UPDATE {RECEIPT} SET excluded=true, "excludeReason"='Duplicate import of the same bank credit' WHERE id=:id'''),
+                           {"id": r["id"]})
+                done["duplicates"] += 1
+        company = extract_company(particulars)[0] if wrapped else None
+        key = free_key(RECEIPT, r["id"], dedupe_key(r["d"], r["bank"], particulars, r["amount"])) if wrapped else None
+        db.execute(text(f'UPDATE {RECEIPT} SET particulars=:p, utr=:u, "companyName"=COALESCE(:c, "companyName"), "dedupeKey"=COALESCE(:k, "dedupeKey") WHERE id=:id'),
+                   {"p": particulars, "u": utr, "c": company, "k": key, "id": r["id"]})
+        done["receipts"] += 1
+    for r in rows_of(db, f'SELECT id, bank, "lineDate" AS d, particulars, utr, withdrawal, deposit, balance FROM {LINE} WHERE {dirty}'):
+        particulars = _clean(r["particulars"])
+        if particulars != r["particulars"] and r["balance"] is not None:
+            # Same bank, day, amounts AND running balance: the very same transaction, so one copy is enough.
+            twin = one_of(db, f'''SELECT id FROM {LINE} WHERE id <> :id AND bank=:bank AND "lineDate"=:d AND particulars=:p AND balance=:bal
+                    AND withdrawal IS NOT DISTINCT FROM :w AND deposit IS NOT DISTINCT FROM :dep LIMIT 1''',
+                          {"id": r["id"], "bank": r["bank"], "d": r["d"], "p": particulars, "bal": r["balance"], "w": r["withdrawal"], "dep": r["deposit"]})
+            if twin:
+                db.execute(text(f"DELETE FROM {LINE} WHERE id=:id"), {"id": r["id"]})
+                done["duplicateLines"] += 1
+                continue
+        base = "|".join([r["bank"], r["d"].isoformat(), particulars, str(r["withdrawal"] or ""), str(r["deposit"] or ""),
+                         str(r["balance"] if r["balance"] is not None else "")])
+        key = free_key(LINE, r["id"], base) if particulars != r["particulars"] else None
+        db.execute(text(f'UPDATE {LINE} SET particulars=:p, utr=:u, "dedupeKey"=COALESCE(:k, "dedupeKey") WHERE id=:id'),
+                   {"p": particulars, "u": better_utr(r["utr"], particulars), "k": key, "id": r["id"]})
+        done["lines"] += 1
+    return done
 
 
 def table_exists(db) -> bool:
@@ -134,6 +259,16 @@ def audit(db, user, action: str, details: str = "") -> None:
     db.execute(text('INSERT INTO recon.audit (id,"userId","userName",action,details,"createdAt") VALUES (:id,:uid,:name,:a,:d,now())'),
                {"id": new_id(), "uid": str(user.get("id") or ""), "name": str(user.get("name") or user.get("username") or "")[:120],
                 "a": str(action)[:120], "d": str(details)[:10000]})
+
+
+def load_aliases(db) -> dict:
+    return {r["nameKey"]: r["customerKey"] for r in rows_of(db, 'SELECT "nameKey", "customerKey" FROM recon.alias')}
+
+
+def save_alias(db, user, key: str, customer_id) -> None:
+    db.execute(text('''INSERT INTO recon.alias ("nameKey","customerKey","createdByName","createdAt") VALUES (:k,:c,:n,now())
+            ON CONFLICT ("nameKey") DO UPDATE SET "customerKey"=EXCLUDED."customerKey", "createdByName"=EXCLUDED."createdByName", "createdAt"=now()'''),
+               {"k": key, "c": str(customer_id), "n": str(user.get("name") or user.get("username") or "")[:120]})
 
 
 def load_rules(db) -> dict:
@@ -154,3 +289,37 @@ def save_rules(db, rules: dict) -> None:
     import json
     db.execute(text('''INSERT INTO recon.setting (key,value,"updatedAt") VALUES (:k,:v,now())
             ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, "updatedAt"=now()'''), {"k": RULES_KEY, "v": json.dumps(rules)})
+
+
+def save_statement_range(db, start: str | None, end: str | None) -> None:
+    """The transaction dates chosen at the last statement upload (empty = everything); the Bank Statement opens on them."""
+    import json
+    db.execute(text('''INSERT INTO recon.setting (key,value,"updatedAt") VALUES (:k,:v,now())
+            ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, "updatedAt"=now()'''),
+               {"k": STATEMENT_RANGE_KEY, "v": json.dumps({"start": start or None, "end": end or None})})
+
+
+def load_statement_range(db) -> dict:
+    import json
+    row = one_of(db, "SELECT value FROM recon.setting WHERE key=:k", {"k": STATEMENT_RANGE_KEY})
+    try:
+        value = json.loads(row["value"]) if row else {}
+    except (ValueError, TypeError):
+        value = {}
+    return {"start": value.get("start"), "end": value.get("end")}
+
+
+def remember_own_names(db, names) -> list[str]:
+    """Account holder names read from the uploaded statements' headers (the company's own accounts). Kept, so a transfer between
+    two of our accounts is recognised even when the two statements are uploaded on different days."""
+    import json
+    row = one_of(db, "SELECT value FROM recon.setting WHERE key=:k", {"k": OWN_NAMES_KEY})
+    try:
+        known = set(json.loads(row["value"])) if row else set()
+    except (ValueError, TypeError):
+        known = set()
+    merged = sorted(known | {" ".join(str(n).upper().split()) for n in names if n and len(str(n).strip()) >= 5})
+    if set(merged) != known:
+        db.execute(text('''INSERT INTO recon.setting (key,value,"updatedAt") VALUES (:k,:v,now())
+                ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, "updatedAt"=now()'''), {"k": OWN_NAMES_KEY, "v": json.dumps(merged)})
+    return merged

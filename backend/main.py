@@ -1,10 +1,12 @@
 """Collections FastAPI application; uses the existing PostgreSQL schema plus immutable forecast snapshot tables."""
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from config.settings import settings, validate_production_settings
 from infrastructure.database.session import engine
+from infrastructure import response_cache
 from config.security import decode_token
 from config.tab_access import TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from sqlalchemy import text
@@ -30,6 +32,7 @@ from apps.reconciliation.routes import router as reconciliation_router
 from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
 from apps.settings.routes import router as settings_router
 from apps.workflow.routes import router as workflow_router
+from apps.workspace.routes import router as workspace_router
 from apps.health.routes import router as health_router
 from apps.legacy_api.common import EXPECTED_TABLES, OPTIONAL_TABLES
 
@@ -51,6 +54,8 @@ async def lifespan(app: FastAPI):
             _db.execute(_text("SELECT pg_advisory_xact_lock(724001)"))
             ensure_ledger(_db)
             backfill_collected(_db)
+            from apps.reconciliation.collected import sync_register
+            sync_register(_db)   # fixes the go-live date of the Collected register
             _db.commit()
     except Exception:  # never block API start-up on the forecast backfill
         import logging
@@ -91,6 +96,10 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("upload",)
     if path.startswith("/reconciliation/upload"):
         return ("upload",)
+    if path.startswith("/reconciliation/sales") or (path.startswith("/reconciliation/") and path.endswith(("/allocations", "/salesperson"))):
+        return ("payments", "reconciliation")       # salesmen work their receipts from the Payments page
+    if path.startswith("/reconciliation/consolidated"):
+        return ("upload", "reconciliation")         # offered right after an upload, and on the Reconcillation page
     if path.startswith("/reconciliation"):
         return ("reconciliation",)
     if path.startswith("/analytics/forecast") or path.startswith("/forecast"):
@@ -145,6 +154,37 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
 
 
 @app.middleware("http")
+async def request_timing(request: Request, call_next):
+    """Expose server processing time without logging request bodies or sensitive query values."""
+    import logging
+    from time import perf_counter
+    started = perf_counter()
+    try:
+        response = await call_next(request)
+        elapsed_ms = (perf_counter() - started) * 1000
+        response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+        if request.url.path.startswith("/api/") and elapsed_ms >= 500:
+            logging.getLogger("collections.performance").warning(
+                "Slow API request method=%s path=%s status=%s duration_ms=%.1f",
+                request.method, request.url.path, response.status_code, elapsed_ms
+            )
+        return response
+    except Exception:
+        elapsed_ms = (perf_counter() - started) * 1000
+        logging.getLogger("collections.performance").exception(
+            "API request failed method=%s path=%s duration_ms=%.1f",
+            request.method, request.url.path, elapsed_ms
+        )
+        raise
+
+
+@app.middleware("http")
+async def cache_reads_and_invalidate_on_writes(request: Request, call_next):
+    """API payload caching is intentionally browser-local (IndexedDB), not server-side."""
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def enforce_user_tab_access(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
@@ -173,21 +213,27 @@ async def enforce_user_tab_access(request: Request, call_next):
     try:
         payload = decode_token(token)
         user_id = str(payload.get("sub") or "")
-        with engine.connect() as connection:
-            account = connection.execute(
-                text('SELECT id,role::text AS role,"isActive" AS active FROM public."User" WHERE id=:id'),
-                {"id": user_id},
-            ).mappings().first()
-            if not account or not account["active"]:
-                return JSONResponse(status_code=401, content={"detail": "Account is inactive or session has expired"})
-            if account["role"] not in ("SUPER_ADMIN", "SUPERADMIN"):
-                setting = connection.execute(
-                    text('SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1'),
-                    {"key": TAB_ACCESS_SETTING_PREFIX + user_id},
-                ).scalar_one_or_none()
-                tabs = normalize_tab_access(setting)
-                if not any(tabs.get(key, False) for key in required_tabs):
-                    return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
+        verdict = response_cache.get_access(user_id)
+        if verdict is None:
+            with engine.connect() as connection:
+                account = connection.execute(
+                    text('SELECT id,role::text AS role,"isActive" AS active FROM public."User" WHERE id=:id'),
+                    {"id": user_id},
+                ).mappings().first()
+                if not account or not account["active"]:
+                    return JSONResponse(status_code=401, content={"detail": "Account is inactive or session has expired"})
+                tabs = None
+                if account["role"] not in ("SUPER_ADMIN", "SUPERADMIN"):
+                    setting = connection.execute(
+                        text('SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1'),
+                        {"key": TAB_ACCESS_SETTING_PREFIX + user_id},
+                    ).scalar_one_or_none()
+                    tabs = normalize_tab_access(setting)
+            verdict = {"tabs": tabs}
+            response_cache.put_access(user_id, verdict)
+        tabs = verdict["tabs"]
+        if tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
+            return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     except Exception:
@@ -220,12 +266,15 @@ def readiness():
     except Exception as exc:
         raise HTTPException(503, detail={"status": "not_ready", "error": str(exc)}) from exc
 
+# Compress every large answer that was not already compressed by the cache (outermost middleware).
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
+
 # Keep original paths under both /api and /api/v1.
 routers = [
     authentication_router, administration_router, customers_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, health_router, reconciliation_router,
+    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

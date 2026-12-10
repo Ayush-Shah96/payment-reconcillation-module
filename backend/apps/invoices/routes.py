@@ -33,25 +33,36 @@ def list_invoices(request: Request, db: Session = Depends(get_db), user=Depends(
             params["salesman_names"] = salesman_names
         else:
             clauses.append("FALSE")
+    calculated_days_expr = 'CASE WHEN i."dueDate" IS NOT NULL THEN CAST(:business_today AS date) - i."dueDate"::date ELSE COALESCE(i."daysOverdue",0) END'
+    params["business_today"] = business_today()
+    # summary=true: totals for the whole filtered result (not just this page), taken before the card filter below.
+    summary = None
+    if q.get("summary") == "true":
+        row = _one(db, f'''SELECT COUNT(*) AS n,
+                COUNT(*) FILTER (WHERE i."isPaid"=false AND {calculated_days_expr} >= 0) AS overdue,
+                COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false),0) AS outstanding
+            FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" WHERE {" AND ".join(clauses)}''', params)
+        summary = {"count": int(row["n"]), "overdueCount": int(row["overdue"] or 0), "outstanding": _num(row["outstanding"])}
+    # card=overdue|outstanding: the Invoices page's summary cards, applied across all pages.
+    if q.get("card") == "overdue": clauses.append(f'i."isPaid"=false AND {calculated_days_expr} >= 0')
+    if q.get("card") == "outstanding": clauses.append('i."isPaid"=false')
     where=" AND ".join(clauses)
     total=_one(db,f'SELECT COUNT(*) AS n FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" WHERE {where}',params)["n"]
     sort_key=q.get("sortKey","dueDate")
-    calculated_days_expr = 'CASE WHEN i."dueDate" IS NOT NULL THEN CAST(:business_today AS date) - i."dueDate"::date ELSE COALESCE(i."daysOverdue",0) END'
     sort_expr={"customer":"c.name","customerName":"c.name","invoiceNumber":"i.\"invoiceNumber\"","invoiceDate":"i.\"invoiceDate\"","dueDate":"i.\"dueDate\"","invoiceAmount":"i.\"invoiceAmount\"","outstandingAmount":"i.\"outstandingAmount\"","daysOverdue":calculated_days_expr,"isPaid":"i.\"isPaid\""}.get(sort_key,'i."dueDate"')
     direction="ASC" if q.get("sortDir")=="asc" else "DESC"
-    params["business_today"] = business_today()
     rows=_rows(db,f'''SELECT i.id,i."invoiceNumber" AS "invoiceNumber",i."invoiceDate" AS "invoiceDate",i."dueDate" AS "dueDate",
         i."creditPeriod" AS "creditPeriod",i."invoiceAmount" AS "invoiceAmount",i."outstandingAmount" AS "outstandingAmount",
         {calculated_days_expr} AS "daysOverdue",i."isPaid" AS "isPaid",i.note,i."extraFields" AS "extraFields",i."snapshotId" AS "snapshotId",
         i."customerId" AS "customerId",i."prevOutstanding" AS "prevOutstanding",i.location,c.name AS "customerName"
         FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" WHERE {where}
-        ORDER BY {sort_expr} {direction} NULLS LAST,i."invoiceDate" DESC LIMIT :limit OFFSET :offset''',params)
+        ORDER BY {sort_expr} {direction} NULLS LAST,i."invoiceDate" DESC,i.id LIMIT :limit OFFSET :offset''',params)
     for r in rows:
         r["invoiceAmount"]=_num(r["invoiceAmount"]); r["outstandingAmount"]=_num(r["outstandingAmount"]); r["extraFields"]=_json(r.get("extraFields"),{})
         r["customer"]={"id":r["customerId"],"name":r["customerName"]}
         if include_payments:
             r["payments"]=_rows(db,'SELECT id,amount,"paymentDate" AS "paymentDate",source::text AS source,note FROM public."Payment" WHERE "invoiceId"=:id ORDER BY "paymentDate" DESC',{"id":r["id"]})
-    return {"invoices":rows,"data":rows,"total":int(total),"page":page,"pageSize":size,"totalPages":(int(total)+size-1)//size}
+    return {"invoices":rows,"data":rows,"total":int(total),"page":page,"pageSize":size,"totalPages":(int(total)+size-1)//size,**({"summary":summary} if summary else {})}
 
 @router.patch("/invoices")
 def patch_invoices(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):

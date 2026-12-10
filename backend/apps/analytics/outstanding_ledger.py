@@ -1,5 +1,10 @@
 """Frozen-history collections forecast built from Outstanding uploads.
 
+One collection rule for the whole application
+- An invoice that was in the previous Outstanding upload and is not in the new one is PAID; a reduced balance is collected
+  for the difference. The result is booked into CollectionsCollectedEntry, and Forecast, Reconciliation > Collected,
+  Payments, the invoice's paid flag and the Payment rows written by the upload all follow that booking.
+
 Source of truth
 - The daily Outstanding Excel is primary. Each upload is stored invoice-by-invoice in
   OutstandingLedger with the customer's payment delay frozen at upload time.
@@ -9,9 +14,11 @@ Source of truth
                  (a disappearing invoice counts in full), net of manual payments already
                  booked for that invoice since the previous upload (no double counting).
     2. MANUAL  - a payment entered in the Payments tab (salesman / accounts team).
-- Suspicious reductions are QUARANTINED, not counted: an invoice that existed in a single
-  upload and was >= Rs 1 crore, or any disappearance when the upload has far fewer
-  invoices than the previous one (partial file).
+- Suspicious disappearances are QUARANTINED, not counted and not marked paid: an invoice that existed in a single
+  upload and was >= Rs 1 crore, or any disappearance when the upload has far fewer invoices or customers than the last
+  full one (partial file). A partial file is also not used as the base for the next comparison; two similar smaller
+  uploads in a row are accepted as the new size of the book.
+- An invoice that only moved to another customer name (same number and due date) is not a collection.
 
 Rules
 - Due(d)      = outstanding of the upload dated d with due date d (latest upload for future days).
@@ -88,6 +95,7 @@ ENTRIES = 'public."CollectionsCollectedEntry"'
 SUSPECT_SINGLE_UPLOAD_AMOUNT = Decimal("10000000")   # Rs 1 crore
 PARTIAL_FILE_RATIO = 0.6                              # upload has < 60% of previous invoice count
 PARTIAL_FILE_MIN_PREVIOUS = 20
+PARTIAL_FILE_MIN_CUSTOMERS = 3
 
 
 def forecast_name_key(value) -> str:
@@ -144,7 +152,7 @@ def _profiles_for_ledger(db) -> tuple[dict[str, dict], dict]:
     return load_customer_delay_profiles(db, DEFAULT_DELAY_DAYS)
 
 
-def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None) -> dict:
+def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None, held: set | None = None) -> dict:
     """Store one day's outstanding upload with a frozen customer payment delay.
 
     A second upload for the same date replaces that day's rows. Excel values are
@@ -174,6 +182,16 @@ def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None) -> d
             "avgDaysSource": profile["source"],
             "salesman": (line.get("salesman") or None), "snapshotId": snapshot_id,
         }
+    # A row of the file that could not be imported (``held``: customer id, invoice key) is still in the file: carry its last
+    # known balance forward so that it is not read as paid.
+    for cid, ikey in sorted(held or ()):
+        if (cid, ikey) in merged:
+            continue
+        last = _one(db, f'''SELECT "customerName","invoiceNumber","dueDate",outstanding,"avgDays","avgDaysSource",salesman FROM {LEDGER}
+                           WHERE "customerId"=:c AND "invoiceKey"=:k AND "asOn" <= :d ORDER BY "asOn" DESC LIMIT 1''',
+                    {"c": cid, "k": ikey, "d": as_on})
+        if last:
+            merged[(cid, ikey)] = {**last, "id": _id(), "asOn": as_on, "customerId": cid, "invoiceKey": ikey, "snapshotId": snapshot_id}
     rows = list(merged.values())
     db.execute(text(f'DELETE FROM {LEDGER} WHERE "asOn"=:d'), {"d": as_on})
     if rows:
@@ -182,12 +200,14 @@ def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None) -> d
             VALUES (:id,:asOn,:customerId,:customerName,:invoiceKey,:invoiceNumber,:dueDate,:outstanding,
             :avgDays,:avgDaysSource,:salesman,:snapshotId)'''), rows)
     collected_summary = book_upload_collected(db, as_on)
+    quarantined = collected_summary.pop("quarantinedKeys", set())
     nxt = _one(db, f'SELECT MIN("asOn") AS d FROM {LEDGER} WHERE "asOn" > :d', {"d": as_on})["d"]
     if nxt:  # a back-dated/re-uploaded day changes the comparison base of the following upload
         book_upload_collected(db, nxt)
     excel_rows = [r for r in rows if r["avgDaysSource"] == "excel"]
     default_rows = [r for r in rows if r["avgDaysSource"] == "default"]
     return {
+        "bookedDays": [as_on] + ([nxt] if nxt else []), "isLatest": not nxt, "quarantinedKeys": quarantined,
         "collected": collected_summary,
         "asOn": as_on.isoformat(),
         "invoices": len(rows),
@@ -208,48 +228,88 @@ def baseline_overdue_included(db) -> bool:
     return str(_json(row["value"], row["value"]) if row else "").strip().lower() in ("true", "1", "yes")
 
 
+def _comparison_base(db, as_on: date) -> tuple[date | None, date | None, bool]:
+    """(previous upload date, last full upload before ``as_on``, is the upload of ``as_on`` a partial file).
+
+    The base is walked forward over all earlier uploads so that one partial file never becomes the thing later uploads are
+    compared with. Two similar smaller uploads in a row are taken as the book really having shrunk.
+    """
+    days = _rows(db, f'''SELECT "asOn" AS d, COUNT(*) AS n, COUNT(DISTINCT "customerId") AS c FROM {LEDGER}
+                          WHERE "asOn" <= :d GROUP BY 1 ORDER BY 1''', {"d": as_on})
+    earlier = [x for x in days if x["d"] < as_on]
+    if not earlier:
+        return None, None, False
+    current = next((x for x in days if x["d"] == as_on), {"d": as_on, "n": 0, "c": 0})
+
+    def small(day, base):
+        return ((base["n"] >= PARTIAL_FILE_MIN_PREVIOUS and day["n"] < PARTIAL_FILE_RATIO * base["n"])
+                or (base["c"] >= PARTIAL_FILE_MIN_CUSTOMERS and day["c"] < PARTIAL_FILE_MIN_CUSTOMERS))
+
+    def confirms(day, pending):
+        return (pending is not None and pending["c"] >= PARTIAL_FILE_MIN_CUSTOMERS and day["c"] >= PARTIAL_FILE_MIN_CUSTOMERS
+                and day["n"] >= PARTIAL_FILE_RATIO * pending["n"])
+
+    base, pending = earlier[0], None
+    for day in earlier[1:]:
+        if not small(day, base) or confirms(day, pending):
+            base, pending = day, None
+        else:
+            pending = day
+    return earlier[-1]["d"], base["d"], small(current, base) and not confirms(current, pending)
+
+
 def book_upload_collected(db, as_on: date) -> dict:
-    """Freeze the Collected implied by the upload dated ``as_on`` against the previous upload.
+    """Freeze the Collected implied by the upload dated ``as_on``: every invoice that was open before and is now missing or lower.
 
     Idempotent per upload date: replaces that date's UPLOAD/QUARANTINED entries. MANUAL entries are
     untouched and are netted off so the same rupee is never counted twice.
     """
     ensure_ledger(db)
-    prev = _one(db, f'SELECT MAX("asOn") AS d FROM {LEDGER} WHERE "asOn" < :d', {"d": as_on})["d"]
+    prev, base, partial_file = _comparison_base(db, as_on)
     db.execute(text(f"DELETE FROM {ENTRIES} WHERE \"uploadDate\"=:d AND kind IN ('UPLOAD','QUARANTINED')"), {"d": as_on})
     if not prev:
-        return {"previousUpload": None, "collected": 0.0, "quarantined": 0.0, "quarantinedInvoices": 0}
-    counts = _one(db, f'''SELECT
-            (SELECT COUNT(*) FROM {LEDGER} WHERE "asOn"=:cur) AS cur_n,
-            (SELECT COUNT(*) FROM {LEDGER} WHERE "asOn"=:prev) AS prev_n''', {"cur": as_on, "prev": prev})
-    partial_file = (int(counts["prev_n"] or 0) >= PARTIAL_FILE_MIN_PREVIOUS
-                    and int(counts["cur_n"] or 0) < PARTIAL_FILE_RATIO * int(counts["prev_n"] or 0))
-    rows = _rows(db, f'''
-        SELECT p."customerId" AS cid, p."customerName" AS cname, p."invoiceKey" AS ikey, p."invoiceNumber" AS inum,
-               p."dueDate" AS due, p.salesman AS salesman, p.outstanding AS prev_out,
-               COALESCE(c.outstanding, 0) AS cur_out, (c.id IS NULL) AS gone,
-               CASE WHEN c.id IS NULL THEN (SELECT COUNT(*) FROM {LEDGER} x
-                 WHERE x."customerId"=p."customerId" AND x."invoiceKey"=p."invoiceKey" AND x."asOn" <= :prev) ELSE 99 END AS seen_uploads,
-               COALESCE((SELECT SUM(e.amount) FROM {ENTRIES} e
-                          WHERE e.kind='MANUAL' AND e."customerId"=p."customerId" AND e."invoiceKey"=p."invoiceKey"
-                            AND e."asOn" > :prev AND e."asOn" <= :cur), 0) AS manual
-        FROM {LEDGER} p
-        LEFT JOIN {LEDGER} c ON c."asOn"=:cur AND c."customerId"=p."customerId" AND c."invoiceKey"=p."invoiceKey"
-        WHERE p."asOn"=:prev AND p.outstanding > COALESCE(c.outstanding, 0)''', {"cur": as_on, "prev": prev})
-    out, collected, quarantined, q_n = [], Decimal("0"), Decimal("0"), 0
-    for r in rows:
-        reduction = Decimal(str(r["prev_out"])) - Decimal(str(r["cur_out"]))
-        net = reduction - Decimal(str(r["manual"] or 0))
+        return {"previousUpload": None, "collected": 0.0, "quarantined": 0.0, "quarantinedInvoices": 0,
+                "partialFileSuspected": False, "quarantinedKeys": set()}
+    # The latest known balance of every invoice since the last full upload.
+    before = _rows(db, f'''SELECT DISTINCT ON ("customerId","invoiceKey") "customerId" AS cid, "customerName" AS cname,
+            "invoiceKey" AS ikey, "invoiceNumber" AS inum, "dueDate" AS due, salesman, outstanding, "asOn" AS seen_on
+        FROM {LEDGER} WHERE "asOn" >= :base AND "asOn" < :cur
+        ORDER BY "customerId","invoiceKey","asOn" DESC''', {"base": base, "cur": as_on})
+    now_rows = {(r["cid"], r["ikey"]): r for r in _rows(db, f'''SELECT "customerId" AS cid, "invoiceKey" AS ikey,
+            "dueDate" AS due, outstanding FROM {LEDGER} WHERE "asOn"=:cur''', {"cur": as_on})}
+    manual: dict = {}
+    for m in _rows(db, f'''SELECT "customerId" AS cid, "invoiceKey" AS ikey, "asOn" AS d, amount FROM {ENTRIES}
+            WHERE kind='MANUAL' AND "asOn" > :base AND "asOn" <= :cur''', {"base": base, "cur": as_on}):
+        manual.setdefault((m["cid"], m["ikey"]), []).append((m["d"], Decimal(str(m["amount"]))))
+    known = {(r["cid"], r["ikey"]) for r in before}
+    arrived: dict = {}                       # invoices new in this file, to recognise a changed customer name
+    for key, r in now_rows.items():
+        if key not in known:
+            arrived.setdefault((key[1], r["due"]), []).append(key[0])
+
+    out, collected, quarantined, q_keys = [], Decimal("0"), Decimal("0"), set()
+    for r in before:
+        key = (r["cid"], r["ikey"])
+        current = now_rows.get(key)
+        gone = current is None
+        previous = Decimal(str(r["outstanding"]))
+        reduction = previous - Decimal(str(current["outstanding"] if current else 0))
+        net = reduction - sum((a for d, a in manual.get(key, []) if d > r["seen_on"]), Decimal("0"))
         if net <= Decimal("0.004"):
             continue
-        kind, note = "UPLOAD", "Reduction versus upload dated %s" % prev.isoformat()
-        if r["gone"]:
+        if gone and r["ikey"] and arrived.get((r["ikey"], r["due"])):
+            arrived[(r["ikey"], r["due"])].pop()
+            continue
+        kind, note = "UPLOAD", "Reduction versus upload dated %s" % r["seen_on"].isoformat()
+        if gone:
             if partial_file:
                 kind, note = "QUARANTINED", "Invoice missing from a much smaller upload (partial file?)"
-            elif int(r["seen_uploads"] or 0) <= 1 and Decimal(str(r["prev_out"])) >= SUSPECT_SINGLE_UPLOAD_AMOUNT:
+            elif previous >= SUSPECT_SINGLE_UPLOAD_AMOUNT and int(_one(db, f'''SELECT COUNT(*) AS n FROM {LEDGER}
+                    WHERE "customerId"=:c AND "invoiceKey"=:k AND "asOn" < :cur''', {"c": r["cid"], "k": r["ikey"], "cur": as_on})["n"]) <= 1:
                 kind, note = "QUARANTINED", "Large invoice seen in only one upload then disappeared (possible data error)"
         if kind == "QUARANTINED":
-            quarantined += net; q_n += 1
+            quarantined += net
+            q_keys.add(key)
         else:
             collected += net
         out.append({"id": _id(), "asOn": as_on, "kind": kind, "cid": r["cid"], "cname": r["cname"], "ikey": r["ikey"],
@@ -259,8 +319,66 @@ def book_upload_collected(db, as_on: date) -> dict:
         db.execute(text(f'''INSERT INTO {ENTRIES} (id,"asOn",kind,"customerId","customerName","invoiceKey","invoiceNumber",
             "dueDate",amount,salesman,"uploadDate",note)
             VALUES (:id,:asOn,:kind,:cid,:cname,:ikey,:inum,:due,:amount,:salesman,:uploadDate,:note)'''), out)
-    return {"previousUpload": prev.isoformat(), "collected": float(collected),
-            "quarantined": float(quarantined), "quarantinedInvoices": q_n, "partialFileSuspected": partial_file}
+    return {"previousUpload": prev.isoformat(), "collected": float(collected), "quarantined": float(quarantined),
+            "quarantinedInvoices": len(q_keys), "partialFileSuspected": partial_file, "quarantinedKeys": q_keys}
+
+
+def write_collected_payments(db, day: date) -> int:
+    """Make the Payment rows (source SNAPSHOT_INFERRED) of one upload date say exactly what was booked for it.
+
+    Money that already has its own Payment row (a payments-file import, "mark as paid") is not written a second time.
+    """
+    previous = _one(db, f'SELECT MAX("asOn") AS d FROM {LEDGER} WHERE "asOn" < :d', {"d": day})["d"]
+    if not previous:
+        return 0
+    snapshot = _one(db, f'SELECT MAX("snapshotId") AS s FROM {LEDGER} WHERE "asOn"=:d', {"d": day})["s"]
+    db.execute(text('''DELETE FROM public."Payment" WHERE source::text='SNAPSHOT_INFERRED' AND "paymentDate"::date=:d'''), {"d": day})
+    written = 0
+    for e in _rows(db, f'''SELECT e.amount, i.id AS iid, l.outstanding AS now_out, (l.id IS NULL) AS gone
+            FROM {ENTRIES} e
+            JOIN LATERAL (SELECT id FROM public."Invoice" WHERE "customerId"=e."customerId"
+                          AND lower(btrim("invoiceNumber"))=e."invoiceKey" ORDER BY "updatedAt" DESC LIMIT 1) i ON TRUE
+            LEFT JOIN {LEDGER} l ON l."asOn"=:d AND l."customerId"=e."customerId" AND l."invoiceKey"=e."invoiceKey"
+            WHERE e.kind='UPLOAD' AND e."uploadDate"=:d''', {"d": day}):
+        other = _one(db, f'''SELECT COALESCE(SUM(p.amount),0) AS s FROM public."Payment" p
+                WHERE p."invoiceId"=:iid AND p.source::text<>'SNAPSHOT_INFERRED' AND p."paymentDate"::date > :prev AND p."paymentDate"::date <= :d
+                  AND NOT EXISTS (SELECT 1 FROM {ENTRIES} m WHERE m.kind='MANUAL' AND m."paymentId"=p.id)''',
+                     {"iid": e["iid"], "prev": previous, "d": day})["s"]
+        amount = Decimal(str(e["amount"])) - Decimal(str(other or 0))
+        if amount <= Decimal("0.01"):
+            continue
+        if e["gone"]:
+            note = f"Invoice disappeared in upload dated {day.isoformat()} — inferred as paid [snapshot:{snapshot}]"
+        else:
+            now_out = Decimal(str(e["now_out"]))
+            note = (f"Payment inferred from upload (outstanding reduced from {now_out + Decimal(str(e['amount']))} to {now_out}) "
+                    f"[snapshot:{snapshot}]")
+        db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
+            VALUES (:id,:amount,:d,CAST('SNAPSHOT_INFERRED' AS public."PaymentSource"),:note,now(),:iid)'''),
+                   {"id": _id(), "amount": amount, "d": day, "note": note, "iid": e["iid"]})
+        written += 1
+    return written
+
+
+def remove_uploads(db, snapshot_ids: list[str]) -> None:
+    """Undo the ledger rows and bookings of deleted uploads and book the following upload again."""
+    if not table_exists(db):
+        return
+    ensure_ledger(db)
+    days = [r["d"] for r in _rows(db, f'SELECT DISTINCT "asOn" AS d FROM {LEDGER} WHERE "snapshotId"=ANY(:ids) ORDER BY 1',
+                                  {"ids": snapshot_ids})]
+    if not days:
+        return
+    db.execute(text(f'DELETE FROM {LEDGER} WHERE "snapshotId"=ANY(:ids)'), {"ids": snapshot_ids})
+    db.execute(text(f"DELETE FROM {ENTRIES} WHERE kind IN ('UPLOAD','QUARANTINED') AND \"uploadDate\"=ANY(:days)"), {"days": days})
+    following = set()
+    for day in days:
+        nxt = _one(db, f'SELECT MIN("asOn") AS d FROM {LEDGER} WHERE "asOn" >= :d', {"d": day})["d"]
+        if nxt:
+            following.add(nxt)
+    for day in sorted(following):
+        book_upload_collected(db, day)
+        write_collected_payments(db, day)
 
 
 def backfill_collected(db) -> int:

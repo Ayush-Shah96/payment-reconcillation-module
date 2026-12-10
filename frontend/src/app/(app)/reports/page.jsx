@@ -42,7 +42,19 @@ export default function ReportsPage() {
     const [realisLoading, setRealisLoading] = useState(false);
     const { toast } = useToast();
     useEffect(() => {
-        fetch('/api/customers?limit=500').then(r => r.json()).then((list) => setCustomers(list.sort((a, b) => a.name.localeCompare(b.name))));
+        // The endpoint returns one page at a time; the picker needs every customer.
+        (async () => {
+            const all = [];
+            for (let page = 1, pages = 1; page <= pages; page += 1) {
+                const response = await fetch(`/api/customers?pageSize=1000&page=${page}`);
+                if (!response.ok)
+                    throw new Error(`Customer list returned ${response.status}`);
+                const payload = await response.json();
+                all.push(...(payload.customers || []));
+                pages = payload.totalPages || 1;
+            }
+            setCustomers(all.sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''))));
+        })().catch(() => toast('Could not load the customer list', 'error'));
         fetch('/api/settings').then(r => r.json()).then((s) => {
             if (s.company_name)
                 setCompanyName(s.company_name);

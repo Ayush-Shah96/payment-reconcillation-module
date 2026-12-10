@@ -479,7 +479,6 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     as_on_col = _find(headers, ("As On Date", "Report Date", "As Of", "Data Date"))
     as_on = _parse_date(rows[0].get(as_on_col)) if as_on_col else None
     as_on = as_on or datetime.now(ZoneInfo(app_settings.business_timezone)).date()
-    previous_snapshot = _one(db, 'SELECT id FROM public."Snapshot" WHERE "isActive"=true ORDER BY "uploadedAt" DESC LIMIT 1')
     snapshot_id = _id()
     db.execute(text('UPDATE public."Snapshot" SET "isActive"=false'))
     db.execute(text('INSERT INTO public."Snapshot" (id,filename,label,"asOn","uploadedAt","rowCount","isActive","uploadedById") VALUES (:id,:filename,:label,:as_on,now(),0,true,:uid)'),
@@ -509,6 +508,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     seen_customer_ids: set[str] = set()
     seen_invoice_numbers: dict[str, set[str]] = {}
     ledger_lines: list[dict[str, Any]] = []  # one entry per accepted row, for the daily outstanding ledger
+    held_rows: set[tuple[str, str]] = set()  # rows in the file that could not be imported (never read as paid)
     # Guard against mis-keyed amounts (e.g. a x1000 typo): a single invoice above this cap is rejected
     # and reported instead of silently entering Outstanding (and later being "collected" when corrected).
     try:
@@ -642,19 +642,6 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
                     "outstandingAmount","daysOverdue","isPaid",note,"extraFields","createdAt","updatedAt","customerId","prevOutstanding","snapshotId",location)
                     VALUES (:id,:num,:invdate,:due,:period,:amount,:outstanding,:days,:paid,:note,CAST(:extra AS jsonb),now(),now(),:cid,NULL,:snapshot,:location)'''), params)
 
-            if existing and previous_outstanding is not None and previous_outstanding > outstanding + Decimal("0.01"):
-                reduction = previous_outstanding - outstanding
-                already_paid_row = _one(db, 'SELECT COALESCE(SUM(amount),0) AS total FROM public."Payment" WHERE "invoiceId"=:iid', {"iid": iid})
-                already_paid = Decimal(str(already_paid_row["total"] or 0))
-                previously_accounted = max(Decimal("0"), already_paid - (Decimal(str(existing["invoiceAmount"] or invoice_amount)) - previous_outstanding))
-                to_create = max(Decimal("0"), reduction - previously_accounted)
-                if to_create > Decimal("0.01"):
-                    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
-                        VALUES (:id,:amount,:date,CAST('SNAPSHOT_INFERRED' AS public."PaymentSource"),:note,now(),:iid)'''),
-                        {"id": _id(), "amount": to_create, "date": as_on,
-                         "note": f"Payment inferred from upload (outstanding reduced from {previous_outstanding} to {outstanding}) [snapshot:{snapshot_id}]", "iid": iid})
-                    inferred_payments += 1
-
             if outstanding <= Decimal("0.004"):
                 db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:id'), {"id": iid})
             if salesman:
@@ -697,53 +684,40 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             staff_link_cache.clear()
             skipped += 1
             errors.append({"row": idx, "error": str(exc)[:500]})
+            failed = customer_cache.get(customer_name.casefold()) or _one(
+                db, 'SELECT id FROM public."Customer" WHERE lower(name)=lower(:name) ORDER BY "createdAt" LIMIT 1', {"name": customer_name})
+            if failed:
+                seen_customer_ids.add(failed["id"])
+                seen_invoice_numbers.setdefault(failed["id"], set()).add(invoice_number.lower())
+                held_rows.add((str(failed["id"]), invoice_number.strip().casefold()))
 
-    # Infer closed/disappeared invoices only for likely full-master uploads, mirroring
-    # Collections' safeguards: >=3 distinct customers, otherwise use previous snapshot scope.
-    customer_ids_to_check: set[str] = set()
-    if len(seen_customer_ids) >= 3:
-        family_rows = _rows(db, 'SELECT id,"parentId" AS parent_id FROM public."Customer" WHERE "parentId" IS NOT NULL')
-        family_managed = {r["id"] for r in family_rows} | {r["parent_id"] for r in family_rows if r["parent_id"]}
-        active_rows = _rows(db, '''SELECT DISTINCT c.id FROM public."Customer" c JOIN public."Invoice" i ON i."customerId"=c.id
-            WHERE c."isPaid"=false AND i."isPaid"=false''')
-        customer_ids_to_check = {r["id"] for r in active_rows if r["id"] not in family_managed}
-    elif seen_customer_ids and previous_snapshot:
-        prev_rows = _rows(db, 'SELECT DISTINCT "customerId" AS id FROM public."Invoice" WHERE "snapshotId"=:sid', {"sid": previous_snapshot["id"]})
-        customer_ids_to_check = {r["id"] for r in prev_rows}
-
-    for cid in customer_ids_to_check:
-        seen = seen_invoice_numbers.get(cid, set())
-        if not seen and cid in seen_customer_ids:
-            continue
-        if not seen and cid not in seen_customer_ids and len(seen_customer_ids) < 3:
-            # A customer wholly absent from a small upload is not enough evidence.
-            continue
-        missing = _rows(db, '''SELECT id,"outstandingAmount" AS outstanding FROM public."Invoice"
-            WHERE "customerId"=:cid AND "isPaid"=false AND lower("invoiceNumber")<>ALL(:seen)''',
-            {"cid": cid, "seen": list(seen)})
-        for inv in missing:
-            outstanding = Decimal(str(inv["outstanding"] or 0))
-            if outstanding > Decimal("0.01"):
-                # The current outstanding balance is the amount that becomes paid
-                # when the invoice disappears; prior receipts are already reflected
-                # in that balance and must not be subtracted a second time.
-                to_pay = outstanding
-                if to_pay > Decimal("0.01"):
-                    db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
-                        VALUES (:id,:amount,:dt,CAST('SNAPSHOT_INFERRED' AS public."PaymentSource"),:note,now(),:iid)'''),
-                        {"id": _id(), "amount": to_pay, "dt": as_on,
-                         "note": f"Invoice disappeared in upload dated {as_on.isoformat()} — inferred as paid [snapshot:{snapshot_id}]", "iid": inv["id"]})
-                    inferred_payments += 1
-                db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:iid'), {"iid": inv["id"]})
-                disappeared_invoices += 1
-        _recalc_customer_paid(db, cid)
-
+    db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
+    # One collection rule (apps/analytics/outstanding_ledger): compare this file with the previous upload, book what is
+    # missing or reduced as collected, and let invoice status and Payment rows follow that booking. Same transaction.
+    from apps.analytics.outstanding_ledger import record_day, write_collected_payments
+    forecast_run = record_day(db, as_on, ledger_lines, snapshot_id, held_rows)
+    quarantined_keys = forecast_run.pop("quarantinedKeys")
+    booked_days = forecast_run.pop("bookedDays")
+    is_latest = forecast_run.pop("isLatest")
+    partial_file = bool(forecast_run["collected"].get("partialFileSuspected"))
+    for day in booked_days:
+        inferred_payments += write_collected_payments(db, day)
+    # An invoice that is not in the latest full file is paid. A partial or back-dated file closes nothing.
+    if is_latest and not partial_file and seen_customer_ids:
+        affected: set[str] = set()
+        for inv in _rows(db, '''SELECT id,"customerId" AS cid,"invoiceNumber" AS num FROM public."Invoice" WHERE "isPaid"=false'''):
+            number = str(inv["num"] or "")
+            if number.lower() in seen_invoice_numbers.get(inv["cid"], set()) or (str(inv["cid"]), number.strip().casefold()) in quarantined_keys:
+                continue
+            db.execute(text('UPDATE public."Invoice" SET "outstandingAmount"=0,"isPaid"=true,"updatedAt"=now() WHERE id=:iid'), {"iid": inv["id"]})
+            affected.add(inv["cid"])
+            disappeared_invoices += 1
+        for cid in affected - seen_customer_ids:
+            _recalc_customer_paid(db, cid)
     for cid in seen_customer_ids:
         _recalc_customer_paid(db, cid)
-    db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
-    # Store this day's outstanding in the ledger in the same transaction as the upload.
-    from apps.analytics.outstanding_ledger import record_day
-    forecast_run = record_day(db, as_on, ledger_lines, snapshot_id)
+    from apps.reconciliation.collected import sync_register
+    sync_register(db)
     _audit(db, user, "DATA_UPLOAD", f"{filename}: imported={imported}, skipped={skipped}, inferredPayments={inferred_payments}")
     db.commit()
     committed_at = time.perf_counter()
@@ -752,9 +726,12 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     logger.info("Upload finished: filename=%s total=%.2fs forecast=%s",
                 filename, time.perf_counter() - started_at, "failed" if isinstance(forecast_run, dict) and forecast_run.get("error") else "ok")
     reconciliation_message = (
-        f"{inferred_payments} payment(s) inferred from balance changes; "
-        f"{disappeared_invoices} disappeared invoice(s) closed."
+        f"{inferred_payments} invoice(s) recorded as collected; "
+        f"{disappeared_invoices} invoice(s) no longer in the file marked paid."
     )
+    if partial_file:
+        reconciliation_message += (" This file is much smaller than the last full one, so missing invoices were NOT marked paid. "
+                                   "Upload the full outstanding file.")
     return {"imported": imported, "skipped": skipped, "failed": len(errors), "reasons": errors[:100],
             "extraCount": len(extra_columns), "message": reconciliation_message,
             "inferredPayments": inferred_payments, "disappearedInvoices": disappeared_invoices,

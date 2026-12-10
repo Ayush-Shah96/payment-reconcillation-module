@@ -241,7 +241,8 @@ export default function MasterDataPage() {
               <p className="font-semibold mb-1">How uploads work</p>
               <ul className="space-y-0.5 text-[11.5px] text-blue-600">
                 <li>• Each upload creates a snapshot of outstanding invoices</li>
-                <li>• Payments are auto-inferred when outstanding decreases</li>
+                <li>• An invoice missing from the next upload is marked paid; a lower balance is collected</li>
+                <li>• Upload the full outstanding file: a much smaller file marks nothing as paid</li>
                 <li>• Customer records are created/updated automatically</li>
                 <li>• Redirect to dashboard happens after successful upload</li>
               </ul>

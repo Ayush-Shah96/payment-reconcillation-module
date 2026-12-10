@@ -1,9 +1,11 @@
 """Reconcillation tab API - accounts-team module.
 
-Bank statements (YES / Kotak / RBL / ICICI / HSBC) are uploaded in Master Data, credits are matched to the SYSTEM's
-invoices (the Outstanding Invoices data, read-only), and accounts / the salesperson act on each credit. The module
-writes only to its own ``recon`` schema (see store.py): accepting a receipt records an allocation there and never
-changes the system's Invoice, Payment or Customer tables. A consolidated Excel can be downloaded.
+Accounts uploads the bank statements (YES / Kotak / RBL / ICICI / HSBC) in Master Data. Every line is kept (Payments > Bank
+Statement); debits and internal transfers (rules, or a credit whose UTR is also a debit) are filtered out, and the remaining
+credits are the receipts to reconcile: matched to a customer, then to the SYSTEM's invoices (read-only) by accounts, with the
+salesperson's own approval alongside. The module writes only to its own ``recon`` schema (see store.py): accepting a receipt
+records an allocation there and never changes the system's Invoice, Payment or Customer tables. The consolidated Excel
+(same layout as the accounts team's own workbook) can be downloaded after each upload.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -23,18 +25,24 @@ from sqlalchemy.orm import Session
 from config.settings import settings as app_settings
 # Only the login (who is calling) and the database connection come from the shared application.
 from apps.legacy_api.common import _require_user, get_db
-from apps.reconciliation import banks as bankparse
+from apps.reconciliation import banks as bankparse, matching, balances, collected, ledger
+from apps.reconciliation.namematch import loose_key
 from apps.reconciliation.parser import parse_statement_rows, name_key, match_customer, extract_company, invoice_refs, dedupe_key
-from apps.reconciliation.store import (TABLE, ALLOCATION, table_exists, load_rules, save_rules, audit as _audit,
-                                       new_id as _id, one_of as _one, rows_of as _rows, num as _num)
+from apps.reconciliation.consolidated import build_consolidated_workbook, build_statement_workbook, utr_or_remark
+from apps.reconciliation.cache import bump_version, cached_read
+from apps.reconciliation.store import (TABLE, ALLOCATION, LINE, table_exists, load_rules, save_rules, remember_own_names, audit as _audit,
+                                       new_id as _id, load_aliases, save_alias, load_statement_range, save_statement_range, one_of as _one, rows_of as _rows, num as _num)
 
 router = APIRouter(tags=['Reconciliation'])
 MAX_CANDIDATES = 8
 MAX_UPLOAD_BYTES = 120 * 1024 * 1024
+MAX_STATEMENT_ROWS = 50000                 # lines sent to the Bank Statement table, which sorts and filters them in the browser
 STATEMENT_SUFFIXES = (".csv", ".xls", ".xlsx", ".xlsm")
 STATUS_FOR_ACTION = {"approve": "APPROVED", "reject": "REJECTED", "reset": "PENDING"}
 SALESPERSON_ACTIONS = {"accept": "ACCEPTED", "reject": "REJECTED", "reset": "PENDING"}
 PAID_LIMIT = Decimal("0.004")
+INTERNAL_MIN_UTR = 8                       # shorter references are too weak to pair a credit with a debit
+INTERNAL_PREFIX = "Internal transfer"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -66,6 +74,24 @@ def _assert_scope(user, salesman):
 def _require_accounts(user):
     if user.get("role") == "SALESMAN":
         raise HTTPException(403, "Bank statements and their rules are managed by accounts users or administrators.")
+
+
+ADMIN_ROLES = ("ADMIN", "SUPER_ADMIN", "SUPERADMIN")
+
+
+def _is_admin(user) -> bool:
+    return str(user.get("role") or "").upper() in ADMIN_ROLES
+
+
+def _require_admin(user):
+    if not _is_admin(user):
+        raise HTTPException(403, "Only an administrator or super administrator can do this.")
+
+
+def _require_sales_side(user):
+    """Mapping invoices and marking them paid / not paid is the sales team's call (admins may too); accounts only reviews."""
+    if str(user.get("role") or "").upper() == "ACCOUNTS":
+        raise HTTPException(403, "Invoices are marked paid or not paid by the salesman. Accounts reviews them in Reconciliation -> Approved Invoices.")
 
 
 def _business_today() -> date:
@@ -101,7 +127,8 @@ def _candidates(open_invoices: list[dict], refs: list[str], amount: float) -> li
 
 def _customer_context(db):
     """Customers and their salesman, read (read-only) from the system's Customer / Invoice data."""
-    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"])} for r in _rows(db, 'SELECT id, name FROM public."Customer"')]
+    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"]), "_open": bool(r["has_open"])} for r in _rows(db, '''SELECT c.id, c.name,
+            EXISTS (SELECT 1 FROM public."Invoice" i WHERE i."customerId"=c.id AND i."isPaid"=false) AS has_open FROM public."Customer" c''')]
     index: dict = {}
     for c in customers:
         index.setdefault(c["_key"], []).append(c)
@@ -115,7 +142,7 @@ def _customer_context(db):
 # Outstanding of a system invoice, less what has been mapped to it here since the system last updated that invoice
 # (once the system's own figure is refreshed it already reflects the payment, so the mapping stops being deducted).
 _INVOICE_SQL = f'''SELECT * FROM (
-    SELECT i.id, i."customerId" AS cid, i."invoiceNumber" AS number, i."dueDate" AS due, i."isPaid" AS is_paid,
+    SELECT i.id, i."customerId" AS cid, i."invoiceNumber" AS number, i."dueDate" AS due, i."invoiceDate" AS inv_date, i."invoiceAmount" AS inv_amount, i."isPaid" AS is_paid,
            i."outstandingAmount" - COALESCE((SELECT SUM(a.amount) FROM {ALLOCATION} a JOIN {TABLE} r ON r.id = a."receiptId"
                WHERE a."invoiceId" = i.id AND r.status <> 'REJECTED' AND r.excluded = false AND a."mappedAt" >= i."updatedAt" {{exclude}}), 0) AS outstanding
     FROM public."Invoice" i WHERE {{where}}) t'''
@@ -143,7 +170,7 @@ def _insert_receipts(db, user, batch, items):
 # ---------------------------------------------------------------------------------------------
 def _rematch_unmatched(db) -> int:
     """Give receipts with no customer yet another go against the current invoice list (name match, then invoice number)."""
-    pending = _rows(db, f'''SELECT id, "companyName" AS company, "invoiceRefs" AS refs FROM {TABLE}
+    pending = _rows(db, f'''SELECT id, "companyName" AS company, "invoiceRefs" AS refs, particulars FROM {TABLE}
             WHERE "customerKey" IS NULL AND excluded=false AND status='PENDING' ''')
     if not pending:
         return 0
@@ -156,15 +183,15 @@ def _rematch_unmatched(db) -> int:
         for r in _rows(db, 'SELECT "invoiceNumber" AS n, "customerId" AS ck FROM public."Invoice" WHERE upper("invoiceNumber") = ANY(:nums)', {"nums": refs_needed}):
             by_number.setdefault(str(r["n"]).upper(), set()).add(str(r["ck"]))
     names = {c["id"]: c["name"] for c in customers}
+    aliases = load_aliases(db)
     cache: dict[str, dict | None] = {}
     updates = []
     for r in pending:
-        customer_id = None
-        if r["company"]:
-            if r["company"] not in cache:
-                cache[r["company"]] = match_customer(r["company"], customers, index)
-            hit = cache[r["company"]]
-            customer_id = hit["id"] if hit else None
+        found_by = (r["company"], r["particulars"])
+        if found_by not in cache:
+            cache[found_by] = match_customer(r["company"], customers, index, aliases=aliases, narration=r["particulars"])
+        hit = cache[found_by]
+        customer_id = hit["id"] if hit else None
         if not customer_id:
             owners = {c for ref in (r["refs"] or "").split(",") if ref for c in by_number.get(ref.upper(), ())}
             customer_id = next(iter(owners)) if len(owners) == 1 else None
@@ -217,11 +244,112 @@ def _xls_date(book, value):
         return value
 
 
+def _line_key(line: dict, occurrence: int) -> str:
+    """Identity of one statement line. The running balance is part of it, so two identical-looking lines on one day stay distinct."""
+    raw = "|".join([line["bank"], line["date"].isoformat(), line["particulars"], str(line["withdrawal"] or ""), str(line["deposit"] or ""),
+                    str(line["balance"] if line["balance"] is not None else "")])
+    return hashlib.sha1(f"{raw}#{occurrence}".encode()).hexdigest()
+
+
+def _store_statement_lines(db, user, batch, lines) -> dict:
+    """Keep EVERY line of the uploaded statements (credits and debits). Re-uploading the same statement adds nothing."""
+    occurrence: dict[str, int] = {}
+    keyed = []
+    for line in lines:
+        base = _line_key(line, 0)
+        occurrence[base] = occurrence.get(base, 0) + 1
+        keyed.append({**line, "key": _line_key(line, occurrence[base])})
+    if not keyed:
+        return {"read": 0, "imported": 0, "debits": 0, "debitsAmount": 0.0}
+    existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {LINE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [k["key"] for k in keyed]})}
+    new = [k for k in keyed if k["key"] not in existing]
+    if new:
+        db.execute(text(f'''INSERT INTO {LINE} (id,bank,"lineDate","txnId",particulars,utr,withdrawal,deposit,balance,direction,"sourceFile","importBatch",
+                "dedupeKey","uploadedById","createdAt")
+                VALUES (:id,:bank,:d,:txn,:particulars,:utr,:w,:dep,:bal,:dir,:src,:batch,:key,:uid,now())'''),
+                   [{"id": _id(), "bank": k["bank"], "d": k["date"], "txn": k.get("txnId"), "particulars": k["particulars"], "utr": k.get("utr"),
+                     "w": k["withdrawal"], "dep": k["deposit"], "bal": k["balance"], "dir": k["direction"], "src": k.get("sourceFile"),
+                     "batch": batch, "key": k["key"], "uid": user["id"]} for k in new])
+    debits = [k for k in keyed if k["direction"] == "DR"]
+    return {"read": len(keyed), "imported": len(new), "debits": len(debits), "debitsAmount": round(sum(float(k["withdrawal"]) for k in debits), 2)}
+
+
+def _mark_internal_by_utr(db, items) -> int:
+    """A credit whose UTR also appears as a DEBIT in the uploaded statements is money moved between our own accounts, not a sale.
+    Marks those items excluded (they stay visible under Excluded, and can be brought back by hand)."""
+    utrs = sorted({i["utr"].upper() for i in items if i.get("utr") and len(i["utr"]) >= INTERNAL_MIN_UTR and not i["excluded"]})
+    if not utrs:
+        return 0
+    debit_bank: dict[str, str] = {}
+    for r in _rows(db, f"SELECT upper(utr) AS u, bank FROM {LINE} WHERE direction='DR' AND upper(utr) = ANY(:u) ORDER BY seq", {"u": utrs}):
+        debit_bank.setdefault(r["u"], r["bank"])
+    marked = 0
+    for i in items:
+        bank = None if i["excluded"] or not i.get("utr") else debit_bank.get(i["utr"].upper())
+        if bank:
+            i["excluded"], i["excludeReason"] = True, f"{INTERNAL_PREFIX} - UTR {i['utr']} also debited in {bank}"
+            marked += 1
+    return marked
+
+
+def _mark_internal_by_outside_debits(items, debits, own_names) -> int:
+    """The same two internal-transfer checks against debits that the chosen dates left out of the stored statement lines."""
+    by_utr = {d["utr"].upper(): d["bank"] for d in debits if d.get("utr") and len(d["utr"]) >= INTERNAL_MIN_UTR}
+    own = [" ".join(n.upper().split()) for n in own_names if n]
+    marked = 0
+    for i in items:
+        if i["excluded"]:
+            continue
+        bank = by_utr.get((i.get("utr") or "").upper())
+        if bank:
+            i["excluded"], i["excludeReason"] = True, f"{INTERNAL_PREFIX} - UTR {i['utr']} also debited in {bank}"
+        elif any(n in " ".join(i["particulars"].upper().split()) for n in own):
+            twin = next((d for d in debits if d["bank"] != i["bank"] and d["withdrawal"] == i["amount"] and abs((d["date"] - i["date"]).days) <= 1), None)
+            if not twin:
+                continue
+            i["excluded"], i["excludeReason"] = True, f"{INTERNAL_PREFIX} - same amount, {twin['bank']} debit on {twin['date']:%d %b}"
+        else:
+            continue
+        marked += 1
+    return marked
+
+
+def _flag_older_receipts_by_utr(db) -> int:
+    """Debits uploaded AFTER a credit (another bank's statement came later) still catch that credit. Hand-made decisions are left alone."""
+    result = db.execute(text(f'''UPDATE {TABLE} r SET excluded=true, "excludeReason"=:prefix || ' - UTR ' || r.utr || ' also debited in ' || d.bank
+            FROM (SELECT DISTINCT ON (upper(utr)) upper(utr) AS u, bank FROM {LINE}
+                  WHERE direction='DR' AND utr IS NOT NULL AND length(utr) >= :n ORDER BY upper(utr), seq) d
+            WHERE upper(r.utr) = d.u AND length(r.utr) >= :n AND r.excluded=false AND r.overridden=false
+              AND r.status='PENDING' AND r."allocatedInvoiceId" IS NULL'''), {"prefix": INTERNAL_PREFIX, "n": INTERNAL_MIN_UTR})
+    return int(result.rowcount or 0)
+
+
+def _flag_internal_by_amount(db, own_names) -> int:
+    """A credit that names our own company as the sender, and whose exact amount left ANOTHER of our bank accounts the same day
+    (or the day before / after), is money moved between our own accounts. Needed when the two legs print different references
+    (e.g. RBL "RATNH26341853819" debit vs YES "RATNR52026120700853819" credit). Hand-made decisions are left alone."""
+    patterns = sorted({"%" + " ".join(n.lower().split()).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for n in own_names if n})
+    if not patterns:
+        return 0
+    match = f'''SELECT d.bank || ' debit on ' || to_char(d."lineDate", 'DD Mon') FROM {LINE} d
+            WHERE d.direction='DR' AND d.withdrawal = r.amount AND d.bank <> r.bank AND abs(d."lineDate" - r."receiptDate") <= 1 LIMIT 1'''
+    result = db.execute(text(f'''UPDATE {TABLE} r SET excluded=true, "excludeReason"=:prefix || ' - same amount, ' || ({match})
+            WHERE r.excluded=false AND r.overridden=false AND r.status='PENDING' AND r."allocatedInvoiceId" IS NULL
+              AND regexp_replace(lower(r.particulars), '\\s+', ' ', 'g') LIKE ANY(:pats) AND EXISTS ({match})'''),
+                       {"prefix": INTERNAL_PREFIX, "pats": patterns})
+    return int(result.rowcount or 0)
+
+
 @router.post("/reconciliation/upload/statements")
-def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+def upload_statements(files: list[UploadFile] = File(...), start: str | None = Form(None), end: str | None = Form(None),
+                      db: Session = Depends(get_db), user=Depends(_require_user)):
     """Upload bank statements (one ZIP, or several files). Banks are identified from the sheet contents, only credits
-    are kept, the configured exclusions are applied, and each credit is mapped to customer, salesman and invoices."""
+    are kept, the configured exclusions are applied, and each credit is mapped to customer, salesman and invoices.
+    With ``start`` / ``end`` only the transactions dated in that period are taken from the files."""
     _require_accounts(user)
+    d_start, d_end = _date_range(start, end)
+    if d_start > d_end:
+        raise HTTPException(400, "The \"from\" date is after the \"to\" date.")
     raw_files, total = [], 0
     for f in files:
         content = f.file.read()
@@ -239,7 +367,7 @@ def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends
 
     from apps.uploads.routes import _read_spreadsheet_raw
     rules = load_rules(db)
-    file_reports, credits, seen_content = [], [], set()
+    file_reports, credits, all_lines, seen_content, holders = [], [], [], set(), set()
     for name, content in expanded:
         digest = hashlib.sha1(content).hexdigest()
         if digest in seen_content:
@@ -264,25 +392,40 @@ def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends
             if parsed["bank"] is None:
                 continue
             read_any = True
+            if parsed.get("accountHolder"):
+                holders.add(parsed["accountHolder"])
             label = bankparse.BANK_LABEL[parsed["bank"]]
             file_reports.append({"file": name if len(sheets) == 1 else f"{name} [{sheet_name}]", "bank": label, "status": "read",
                                  "rows": parsed["rows"], "credits": len(parsed["credits"]),
                                  "creditsAmount": round(sum(float(c["amount"]) for c in parsed["credits"]), 2),
                                  "debitsDropped": parsed["debits"], "skippedNoDate": parsed["skipped"], "headerRow": parsed["headerRow"],
-                                 "layout": "generic" if parsed["generic"] else "known"})
+                                 "layout": "generic" if parsed["generic"] else "known", "columns": parsed["columns"], "lines": len(parsed["lines"]),
+                                 "warnings": parsed["warnings"]})
             for credit in parsed["credits"]:
                 credits.append({**credit, "sourceFile": name})
+            for line in parsed["lines"]:
+                all_lines.append({**line, "sourceFile": name})
         if not read_any:
             file_reports.append({"file": name, "bank": None, "status": "error" if problems else "unrecognised",
                                  "message": "; ".join(problems) or "No sheet has a date column together with a credit / deposit column (or an amount with Dr/Cr)."})
     if not credits and not any(r["status"] == "read" for r in file_reports):
         raise HTTPException(400, "None of the files is a recognised bank statement (YES, Kotak, RBL, ICICI or HSBC).")
 
+    # Debits just outside the chosen period still show which credits inside it are our own money moving between banks.
+    every_debit = [line for line in all_lines if line["direction"] == "DR"]
+    read_lines = len(all_lines)
+    credits = [c for c in credits if d_start <= c["date"] <= d_end]
+    all_lines = [line for line in all_lines if d_start <= line["date"] <= d_end]
+    outside = read_lines - len(all_lines)
+    if (start or end) and read_lines and not all_lines:
+        raise HTTPException(400, "The statements have no transactions between the selected dates. Nothing was imported.")
+
     customers, index, salesman_by_customer = _customer_context(db)
     names = {c["id"]: c["name"] for c in customers}
     batch = _id()
     occurrence: dict[str, int] = {}
     match_cache: dict[str, dict | None] = {}
+    aliases = load_aliases(db)
     items = []
     for credit in credits:
         particulars = credit["particulars"]
@@ -292,10 +435,11 @@ def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends
         base = dedupe_key(credit["date"], credit["bank"], particulars, credit["amount"])
         occurrence[base] = occurrence.get(base, 0) + 1
         customer = None
-        if company:
-            if company not in match_cache:
-                match_cache[company] = match_customer(company, customers, index)
-            customer = match_cache[company]
+        if not reason:
+            found_by = (company, particulars)
+            if found_by not in match_cache:
+                match_cache[found_by] = match_customer(company, customers, index, aliases=aliases, narration=particulars)
+            customer = match_cache[found_by]
         items.append({**credit, "excluded": bool(reason), "excludeReason": reason, "type": kind, "company": company, "refs": refs,
                       "key": hashlib.sha1(f"{base}#{occurrence[base]}".encode()).hexdigest(),
                       "customerId": customer["id"] if customer else None})
@@ -317,10 +461,24 @@ def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends
         it["customerName"] = names.get(it["customerId"]) if it["customerId"] else None
         it["salesman"] = salesman_by_customer.get(str(it["customerId"])) if it["customerId"] else None
 
+    # Step 1b: keep every line (debits too) for Payments > Bank Statement, then drop credits that are our own money moving between banks.
+    line_stats = _store_statement_lines(db, user, batch, all_lines)
+    internal_now = _mark_internal_by_utr(db, items)
+    if outside:
+        internal_now += _mark_internal_by_outside_debits(items, every_debit, remember_own_names(db, holders))
+    save_statement_range(db, start, end)
     existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {TABLE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [i["key"] for i in items]})} if items else set()
     new_items = [i for i in items if i["key"] not in existing]
     if new_items:
         _insert_receipts(db, user, batch, new_items)
+    internal_older = _flag_older_receipts_by_utr(db)
+    internal_amount = _flag_internal_by_amount(db, remember_own_names(db, holders))
+    if internal_older or internal_amount:      # keep the in-memory credits in step with what the sweeps just excluded
+        flagged = {r["dedupeKey"]: r["reason"] for r in _rows(db, f'''SELECT "dedupeKey", "excludeReason" AS reason FROM {TABLE}
+                WHERE "dedupeKey" = ANY(:keys) AND excluded=true AND "excludeReason" LIKE :p''', {"keys": [i["key"] for i in items], "p": INTERNAL_PREFIX + "%"})}
+        for i in items:
+            if i["key"] in flagged and not i["excluded"]:
+                i["excluded"], i["excludeReason"] = True, flagged[i["key"]]
 
     def money(values):
         return round(sum(float(v["amount"]) for v in values), 2)
@@ -359,8 +517,16 @@ def upload_statements(files: list[UploadFile] = File(...), db: Session = Depends
         "regular": sum(1 for i in sales if i["type"] == "REGULAR"), "discounting": sum(1 for i in sales if i["type"] == "DISCOUNTING"),
         "rulesConfigured": bool(rules["exclude"]), "invoicesAvailable": have_invoices > 0,
     }
+    dates = [i["date"] for i in items]
+    summary.update({
+        "lines": line_stats["read"], "linesImported": line_stats["imported"], "debitLines": line_stats["debits"], "debitLinesAmount": line_stats["debitsAmount"],
+        "period": {"start": start or None, "end": end or None}, "outsidePeriod": outside,
+        "internalByUtr": internal_now, "internalOlder": internal_older, "internalByAmount": internal_amount, "batch": batch,
+        "exportRange": {"start": min(dates).isoformat(), "end": max(dates).isoformat()} if dates else None,
+    })
     _audit(db, user, "RECONCILIATION_STATEMENTS_UPLOADED",
-           f"{len(expanded)} files, credits={len(items)}, excluded={summary['excluded']}, imported={len(new_items)}")
+           f"{len(expanded)} files, lines={line_stats['read']}, credits={len(items)}, excluded={summary['excluded']} (internal by UTR={internal_now}+{internal_older}), imported={len(new_items)}")
+    bump_version(db)
     db.commit()
     return {"summary": summary, "message": f"{len(new_items)} credits imported, {summary['alreadyPresent']} already present."}
 
@@ -390,22 +556,26 @@ def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db)
     names = {c["id"]: c["name"] for c in customers}
     occurrence: dict[str, int] = {}
     cache: dict[str, dict | None] = {}
+    aliases = load_aliases(db)
     items = []
     for r in receipts:
-        base = r["dedupeKey"]
+        label = bankparse.BANK_LABEL.get(r["bank"], r["bank"])          # same label as the statement uploader, so the two never double-import
+        base = dedupe_key(r["receiptDate"], label, r["particulars"], r["amount"])
         occurrence[base] = occurrence.get(base, 0) + 1
         company = r["companyName"]
         if company and company not in cache:
-            cache[company] = match_customer(company, customers, index)
+            cache[company] = match_customer(company, customers, index, aliases=aliases)
         customer = cache.get(company) if company else None
         reason, kind = bankparse.classify(r["particulars"], rules)
         cid = customer["id"] if customer else None
-        items.append({"date": r["receiptDate"], "bank": r["bank"], "particulars": r["particulars"], "amount": r["amount"], "utr": None,
+        legacy_key = hashlib.sha1(f"{r['dedupeKey']}#{occurrence[base]}".encode()).hexdigest()   # how earlier legacy uploads were keyed
+        items.append({"date": r["receiptDate"], "bank": label, "particulars": r["particulars"], "amount": r["amount"], "utr": None, "legacyKey": legacy_key,
                       "company": company, "customerId": cid, "customerName": names.get(cid), "salesman": salesman_by_customer.get(str(cid)) if cid else None,
                       "refs": r["invoiceRefs"], "type": r["statementType"] or kind, "sourceFile": file.filename, "excluded": bool(reason),
                       "excludeReason": reason, "key": hashlib.sha1(f"{base}#{occurrence[base]}".encode()).hexdigest()})
-    existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {TABLE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [i["key"] for i in items]})}
-    new_rows = [i for i in items if i["key"] not in existing]
+    existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {TABLE} WHERE "dedupeKey" = ANY(:keys)',
+                                              {"keys": [i["key"] for i in items] + [i["legacyKey"] for i in items]})}
+    new_rows = [i for i in items if i["key"] not in existing and i["legacyKey"] not in existing]
     if new_rows:
         _insert_receipts(db, user, _id(), new_rows)
     new_total = sum(float(i["amount"]) for i in new_rows)
@@ -417,6 +587,7 @@ def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db)
         "sourceTotal": report["sourceTotal"], "importedTotal": round(new_total, 2), "alreadyPresentTotal": round(report["sourceTotal"] - new_total, 2),
     }
     _audit(db, user, "RECONCILIATION_STATEMENT_UPLOADED", f"{file.filename}: imported={len(new_rows)}, already={summary['alreadyPresent']}")
+    bump_version(db)
     db.commit()
     return {"summary": summary, "message": f"{len(new_rows)} receipts imported, {summary['alreadyPresent']} already present."}
 
@@ -446,7 +617,8 @@ def set_rules(body: dict, db: Session = Depends(get_db), user=Depends(_require_u
     changed = 0
     if body.get("applyToPending"):
         pending = _rows(db, f'''SELECT id, particulars, excluded, "excludeReason" AS reason, "receiptType" AS rtype FROM {TABLE}
-                WHERE status='PENDING' AND "allocatedInvoiceId" IS NULL''')
+                WHERE status='PENDING' AND "allocatedInvoiceId" IS NULL AND overridden=false
+                  AND COALESCE("excludeReason", '') NOT LIKE :internal''', {"internal": INTERNAL_PREFIX + "%"})
         updates = []
         for r in pending:
             reason, kind = bankparse.classify(r["particulars"], rules)
@@ -456,11 +628,13 @@ def set_rules(body: dict, db: Session = Depends(get_db), user=Depends(_require_u
             db.execute(text(f'UPDATE {TABLE} SET excluded=:excluded, "excludeReason"=:reason, "receiptType"=:rtype WHERE id=:id'), updates)
         changed = len(updates)
     _audit(db, user, "RECONCILIATION_RULES_SAVED", f"exclude={len(rules['exclude'])}, discountingPayers={len(rules['discountingPayers'])}, reapplied={changed}")
+    bump_version(db)
     db.commit()
     return {**rules, "reapplied": changed}
 
 
 @router.get("/reconciliation/excluded")
+@cached_read("excluded")
 def excluded_credits(start: str | None = None, end: str | None = None, db: Session = Depends(get_db), user=Depends(_require_user)):
     """Everything the exclusion rules dropped, so nothing disappears silently."""
     _require_accounts(user)
@@ -487,9 +661,10 @@ def set_exclusion(receipt_id: str, body: dict, db: Session = Depends(get_db), us
     exclude = bool(body.get("excluded"))
     if exclude and row["inv"]:
         raise HTTPException(400, "This receipt is already allocated to an invoice. Undo it first.")
-    db.execute(text(f'''UPDATE {TABLE} SET excluded=:e, "excludeReason"=:reason WHERE id=:id'''),
+    db.execute(text(f'''UPDATE {TABLE} SET excluded=:e, "excludeReason"=:reason, overridden=true WHERE id=:id'''),
                {"e": exclude, "reason": (str(body.get("reason") or "Excluded by user")[:200] if exclude else None), "id": receipt_id})
     _audit(db, user, "RECONCILIATION_EXCLUSION", f"{receipt_id}: excluded={exclude}")
+    bump_version(db)
     db.commit()
     return {"id": receipt_id, "excluded": exclude}
 
@@ -500,7 +675,8 @@ def set_exclusion(receipt_id: str, body: dict, db: Session = Depends(get_db), us
 def _release_allocation(db, row) -> None:
     """Undo the invoices mapped to a receipt (the system's invoices are untouched; only this module's links are removed)."""
     db.execute(text(f'DELETE FROM {ALLOCATION} WHERE "receiptId"=:id'), {"id": row["id"]})
-    db.execute(text(f'''UPDATE {TABLE} SET "allocatedInvoiceId"=NULL, "allocatedInvoiceNumber"=NULL, "allocatedAmount"=NULL WHERE id=:id'''), {"id": row["id"]})
+    db.execute(text(f'''UPDATE {TABLE} SET "allocatedInvoiceId"=NULL, "allocatedInvoiceNumber"=NULL, "allocatedAmount"=NULL,
+        "matchMethod"=NULL, "matchEdited"=false WHERE id=:id'''), {"id": row["id"]})
 
 
 def _allocations_of(db, receipt_ids):
@@ -572,7 +748,9 @@ def _open_invoices(db, customer_ids, marked_numbers):
     return out
 
 
+@router.get("/reconciliation/sales/receipts")
 @router.get("/reconciliation/daily")
+@cached_read("daily")
 def reconciliation_daily(request_date: str | None = None, start: str | None = None, end: str | None = None,
                          db: Session = Depends(get_db), user=Depends(_require_user)):
     """Credits for ONE day (request_date), a date range (start / end), or - with none of them - every uploaded date."""
@@ -599,7 +777,8 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             r."customerKey" AS customer_id, r."customerName" AS customer_name, r.salesman, r."invoiceRefs" AS refs, r.status,
             r."statementType" AS statement_type, r."decidedByName" AS decided_by, r."decidedAt" AS decided_at, r."sourceFile" AS source_file,
             r."allocatedInvoiceNumber" AS alloc_no, r."allocatedAmount" AS alloc_amount, r."allocatedInvoiceId" AS alloc_id,
-            r.utr, r."receiptType" AS rtype, r."salespersonStatus" AS sp_status, r."salespersonByName" AS sp_by, r."salespersonAt" AS sp_at
+            r.utr, r."receiptType" AS rtype, r."salespersonStatus" AS sp_status, r."salespersonByName" AS sp_by, r."salespersonAt" AS sp_at,
+            r."matchMethod" AS match_method, r."matchEdited" AS match_edited
         FROM {TABLE} r
         WHERE r."receiptDate" BETWEEN :s AND :e AND r.excluded=false AND {scope_sql} ORDER BY r."receiptDate" DESC, r.amount DESC''',
                {**scope_params, "s": d_start, "e": d_end})
@@ -642,7 +821,10 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             totals[f"{key}Amount"] += amount
         sp = (r["sp_status"] or "PENDING")
         totals["sp" + sp.capitalize()] = totals.get("sp" + sp.capitalize(), 0) + 1
-        can_edit = (names is None) or bool(r["salesman"] and r["salesman"].lower() in [n.lower() for n in names])
+        can_edit = names is None                                   # accounts / admins: send back, mark updated
+        in_scope = names is None or bool(r["salesman"] and r["salesman"].lower() in [n.lower() for n in names])
+        is_accounts = str(user.get("role") or "").upper() == "ACCOUNTS"
+        can_approve = in_scope and not is_accounts and status != "APPROVED"      # the salesman maps invoices and marks paid / not paid
         mine = alloc_by_receipt.get(r["id"], [])
         mine_by_no = {a["number"].upper(): a for a in mine}
         reason_by_no = {c["invoiceNumber"].upper(): c["reason"] for c in candidates}
@@ -658,6 +840,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             "invoices": choices, "hasInvoices": bool(choices),
             "allocations": [{"invoiceNumber": a["number"], "amount": _num(a["amount"]), "mappedBy": a["by"], "mappedAt": a["at"].isoformat() if a["at"] else None} for a in mine],
             "mappedBy": mine[0]["by"] if mine else None,
+            "matchMethod": r["match_method"] if mine else None, "matchEdited": bool(r["match_edited"]) if mine else False,
             "id": r["id"], "receiptDate": r["receipt_date"].isoformat() if r["receipt_date"] else None,
             "bank": r["bank"], "particulars": r["particulars"], "amount": amount,
             "companyName": r["company"], "customerId": cid, "customerName": r["customer_name"],
@@ -666,7 +849,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             "candidateCoverage": round(sum(c["outstanding"] for c in candidates), 2),
             "closedInvoiceRefs": closed_refs,
             "allocatedInvoiceNumber": r["alloc_no"], "allocatedAmount": _num(r["alloc_amount"]) if r["alloc_amount"] is not None else None,
-            "allocationId": r["alloc_id"], "canDecide": can_edit, "canEdit": can_edit,
+            "allocationId": r["alloc_id"], "canDecide": can_edit, "canEdit": can_approve, "canApprove": can_approve,
             "decidedBy": r["decided_by"], "decidedAt": r["decided_at"].isoformat() if r["decided_at"] else None,
             "utr": r["utr"], "type": r["rtype"],
             "salespersonStatus": sp, "salespersonBy": r["sp_by"], "salespersonAt": r["sp_at"].isoformat() if r["sp_at"] else None,
@@ -718,6 +901,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
 
 
 def _receipt_for_mapping(db, user, receipt_id):
+    _require_sales_side(user)
     row = _one(db, f'''SELECT id, salesman, status, amount, "customerKey" AS ck, "allocatedInvoiceId" AS inv, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
         raise HTTPException(404, "Receipt not found")
@@ -726,55 +910,116 @@ def _receipt_for_mapping(db, user, receipt_id):
     _assert_scope(user, row["salesman"])
     if not row["ck"]:
         raise HTTPException(400, "This receipt is not matched to a customer, so no invoice can be mapped to it.")
+    if row["status"] == "APPROVED":
+        raise HTTPException(400, "Accounts has already updated this receipt in the outstanding. Ask accounts to send it back first.")
     if row["status"] == "REJECTED":
         raise HTTPException(400, "This receipt is rejected. Undo the rejection before mapping it.")
     return row
 
 
+def _mappable_invoices(db, customer_id, receipt_id) -> list[dict]:
+    """The customer's open invoices as this receipt sees them (its own saved mapping is not deducted), oldest first."""
+    sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex', where='i."customerId" = :cid AND i."isPaid"=false') + ' WHERE t.outstanding > 0.004'
+    return matching.oldest_first([{"invoiceNumber": r["number"], "outstanding": _num(r["outstanding"]),
+                                   "dueDate": r["due"].date().isoformat() if r["due"] else None,
+                                   "invoiceDate": r["inv_date"].date().isoformat() if r["inv_date"] else None,
+                                   "invoiceAmount": _num(r["inv_amount"])}
+                                  for r in _rows(db, sql, {"cid": customer_id, "ex": receipt_id})])
+
+
+@router.get("/reconciliation/sales/receipts/{receipt_id}/proposal")
+def invoice_proposal(receipt_id: str, method: str = "MANUAL", db: Session = Depends(get_db), user=Depends(_require_user)):
+    """What the invoice popup shows: the customer's open invoices with the amounts pre-filled by the chosen method.
+    BEST and FIFO propose afresh; MANUAL shows what is saved now. Nothing is written."""
+    method = method.upper()
+    if method not in matching.METHODS:
+        raise HTTPException(400, "method must be BEST, FIFO or MANUAL")
+    row = _receipt_for_mapping(db, user, receipt_id)
+    invoices = _mappable_invoices(db, row["ck"], receipt_id)
+    amount = _num(row["amount"])
+    if method == "MANUAL":
+        picked = {a["number"]: _num(a["amount"]) for a in _allocations_of(db, [receipt_id]).get(receipt_id, [])}
+    else:
+        picked = matching.propose(method, invoices, amount)
+    return {"id": receipt_id, "method": method, "amount": amount, "selected": round(sum(picked.values()), 2),
+            "invoices": [{**i, "amount": picked.get(i["invoiceNumber"])} for i in invoices]}
+
+
 @router.post("/reconciliation/{receipt_id}/allocations")
 def map_invoices(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Tick the invoices a receipt pays (accounts or the salesman of that customer). body.allocations = [{invoiceNumber, amount}];
-    an empty list clears the mapping. The system's invoices are not changed."""
+    """Save the invoices a receipt pays (the salesman of that customer, or an admin). body.allocations = [{invoiceNumber, amount}];
+    an empty list clears the mapping. body.method (optional) records how they were picked. The system's invoices are not changed."""
     row = _receipt_for_mapping(db, user, receipt_id)
+    method = str(body.get("method") or "").upper() or None
+    if method and method not in matching.METHODS:
+        raise HTTPException(400, "method must be BEST, FIFO or MANUAL")
+    # The proposal is worked out before saving, so an edited selection can be told apart from an accepted one.
+    proposal = matching.propose(method, _mappable_invoices(db, row["ck"], receipt_id), _num(row["amount"])) if method in ("BEST", "FIFO") else None
     saved = _write_allocations(db, user, receipt_id, Decimal(str(row["amount"])), row["ck"], body.get("allocations") or [])
-    if not saved and row["status"] == "APPROVED":
-        db.execute(text(f"UPDATE {TABLE} SET status='PENDING' WHERE id=:id"), {"id": receipt_id})
-    _audit(db, user, "RECONCILIATION_MAPPED", f"{receipt_id}: {', '.join(a['invoiceNumber'] + '=' + str(a['amount']) for a in saved) or 'cleared'}")
+    edited = proposal is not None and {k.upper(): round(v, 2) for k, v in proposal.items()} != {a["invoiceNumber"].upper(): round(a["amount"], 2) for a in saved}
+    db.execute(text(f'UPDATE {TABLE} SET "matchMethod"=:m, "matchEdited"=:e WHERE id=:id'),
+               {"m": method if saved else None, "e": bool(saved) and edited, "id": receipt_id})
+    if not saved:           # a receipt with no invoices cannot stay "paid"
+        db.execute(text(f'''UPDATE {TABLE} SET "salespersonStatus"='PENDING', "salespersonAt"=NULL WHERE id=:id AND "salespersonStatus"='ACCEPTED' '''),
+                   {"id": receipt_id})
+    _audit(db, user, "RECONCILIATION_MAPPED", f"{receipt_id}: {', '.join(a['invoiceNumber'] + '=' + str(a['amount']) for a in saved) or 'cleared'}"
+           + (f" ({method}{' edited' if edited else ''})" if method and saved else ""))
+    bump_version(db)
     db.commit()
     total = round(sum(a["amount"] for a in saved), 2)
-    return {"id": receipt_id, "allocations": saved, "mapped": total, "unmapped": round(_num(row["amount"]) - total, 2)}
+    return {"id": receipt_id, "allocations": saved, "mapped": total, "unmapped": round(_num(row["amount"]) - total, 2),
+            "matchMethod": method if saved else None, "matchEdited": bool(saved) and edited}
+
+
+def _mark_updated(db, user, receipt_id) -> dict:
+    """Accounts' step: a receipt the salesman marked paid has been updated in the outstanding."""
+    row = _one(db, f'''SELECT id, salesman, status, amount, excluded, "salespersonStatus" AS sp, "allocatedInvoiceId" AS inv,
+            "allocatedAmount" AS alloc FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    if not row:
+        raise HTTPException(404, "Receipt not found")
+    if row["excluded"]:
+        raise HTTPException(400, "This credit is excluded from sales collections.")
+    if row["sp"] != "ACCEPTED" or not row["inv"]:
+        raise HTTPException(400, "The salesman has not marked this receipt paid against invoices yet.")
+    db.execute(text(f'''UPDATE {TABLE} SET status='APPROVED', "decidedById"=:uid, "decidedByName"=:name, "decidedAt"=now() WHERE id=:id'''),
+               {"uid": user["id"], "name": user.get("name") or user.get("username"), "id": receipt_id})
+    _audit(db, user, "RECONCILIATION_ACCEPTED", f"{receipt_id} updated in outstanding")
+    return {"id": receipt_id, "status": "APPROVED", "applied": _num(row["alloc"]), "unapplied": round(_num(row["amount"]) - _num(row["alloc"]), 2)}
 
 
 @router.post("/reconciliation/{receipt_id}/mark-payment")
 def mark_payment(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Accept (approve) a receipt using the invoices already mapped to it. With body.invoiceNumber and nothing mapped yet, that
-    invoice is mapped first (up to what is outstanding). The system's invoices are not changed."""
-    row = _receipt_for_mapping(db, user, receipt_id)
-    invoice_number = str(body.get("invoiceNumber") or "").strip()
-    has_mapping = bool(row["inv"])
-    if not has_mapping:
-        if not invoice_number:
-            raise HTTPException(400, "Map the receipt to at least one invoice first.")
-        inv = _one(db, 'SELECT id FROM public."Invoice" WHERE "customerId"=:c AND upper("invoiceNumber")=upper(:n) LIMIT 1', {"c": row["ck"], "n": invoice_number})
-        if not inv:
-            raise HTTPException(404, "Invoice not found for this customer.")
-        available = _effective_outstanding(db, inv["id"])
-        if available <= PAID_LIMIT:
-            raise HTTPException(400, "This invoice is already paid.")
-        _write_allocations(db, user, receipt_id, Decimal(str(row["amount"])), row["ck"],
-                           [{"invoiceNumber": invoice_number, "amount": min(Decimal(str(row["amount"])), available)}])
-    db.execute(text(f'''UPDATE {TABLE} SET status='APPROVED', "decidedById"=:uid, "decidedByName"=:name, "decidedAt"=now() WHERE id=:id'''),
-               {"uid": user["id"], "name": user.get("name") or user.get("username"), "id": receipt_id})
-    _audit(db, user, "RECONCILIATION_ACCEPTED", f"{receipt_id} accepted")
+    """Accounts: confirm that a receipt the salesman marked paid is now updated in the outstanding. Invoices are not changed here."""
+    _require_accounts(user)
+    result = _mark_updated(db, user, receipt_id)
+    bump_version(db)
     db.commit()
-    done = _one(db, f'SELECT "allocatedInvoiceNumber" AS nums, "allocatedAmount" AS amt FROM {TABLE} WHERE id=:id', {"id": receipt_id})
-    applied = _num(done["amt"])
-    return {"id": receipt_id, "status": "APPROVED", "invoiceNumber": done["nums"], "applied": applied, "unapplied": round(_num(row["amount"]) - applied, 2)}
+    return result
+
+
+@router.post("/reconciliation/approved-invoices/mark-updated")
+def mark_many_updated(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Accounts: mark several receipts (everything the salesman approved) as updated in the outstanding in one go."""
+    _require_accounts(user)
+    ids = [str(i) for i in (body.get("receiptIds") or []) if i]
+    if not ids:
+        raise HTTPException(400, "Select at least one row.")
+    done, skipped = [], []
+    for rid in dict.fromkeys(ids):
+        try:
+            _mark_updated(db, user, rid)
+            done.append(rid)
+        except HTTPException as exc:
+            skipped.append({"id": rid, "reason": exc.detail})
+    bump_version(db)
+    db.commit()
+    return {"updated": len(done), "skipped": skipped}
 
 
 @router.patch("/reconciliation/{receipt_id}")
 def edit_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     """Edit a receipt; if it is allocated, keep its allocation within what the invoice still owes."""
+    _require_accounts(user)
     row = _one(db, f'''SELECT id, salesman, amount, "receiptDate" AS receipt_date, "allocatedInvoiceId" AS inv_id,
             "allocatedAmount" AS allocated_amount FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
@@ -815,6 +1060,7 @@ def edit_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), use
     else:
         db.execute(text(f'UPDATE {TABLE} SET amount=:amount, "receiptDate"=:d WHERE id=:id'), {"amount": receipt_amount, "d": receipt_date, "id": receipt_id})
     _audit(db, user, "RECONCILIATION_EDITED", f"{receipt_id}: amount={receipt_amount}, allocated={allocated_amount}, date={receipt_date.isoformat()}")
+    bump_version(db)
     db.commit()
     updated = bool(row["inv_id"])
     return {"success": True, "id": receipt_id, "amount": float(receipt_amount),
@@ -825,6 +1071,8 @@ def edit_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), use
 
 @router.post("/reconciliation/{receipt_id}/decision")
 def decide_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Accounts: approve = updated in outstanding (needs the salesman's approval first); reset = send back to the salesman."""
+    _require_accounts(user)
     action = str(body.get("action") or "").lower()
     if action not in STATUS_FOR_ACTION:
         raise HTTPException(400, "action must be approve, reject or reset")
@@ -834,35 +1082,98 @@ def decide_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), u
     if row["excluded"]:
         raise HTTPException(400, "This credit is excluded from sales collections. Include it first.")
     _assert_scope(user, row["salesman"])
+    if action == "approve":
+        _mark_updated(db, user, receipt_id)
+        bump_version(db)
+        db.commit()
+        return {"id": receipt_id, "status": "APPROVED", "amount": _num(row["amount"])}
     new_status = STATUS_FOR_ACTION[action]
-    if action in ("reject", "reset"):
+    if action == "reject":
         _release_allocation(db, row)
-    db.execute(text(f'''UPDATE {TABLE} SET status=:status, "decidedById"=:uid, "decidedByName"=:name, "decidedAt"=now()
-        WHERE id=:id'''), {"status": new_status, "uid": user["id"], "name": user.get("name") or user.get("username"), "id": receipt_id})
+    db.execute(text(f'''UPDATE {TABLE} SET status=:status, "decidedById"=:uid, "decidedByName"=:name, "decidedAt"=now() WHERE id=:id'''),
+               {"status": new_status, "uid": user["id"], "name": user.get("name") or user.get("username"), "id": receipt_id})
+    if action == "reset":          # sent back: the salesman looks at it again (his mapping is kept for him to correct)
+        db.execute(text(f'''UPDATE {TABLE} SET "salespersonStatus"='PENDING', "salespersonAt"=NULL WHERE id=:id'''), {"id": receipt_id})
     _audit(db, user, "RECONCILIATION_DECISION", f"{receipt_id}: {row['status']} -> {new_status} amount={row['amount']}")
+    bump_version(db)
     db.commit()
     return {"id": receipt_id, "status": new_status, "amount": _num(row["amount"])}
 
 
 @router.post("/reconciliation/{receipt_id}/salesperson")
 def salesperson_decision(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """The salesperson's own acknowledgement of a receipt. Independent of the accounts action: it never allocates anything."""
+    """The salesman's decision: accept = PAID against the invoices he mapped, reject = NOT PAID, reset = back to pending."""
+    _require_sales_side(user)
     action = str(body.get("action") or "").lower()
     if action not in SALESPERSON_ACTIONS:
         raise HTTPException(400, "action must be accept, reject or reset")
-    row = _one(db, f'SELECT id, salesman, excluded, "salespersonStatus" AS sp FROM {TABLE} WHERE id=:id', {"id": receipt_id})
+    row = _one(db, f'''SELECT id, salesman, excluded, status, "salespersonStatus" AS sp, "allocatedInvoiceId" AS inv, "allocatedInvoiceNumber" AS nums
+            FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
         raise HTTPException(404, "Receipt not found")
     if row["excluded"]:
         raise HTTPException(400, "This credit is excluded from sales collections.")
     _assert_scope(user, row["salesman"])
+    if row["status"] == "APPROVED":
+        raise HTTPException(400, "Accounts has already updated this receipt in the outstanding. Ask accounts to send it back first.")
+    if action == "accept" and not row["inv"]:
+        raise HTTPException(400, "Select the invoices this payment settles before marking it paid.")
     status = SALESPERSON_ACTIONS[action]
+    if action == "reject":          # not paid: nothing stays mapped
+        _release_allocation(db, row)
     db.execute(text(f'''UPDATE {TABLE} SET "salespersonStatus"=:s, "salespersonById"=:uid, "salespersonByName"=:name,
             "salespersonAt"=CASE WHEN :s='PENDING' THEN NULL ELSE now() END WHERE id=:id'''),
                {"s": status, "uid": user["id"], "name": user.get("name") or user.get("username"), "id": receipt_id})
     _audit(db, user, "RECONCILIATION_SALESPERSON", f"{receipt_id}: {row['sp']} -> {status}")
+    bump_version(db)
     db.commit()
     return {"id": receipt_id, "salespersonStatus": status}
+
+
+@router.post("/reconciliation/{receipt_id}/customer")
+def assign_customer(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admin: attach a credit the system could not match to a customer, so that customer's salesman receives it."""
+    _require_admin(user)
+    cid = str(body.get("customerId") or "").strip()
+    row = _one(db, f'SELECT id, status, excluded, "companyName" AS company FROM {TABLE} WHERE id=:id', {"id": receipt_id})
+    if not row:
+        raise HTTPException(404, "Receipt not found")
+    if row["status"] == "APPROVED":
+        raise HTTPException(400, "This receipt is already updated in the outstanding.")
+    customers, _index, salesman_by_customer = _customer_context(db)
+    hit = next((c for c in customers if str(c["id"]) == cid), None)
+    if not hit:
+        raise HTTPException(404, "Customer not found.")
+    _release_allocation(db, row)
+    db.execute(text(f'''UPDATE {TABLE} SET "customerKey"=:ck, "customerName"=:cn, salesman=:sm, "salespersonStatus"='PENDING', "salespersonAt"=NULL WHERE id=:id'''),
+               {"ck": hit["id"], "cn": hit["name"], "sm": salesman_by_customer.get(str(hit["id"])), "id": receipt_id})
+    # Remember the name, and give the same customer to the other untouched credits that carry it.
+    salesman = salesman_by_customer.get(str(hit["id"]))
+    key, also = loose_key(row["company"] or ""), []
+    if len(key) >= 4:
+        save_alias(db, user, key, hit["id"])
+        also = [r["id"] for r in _rows(db, f'''SELECT id, "companyName" AS company FROM {TABLE} WHERE id <> :id AND excluded=false AND status='PENDING'
+                AND "salespersonStatus"='PENDING' AND "allocatedInvoiceId" IS NULL AND "companyName" IS NOT NULL''', {"id": receipt_id})
+                if loose_key(r["company"]) == key]
+        if also:
+            db.execute(text(f'UPDATE {TABLE} SET "customerKey"=:ck, "customerName"=:cn, salesman=:sm WHERE id = ANY(:ids)'),
+                       {"ck": hit["id"], "cn": hit["name"], "sm": salesman, "ids": also})
+    _audit(db, user, "RECONCILIATION_CUSTOMER", f"{receipt_id} assigned to {hit['name']} (+{len(also)} with the same name)")
+    bump_version(db)
+    db.commit()
+    return {"id": receipt_id, "customerName": hit["name"], "salesman": salesman, "alsoApplied": len(also)}
+
+
+@router.get("/reconciliation/customers")
+def customer_options(search: str = "", receipt_id: str | None = Query(None, alias="receiptId"), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admin: customer picker for credits that were not matched. With receiptId and no search text it lists the closest names."""
+    _require_admin(user)
+    q = search.strip().lower()
+    if not q and receipt_id:
+        row = _one(db, f'SELECT "companyName" AS company, particulars FROM {TABLE} WHERE id=:id', {"id": receipt_id})
+        if row:
+            return {"customers": ledger.suggest_customers(row["company"] or row["particulars"], _customer_context(db)[0]), "suggested": True}
+    return {"customers": _rows(db, 'SELECT id, name FROM public."Customer" WHERE lower(name) LIKE :q ORDER BY name LIMIT 30', {"q": f"%{q}%"})}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -980,3 +1291,285 @@ def export_consolidated(start: str | None = None, end: str | None = None, db: Se
     label = f"{d_start:%d%b%Y}_{d_end:%d%b%Y}" if start and end else "all"
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="Reconciliation_consolidated_{label}.xlsx"'})
+
+
+# ---------------------------------------------------------------------------------------------
+# Consolidated Excel in the accounts team's own layout (BANK | Date | Particulars | UTR | AMT | IN CR | Month | Weekly | TYPE)
+# ---------------------------------------------------------------------------------------------
+def _date_range(start: str | None, end: str | None) -> tuple[date, date]:
+    try:
+        return (date.fromisoformat(start) if start else date(2000, 1, 1)), (date.fromisoformat(end) if end else date(2100, 1, 1))
+    except ValueError:
+        raise HTTPException(400, "start and end must be YYYY-MM-DD")
+
+
+def _xlsx_response(content: bytes, filename: str) -> StreamingResponse:
+    return StreamingResponse(BytesIO(content), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _range_label(d_start: date, d_end: date, start, end) -> str:
+    return f"{d_start:%d%b%Y}_{d_end:%d%b%Y}" if start and end else "all"
+
+
+@router.get("/reconciliation/consolidated")
+def consolidated_statement(start: str | None = None, end: str | None = None, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The credits that remain after debits and internal transfers are filtered out, as one Excel: BANK, Date, Particulars, UTR,
+    AMT, IN CR (crore), Month, Weekly, TYPE - the same layout the accounts team maintains by hand."""
+    _require_admin(user)                       # the downloadable Consolidated Statements workbook is for administrators
+    d_start, d_end = _date_range(start, end)
+    if not table_exists(db):
+        raise HTTPException(404, "No bank statements have been uploaded yet.")
+    rows = _rows(db, f'''SELECT "receiptDate" AS date, bank, particulars, utr, amount, "receiptType" AS type FROM {TABLE}
+            WHERE excluded=false AND "receiptDate" BETWEEN :s AND :e ORDER BY "receiptDate", bank, amount DESC, id''', {"s": d_start, "e": d_end})
+    if not rows:
+        raise HTTPException(404, "There are no credits in this period.")
+    return _xlsx_response(build_consolidated_workbook(rows), f"Consolidated_Statements_{_range_label(d_start, d_end, start, end)}.xlsx")
+
+
+# ---------------------------------------------------------------------------------------------
+# Inferred payments: invoices the system treated as collected because an outstanding upload showed them reduced / gone
+# ---------------------------------------------------------------------------------------------
+_SNAPSHOT_MARK = re.compile(r"\s*\[snapshot:([^\]]*)\]")
+
+
+@router.get("/reconciliation/inferred")
+@cached_read("inferred")
+def inferred_payments(start: str | None = None, end: str | None = None, search: str | None = None,
+                      db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Customer-wise list of the invoices considered collected as 'Inferred from upload' (Payment source SNAPSHOT_INFERRED), with the
+    bank credits received from the same customer in the same period alongside, so accounts can see what is still unexplained."""
+    _require_accounts(user)
+    return _inferred_report(db, start, end, search, None)
+
+
+@router.get("/reconciliation/sales/inferred")
+def sales_inferred_payments(start: str | None = None, end: str | None = None, search: str | None = None,
+                            db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The same list for the Payments tab. A salesman sees only invoices that carry his own name."""
+    return _inferred_report(db, start, end, search, _visible_salesman_names(user))
+
+
+def _inferred_report(db, start, end, search, names):
+    d_start, d_end = _date_range(start, end)
+    clauses, params = ['p.source::text = \'SNAPSHOT_INFERRED\'', 'p."paymentDate"::date BETWEEN :s AND :e'], {"s": d_start, "e": d_end}
+    if names is not None:
+        clauses.append('lower(COALESCE(i."extraFields"->>\'Salesman\',\'\')) = ANY(:names)')
+        params["names"] = [n.lower() for n in names]
+    if (search or "").strip():
+        clauses.append('(c.name ILIKE :q OR i."invoiceNumber" ILIKE :q)')
+        params["q"] = f"%{search.strip()}%"
+    rows = _rows(db, f'''SELECT p.id AS pid, p.amount, p."paymentDate" AS pdate, p.note, i.id AS iid, i."invoiceNumber" AS number, i."dueDate" AS due,
+            i."invoiceAmount" AS inv_amount, i."outstandingAmount" AS outstanding, c.id AS cid, c.name AS cname
+        FROM public."Payment" p JOIN public."Invoice" i ON i.id = p."invoiceId" JOIN public."Customer" c ON c.id = i."customerId"
+        WHERE {" AND ".join(clauses)} ORDER BY c.name, p."paymentDate" DESC, i."invoiceNumber"''', params)
+    credits: dict[str, dict] = {}
+    cids = sorted({str(r["cid"]) for r in rows})
+    if cids and table_exists(db):
+        for r in _rows(db, f'''SELECT "customerKey" AS cid, COUNT(*) AS n, SUM(amount) AS amt FROM {TABLE}
+                WHERE excluded=false AND status <> 'REJECTED' AND "customerKey" = ANY(:cids) AND "receiptDate" BETWEEN :s AND :e GROUP BY "customerKey"''',
+                       {"cids": cids, "s": d_start, "e": d_end}):
+            credits[str(r["cid"])] = {"count": int(r["n"]), "amount": _num(r["amt"])}
+    grouped: dict[str, dict] = {}
+    for r in rows:
+        cid = str(r["cid"])
+        g = grouped.setdefault(cid, {"customerId": cid, "customerName": r["cname"], "total": 0.0, "count": 0, "invoices": []})
+        note = r["note"] or ""
+        marker = _SNAPSHOT_MARK.search(note)
+        amount = _num(r["amount"])
+        g["total"] += amount
+        g["count"] += 1
+        g["invoices"].append({"paymentId": r["pid"], "invoiceNumber": r["number"], "dueDate": r["due"].date().isoformat() if r["due"] else None,
+                              "invoiceAmount": _num(r["inv_amount"]), "outstanding": _num(r["outstanding"]), "inferredAmount": amount,
+                              "inferredOn": r["pdate"].date().isoformat() if hasattr(r["pdate"], "date") else str(r["pdate"])[:10],
+                              "basis": "Invoice no longer in the upload" if note.startswith("Invoice disappeared") else "Outstanding reduced in the upload",
+                              "snapshotId": marker.group(1) if marker else None, "note": _SNAPSHOT_MARK.sub("", note).strip()})
+    customers = []
+    for cid, g in grouped.items():
+        bank = credits.get(cid, {"count": 0, "amount": 0.0})
+        g["total"] = round(g["total"], 2)
+        g.update({"bankCredits": round(bank["amount"], 2), "bankCreditCount": bank["count"], "difference": round(g["total"] - bank["amount"], 2)})
+        customers.append(g)
+    customers.sort(key=lambda g: -g["total"])
+    return {"customers": customers, "start": None if d_start.year == 2000 else d_start.isoformat(), "end": None if d_end.year == 2100 else d_end.isoformat(),
+            "summary": {"customers": len(customers), "invoices": sum(g["count"] for g in customers), "amount": round(sum(g["total"] for g in customers), 2),
+                        "bankCredits": round(sum(g["bankCredits"] for g in customers), 2)}}
+
+
+# ---------------------------------------------------------------------------------------------
+# Bank statement lines (Payments > Bank Statement): BANK | TRANSACTION ID | DATE | UTR / REMARK | WITHDRAWAL | DEPOSIT | BALANCE
+# ---------------------------------------------------------------------------------------------
+def _line_filters(start, end, bank, direction, search):
+    d_start, d_end = _date_range(start, end)
+    clauses, params = ['"lineDate" BETWEEN :s AND :e'], {"s": d_start, "e": d_end}
+    if bank:
+        clauses.append("bank = :bank")
+        params["bank"] = bank
+    if direction in ("in", "out"):
+        clauses.append("direction = :dir")
+        params["dir"] = "CR" if direction == "in" else "DR"
+    if (search or "").strip():
+        clauses.append('(particulars ILIKE :q OR utr ILIKE :q OR "txnId" ILIKE :q)')
+        params["q"] = f"%{search.strip()}%"
+    return " AND ".join(clauses), params, d_start, d_end
+
+
+def _line_row(r) -> dict:
+    return {"id": r["id"], "bank": r["bank"], "txnId": r["txnId"], "date": r["lineDate"].isoformat(), "utr": r["utr"], "particulars": r["particulars"],
+            "remark": utr_or_remark(r["utr"], r["particulars"]), "withdrawal": None if r["withdrawal"] is None else _num(r["withdrawal"]),
+            "deposit": None if r["deposit"] is None else _num(r["deposit"]), "balance": None if r["balance"] is None else _num(r["balance"])}
+
+
+@router.get("/reconciliation/statement-lines")
+@cached_read("lines")
+def statement_lines(start: str | None = None, end: str | None = None, bank: str | None = None, direction: str | None = None,
+                    search: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000, alias="pageSize"),
+                    everything: bool = Query(False, alias="all"), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Every line of the uploaded bank statements (credits and debits) for the accounts team."""
+    _require_accounts(user)
+    if not table_exists(db):
+        return {"rows": [], "total": 0, "page": 1, "pageSize": page_size, "totals": {"deposit": 0, "withdrawal": 0, "count": 0}, "banks": [], "closing": [], "empty": True}
+    where, params, _s, d_end = _line_filters(start, end, bank, direction, search)
+    totals = _one(db, f'SELECT COUNT(*) AS n, COALESCE(SUM(deposit),0) AS dep, COALESCE(SUM(withdrawal),0) AS wd FROM {LINE} WHERE {where}', params)
+    # Closing balance and row order come from the DATES (and each day's running balance), never from the Excel row order.
+    # Search and the deposit/withdrawal filter must not change them, so they are worked out from all lines up to the "to" date.
+    day_lines = _rows(db, f'''SELECT id, bank, "lineDate" AS d, seq, withdrawal, deposit, balance FROM {LINE}
+            WHERE "lineDate" <= :e AND (CAST(:bank AS text) IS NULL OR bank = :bank)''', {"e": d_end, "bank": bank or None})
+    position, closing = balances.order_by_date(day_lines)
+    matching_ids = [r["id"] for r in _rows(db, f'SELECT id FROM {LINE} WHERE {where}', params)]
+    ordered_ids = sorted(matching_ids, key=position.__getitem__)
+    page_ids = ordered_ids[:MAX_STATEMENT_ROWS] if everything else ordered_ids[(page - 1) * page_size: page * page_size]
+    found = {r["id"]: r for r in _rows(db, f'''SELECT id, bank, "txnId", "lineDate", particulars, utr, withdrawal, deposit, balance FROM {LINE}
+            WHERE id = ANY(:ids)''', {"ids": page_ids})}
+    rows = [found[i] for i in page_ids]
+    banks = [r["bank"] for r in _rows(db, f"SELECT DISTINCT bank FROM {LINE} ORDER BY bank")]
+    total = int(totals["n"] or 0)
+    return {"rows": [_line_row(r) for r in rows], "total": total, "page": page, "pageSize": page_size, "totalPages": max(1, -(-total // page_size)),
+            "totals": {"count": total, "deposit": round(_num(totals["dep"]), 2), "withdrawal": round(_num(totals["wd"]), 2)},
+            "banks": banks, "closing": closing, "period": load_statement_range(db), "truncated": everything and total > MAX_STATEMENT_ROWS}
+
+
+@router.get("/reconciliation/statement-lines/export")
+def statement_lines_export(start: str | None = None, end: str | None = None, bank: str | None = None, direction: str | None = None,
+                           search: str | None = None, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _require_accounts(user)
+    if not table_exists(db):
+        raise HTTPException(404, "No bank statements have been uploaded yet.")
+    where, params, d_start, d_end = _line_filters(start, end, bank, direction, search)
+    rows = _rows(db, f'''SELECT id, bank, "txnId", "lineDate", particulars, utr, withdrawal, deposit, balance FROM {LINE} WHERE {where}
+            LIMIT 100000''', params)
+    return _statement_download(db, rows, d_start, d_end, _range_label(d_start, d_end, start, end))
+
+
+@router.post("/reconciliation/statement-lines/export")
+def statement_lines_export_selected(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Excel of exactly the lines left on screen after the column filters."""
+    _require_accounts(user)
+    ids = [str(i) for i in body.get("ids") or []][:100000]
+    rows = _rows(db, f'''SELECT id, bank, "txnId", "lineDate", particulars, utr, withdrawal, deposit, balance FROM {LINE}
+            WHERE id = ANY(:ids)''', {"ids": ids}) if ids and table_exists(db) else []
+    dates = [r["lineDate"] for r in rows] or [_business_today()]
+    return _statement_download(db, rows, min(dates), max(dates), f"{min(dates):%d%b%Y}_{max(dates):%d%b%Y}")
+
+
+def _statement_download(db, rows, d_start, d_end, label):
+    if not rows:
+        raise HTTPException(404, "There are no statement lines in this selection.")
+    position, _closing = balances.order_by_date(_rows(db, f'''SELECT id, bank, "lineDate" AS d, seq, withdrawal, deposit, balance FROM {LINE}
+            WHERE "lineDate" <= :e''', {"e": d_end}))
+    rows.sort(key=lambda r: -position[r["id"]])          # oldest first, in the order the balance ran
+    out = [{"bank": r["bank"], "txnId": r["txnId"], "date": r["lineDate"], "utr": r["utr"], "particulars": r["particulars"],
+            "withdrawal": r["withdrawal"], "deposit": r["deposit"], "balance": r["balance"]} for r in rows]
+    return _xlsx_response(build_statement_workbook(out), f"Bank_Statement_{label}.xlsx")
+
+
+# ---------------------------------------------------------------------------------------------
+# Approved invoices: what salesmen marked paid, invoice by invoice, for accounts to update in the outstanding
+# ---------------------------------------------------------------------------------------------
+@router.get("/reconciliation/approved-invoices")
+@cached_read("approved")
+def approved_invoices(start: str | None = None, end: str | None = None, status: str = "pending", search: str | None = None,
+                      salesman: str | None = None, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _require_accounts(user)
+    if not table_exists(db):
+        return {"rows": [], "summary": {}, "salesmen": []}
+    try:
+        d_start = date.fromisoformat(start) if start else date(2000, 1, 1)
+        d_end = date.fromisoformat(end) if end else date(2100, 1, 1)
+    except ValueError:
+        raise HTTPException(400, "dates must be YYYY-MM-DD")
+    where, params = ['r.excluded=false', "r.\"salespersonStatus\"='ACCEPTED'", 'COALESCE(r."salespersonAt"::date, r."receiptDate") BETWEEN :s AND :e'], {"s": d_start, "e": d_end}
+    if status == "pending":
+        where.append("r.status <> 'APPROVED'")
+    elif status == "updated":
+        where.append("r.status = 'APPROVED'")
+    if salesman:
+        where.append("lower(COALESCE(r.salesman,'')) = :sm")
+        params["sm"] = salesman.strip().lower()
+    if search and search.strip():
+        where.append('''(lower(concat_ws(' ', a."invoiceNumber", r."customerName", r.utr, r.particulars, r.salesman, r."salespersonByName", r.bank)) LIKE :q)''')
+        params["q"] = f"%{search.strip().lower()}%"
+    rows = _rows(db, f'''SELECT a.id AS alloc_id, a."invoiceNumber" AS invoice_number, a.amount AS alloc_amount, a."invoiceId" AS invoice_id,
+            r.id AS receipt_id, r."receiptDate" AS receipt_date, r.bank, r.utr, r.amount AS receipt_amount, r.particulars,
+            r."customerName" AS customer, r.salesman, r."salespersonByName" AS approved_by, r."salespersonAt" AS approved_at,
+            r.status, r."decidedByName" AS updated_by, r."decidedAt" AS updated_at,
+            i."dueDate" AS due, i."invoiceAmount" AS invoice_amount, i."outstandingAmount" AS outstanding
+        FROM {ALLOCATION} a JOIN {TABLE} r ON r.id = a."receiptId" LEFT JOIN public."Invoice" i ON i.id = a."invoiceId"
+        WHERE {' AND '.join(where)} ORDER BY r."salespersonAt" DESC NULLS LAST, r."customerName", a."invoiceNumber" LIMIT 5000''', params)
+    out = [{"id": r["alloc_id"], "receiptId": r["receipt_id"], "invoiceNumber": r["invoice_number"], "customer": r["customer"], "salesman": r["salesman"],
+            "approvedBy": r["approved_by"], "approvedAt": r["approved_at"].isoformat() if r["approved_at"] else None,
+            "paidAmount": _num(r["alloc_amount"]), "invoiceAmount": _num(r["invoice_amount"]) if r["invoice_amount"] is not None else None,
+            "dueDate": r["due"].date().isoformat() if r["due"] else None,
+            "systemOutstanding": _num(r["outstanding"]) if r["outstanding"] is not None else None,
+            "bank": r["bank"], "utr": r["utr"], "receiptDate": r["receipt_date"].isoformat() if r["receipt_date"] else None,
+            "receiptAmount": _num(r["receipt_amount"]), "narration": r["particulars"],
+            "updated": r["status"] == "APPROVED", "updatedBy": r["updated_by"] if r["status"] == "APPROVED" else None,
+            "updatedAt": r["updated_at"].isoformat() if r["updated_at"] and r["status"] == "APPROVED" else None} for r in rows]
+    pending = [x for x in out if not x["updated"]]
+    names = sorted({r["salesman"] for r in _rows(db, f'SELECT DISTINCT salesman FROM {TABLE} r WHERE r."salespersonStatus"=\'ACCEPTED\' AND salesman IS NOT NULL')})
+    return {"rows": out, "salesmen": names, "summary": {
+        "invoices": len(out), "amount": round(sum(x["paidAmount"] for x in out), 2),
+        "pendingInvoices": len(pending), "pendingAmount": round(sum(x["paidAmount"] for x in pending), 2),
+        "updatedInvoices": len(out) - len(pending), "customers": len({x["customer"] for x in out})}}
+
+
+# ---------------------------------------------------------------------------------------------
+# Collected (Reconciliation and Payments): what the outstanding uploads show as collected, with the bank credit of each
+# ---------------------------------------------------------------------------------------------
+@router.get("/reconciliation/collections")
+def customer_collections(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Date, UTR, customer, invoices, due, collected, bank and salesman from go-live, plus bank credits not yet matched (accounts)."""
+    _require_accounts(user)
+    if table_exists(db) and _rows(db, f'SELECT 1 AS x FROM {TABLE} WHERE "customerKey" IS NULL AND excluded=false AND status=\'PENDING\' LIMIT 1'):
+        _rematch_unmatched(db)
+    return _collected(db, None)
+
+
+@router.get("/reconciliation/sales/collections")
+def sales_collections(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The same view for the Payments tab. A salesman sees only rows that carry his own name."""
+    return _collected(db, _visible_salesman_names(user))
+
+
+def _collected(db, names):
+    if not table_exists(db):
+        return {"since": None, "rows": [], "credits": [], "heldBack": {"count": 0, "amount": 0}}
+    view = collected.collected_view(db, names)
+    db.commit()                      # the register and its bank links are saved as shown
+    return view
+
+
+# ---------------------------------------------------------------------------------------------
+# Payments > Invoices: the receipt voucher mailed to the customer
+# ---------------------------------------------------------------------------------------------
+@router.get("/reconciliation/sales/receipts/{receipt_id}/voucher")
+def receipt_voucher(receipt_id: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Everything the voucher mail needs for one receipt: the customer's mail ids and the saved invoices. Nothing is written."""
+    row = _one(db, f'''SELECT id, salesman, excluded, status, amount, "receiptDate" AS d, bank, utr, "customerKey" AS ck, "customerName" AS cname
+            FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    if not row or row["excluded"]:
+        raise HTTPException(404, "Receipt not found")
+    _assert_scope(user, row["salesman"])
+    if not row["ck"]:
+        raise HTTPException(400, "This receipt is not matched to a customer.")
+    return ledger.voucher(db, row, _allocations_of(db, [receipt_id]).get(receipt_id, []), lambda invoice_id: _effective_outstanding(db, invoice_id))

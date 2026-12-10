@@ -20,6 +20,18 @@ const NAV = [
   { href: '/upload', accessKey: 'upload', label: 'Master data', d: 'M4 6h16v13H4zM8 3h8M8 10h8M8 14h5' },
   { href: '/settings', accessKey: 'settings', label: 'Settings', d: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4 12H2m20 0h-2M12 4V2m0 20v-2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19' },
 ];
+const shellReadInflight = new Map();
+function shellReadOnce(url) {
+  if (!shellReadInflight.has(url)) {
+    const request = fetch(url).then(async response => {
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      return response.json();
+    }).finally(() => shellReadInflight.delete(url));
+    shellReadInflight.set(url, request);
+  }
+  return shellReadInflight.get(url);
+}
+
 const ROUTE_TAB_MAP = [
   ['/dashboard', 'dashboard'], ['/monitoring', 'dashboard'],
   ['/follow-up', 'follow-up'], ['/commitments', 'follow-up'], ['/reminders', 'follow-up'],
@@ -62,11 +74,11 @@ export function AppShell({ children }) {
       setCompanyName(d.company_name || ''); setLogoUrl(d.logo_url || '');
       try { setSidebarVisibility(JSON.parse(d.sidebar_visibility || '{}')); } catch { }
     });
-    fetch('/api/users/me/tab-access').then(r => { if (!r.ok) throw new Error('Unable to load tab permissions'); return r.json(); })
+    shellReadOnce('/api/users/me/tab-access')
       .then(d => setTabAccess({ tabs: d.tabs || {}, isSuperAdmin: d.isSuperAdmin === true }))
       .catch(() => setTabAccess({ tabs: {}, isSuperAdmin: false }))
       .finally(() => setTabAccessLoaded(true));
-    const refresh = () => fetch('/api/reminders/unresolved-count').then(r => r.ok ? r.json() : { count: 0 })
+    const refresh = () => shellReadOnce('/api/reminders/unresolved-count').catch(() => ({ count: 0 }))
       .then(d => setUnresolvedReminders(typeof d.count === 'number' ? d.count : 0)).catch(() => { });
     refresh(); const timer = setInterval(refresh, 60_000); return () => clearInterval(timer);
   }, []);
@@ -81,7 +93,7 @@ export function AppShell({ children }) {
   const isSuperAdmin = tabAccessLoaded ? tabAccess?.isSuperAdmin === true : (!isImpersonating && ['SUPER_ADMIN', 'SUPERADMIN'].includes(user?.role));
   const canAccess = key => isSuperAdmin || (tabAccessLoaded && tabAccess?.tabs?.[key] === true);
   const visibleApps = NAV.filter(item => tabAccessLoaded &&
-    (isSuperAdmin || (canAccess(item.accessKey) && sidebarVisibility[item.href.replace('/', '')] !== false)));
+    (item.accessKey == null || isSuperAdmin || (canAccess(item.accessKey) && sidebarVisibility[item.href.replace('/', '')] !== false)));
   const activeSection = ROUTE_TAB_MAP.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1];
   const routeAccessDenied = !!activeSection && !canAccess(activeSection);
   const fallback = visibleApps[0];
@@ -109,12 +121,12 @@ export function AppShell({ children }) {
     {mobileOpen && <button aria-label="Close navigation" className="enterprise-mobile-scrim" onClick={() => setMobileOpen(false)}/>}
     <aside className={cn('enterprise-sidebar mobile-app-sidebar', mobileOpen && 'mobile-open', collapsed && 'is-collapsed')} data-no-invert>
       <div className="enterprise-brand">
-        <a className="enterprise-brand-home" href="https://9x9mm1k5-5173.inc1.devtunnels.ms/login" title="Open Collections" aria-label="Open Collections login">
+        <Link className="enterprise-brand-home" href="/" title="Open Collections" aria-label="Open Collections home">
           <span className="enterprise-brand-mark">
             {logoUrl ? <img src={logoUrl} alt="Company logo"/> : <svg viewBox="0 0 32 32" fill="none"><path d="M4 9 16 3l12 6-12 6L4 9Z" stroke="currentColor" strokeWidth="2"/><path d="m4 16 12 6 12-6M4 23l12 6 12-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>}
           </span>
           {!collapsed && <span className="enterprise-brand-copy"><strong>Collections</strong><span>{companyName || 'Finance workspace'}</span></span>}
-        </a>
+        </Link>
         <button onClick={toggleCollapse} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} className="enterprise-collapse"><Icon d="M15 18l-6-6 6-6" size={16}/></button>
       </div>
       <nav className="enterprise-navigation">

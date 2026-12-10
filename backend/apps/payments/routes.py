@@ -41,9 +41,19 @@ def list_payments(request: Request, db: Session = Depends(get_db), user=Depends(
         COUNT(*) FILTER (WHERE p.source::text='SNAPSHOT_INFERRED') AS inferred,
         COUNT(*) FILTER (WHERE p.source::text='FILE_UPLOAD') AS imported
         FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId" JOIN public."Customer" c ON c.id=i."customerId" {summary_where}''',summary_params)
-    return {"payments":rows,"data":rows,"total":total,"page":page,"pageSize":page_size,"totalPages":(total+page_size-1)//page_size,
-            "summary":{"totalReceived":_num(summary["total"]),"manualCount":int(summary["manual"] or 0),
-                       "inferredCount":int(summary["inferred"] or 0),"importedCount":int(summary["imported"] or 0)}}
+    meta={"total":total,"page":page,"pageSize":page_size,"totalPages":(total+page_size-1)//page_size,
+          "summary":{"totalReceived":_num(summary["total"]),"manualCount":int(summary["manual"] or 0),
+                     "inferredCount":int(summary["inferred"] or 0),"importedCount":int(summary["imported"] or 0)}}
+    # The page asks for up to 50,000 rows. Encoding them through FastAPI's generic encoder (and twice, for the legacy "data" copy) took ~2 s;
+    # encode the rows once and reuse the text. The output is identical to the previous response.
+    rows_json=json.dumps(rows,default=_json_default,separators=(",",":"))
+    meta_json=json.dumps(meta,default=_json_default,separators=(",",":"))
+    return Response(content=f'{{"payments":{rows_json},"data":{rows_json},{meta_json[1:]}'.encode(),media_type="application/json")
+
+def _json_default(value):
+    if hasattr(value,"isoformat"): return value.isoformat()
+    if isinstance(value,Decimal): return float(value)
+    raise TypeError(f"Cannot encode {type(value).__name__}")
 
 @router.post("/payments")
 def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):

@@ -305,7 +305,7 @@ export default function MonthlyTab() {
           </table>
         </div>
         <div className="px-4 py-2.5 bg-[#f9f9f7] border-t border-[#f0efe9] text-[11px] text-gray-400">
-          Monthly values sum the daily values. Due uses invoice due dates. Collected uses outstanding reductions between uploads, with recorded snapshot-inferred payments and approved receipts filling historical dates without uploads. Forecast uses each customer's Excel average days after due date; missing or ambiguous mappings use the 15-day default. Projection is your manual target.
+          Monthly values sum the daily values. Due uses invoice due dates. Collected compares each upload with the previous one: an invoice missing from the next upload is collected in full, and a lower balance is collected for the difference. Forecast uses each customer's Excel average days after due date; missing or ambiguous mappings use the 15-day default. Projection is your manual target.
         </div>
       </div>
 

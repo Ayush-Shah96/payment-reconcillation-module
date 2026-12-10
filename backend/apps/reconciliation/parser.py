@@ -16,6 +16,8 @@ from pathlib import Path
 from datetime import date, datetime
 from decimal import Decimal
 
+from apps.reconciliation.namematch import loose_key, name_segments, narration_match, pick_one, strip_leading_code, structural_match
+
 CORPORATE_WORDS = {"PRIVATE", "PVT", "LIMITED", "LTD", "LLP", "CO", "COMPANY", "THE"}
 INVOICE_REF = re.compile(r"\b[A-Z]\d{5}\b")
 
@@ -57,6 +59,8 @@ def extract_company(particulars: str) -> tuple[str | None, str | None]:
         match = pattern.search(narration)
         if match:
             name = clean_name(match.group(group))
+            if name:
+                name = strip_leading_code(name) or name
             if name and len(name) >= 3:
                 return name, rule
     return None, None
@@ -95,6 +99,11 @@ def parse_date(value) -> date | None:
     return None
 
 
+def _unwrap(value) -> str:
+    from apps.reconciliation.banks import _clean
+    return _clean(value)
+
+
 def parse_statement_rows(rows: list[list]) -> tuple[list[dict], dict]:
     """Turn statement rows (header first) into receipts. Returns (receipts, report).
 
@@ -127,7 +136,7 @@ def parse_statement_rows(rows: list[list]) -> tuple[list[dict], dict]:
             report["skippedNoAmount"] += 1
             continue
         bank = str(row[c_bank] or "").strip().upper()
-        particulars = re.sub(r"\s+", " ", str(row[c_part] or "")).strip()
+        particulars = _unwrap(row[c_part])
         company, rule = extract_company(particulars)
         report["sourceTotal"] += float(amount)
         if company:
@@ -174,7 +183,8 @@ def company_reference_names() -> tuple[str, ...]:
         return ()
 
 
-def _match_variants(value: str | None) -> set[str]:
+@lru_cache(maxsize=20000)
+def _match_variants(value: str | None) -> frozenset[str]:
     """Compact variants that account for bank narration abbreviations.
 
     Bank statements often remove spaces, truncate tokens, and abbreviate
@@ -198,10 +208,11 @@ def _match_variants(value: str | None) -> set[str]:
     variants.add(short)
     # Also compare only the informative token sequence when a statement inserts
     # a connector like AND in the middle of a collapsed narration.
-    return {v for v in variants if len(v) >= 4}
+    return frozenset(v for v in variants if len(v) >= 4)
 
 
-def _similarity(left: str, right: str) -> float:
+def _similarity(left: str, right: str, floor: float = 0.0) -> float:
+    """Best score over the spelling variants. Scores that cannot reach ``floor`` are not worked out (much faster)."""
     best = 0.0
     for a in _match_variants(left):
         for b in _match_variants(right):
@@ -211,7 +222,10 @@ def _similarity(left: str, right: str) -> float:
             if len(shorter) >= 10 and shorter in longer:
                 score = min(0.99, len(shorter) / len(longer) + 0.12)
             else:
-                score = difflib.SequenceMatcher(None, a, b).ratio()
+                matcher = difflib.SequenceMatcher(None, a, b)
+                if floor and (matcher.real_quick_ratio() < floor or matcher.quick_ratio() < floor):
+                    continue
+                score = matcher.ratio()
             best = max(best, score)
     return best
 
@@ -219,7 +233,7 @@ def _similarity(left: str, right: str) -> float:
 def _best_name_match(value: str, candidates: list[str], threshold: float = 0.82) -> tuple[str | None, float]:
     scored = []
     for candidate in candidates:
-        score = _similarity(value, candidate)
+        score = _similarity(value, candidate, threshold)
         if score >= threshold:
             scored.append((score, candidate))
     if not scored:
@@ -245,39 +259,75 @@ def match_customer(
     customers: list[dict],
     index: dict,
     master_names: tuple[str, ...] | list[str] | None = None,
+    aliases: dict | None = None,
+    narration: str | None = None,
 ) -> dict | None:
-    """Resolve bank narration company to one actual Customer record.
+    """Resolve a bank credit to one actual Customer record.
 
     Resolution order:
-      1. Exact normalized match to the application Customer table.
-      2. Match against the full Excel company master (including bank-style
-         abbreviations), then resolve that canonical name to a Customer.
-      3. Conservative fuzzy match against actual Customer names.
+      1. A name an administrator already assigned to a customer (``aliases``: name key -> customer id).
+      2. Exact normalized match to the application Customer table.
+      3. Same name apart from suffixes / (India) / brackets, a cut-off or an abbreviated name (namematch.py).
+      4. For long names, the company master list and a conservative fuzzy match.
+      5. A name printed elsewhere in the narration (between the references), when every such hit is the same customer.
+      6. For narrations no rule can read, a customer's full name found anywhere in them.
 
-    Near-ties are left unmatched rather than risking posting money to the
-    wrong customer. Returned metadata explains how the name was matched.
+    Ties are left unmatched rather than risking putting money against the wrong
+    customer. Returned metadata explains how the name was matched.
     """
-    if not company:
-        return None
-    key = name_key(company)
-    if len(key) < 4:
-        return None
+    def found(customer, method, score):
+        return {**customer, "_matchMethod": method, "_matchScore": score}
 
-    exact = index.get(key)
-    if isinstance(exact, list):
-        if len(exact) == 1:
-            return {**exact[0], "_matchMethod": "exact", "_matchScore": 1.0}
-        return None
-    if exact:
-        return {**exact, "_matchMethod": "exact", "_matchScore": 1.0}
+    company = (strip_leading_code(company) or company) if company else company
+    key = name_key(company) if company else ""
+    sender = loose_key(company) if company else ""
+    if aliases and sender in aliases:
+        owner = next((c for c in customers if str(c["id"]) == str(aliases[sender])), None)
+        if owner:
+            return found(owner, "assigned_before", 1.0)
+    if len(key) >= 4:
+        exact = index.get(key)
+        if exact:
+            hit = pick_one(exact if isinstance(exact, list) else [exact])
+            if hit:
+                return found(hit, "exact", 1.0)
+        else:
+            near = structural_match(company, customers)
+            if near:
+                return found(*near)
+            if len(key) >= 10:
+                hit = _reference_match(company, customers, index, master_names)
+                if hit:
+                    return hit
+    if narration:
+        hit = _segment_match(narration, customers, index, aliases or {})
+        if hit:
+            return found(hit, "name_in_narration", 0.9)
+    if narration and not key:
+        hit = narration_match(narration, customers)
+        if hit:
+            return found(hit, "name_in_narration", 0.9)
+    return None
 
-    # A short trading-group/root name (for example, "MEGHMANI") is not a
-    # safe company identity when several legal entities share that root.
-    # Exact unique Customer matches above are still allowed; reference/fuzzy
-    # matching needs a longer name with enough identifying information.
-    if len(key) < 10:
-        return None
 
+def _segment_match(narration, customers, index, aliases) -> dict | None:
+    """Try each name-like stretch of the narration. All stretches that name anyone must name the same customer."""
+    hits: dict = {}
+    for segment in name_segments(narration):
+        owner = aliases.get(loose_key(segment))
+        hit = next((c for c in customers if str(c["id"]) == str(owner)), None) if owner else None
+        if not hit and len(name_key(segment)) >= 4:
+            exact = index.get(name_key(segment))
+            hit = pick_one(exact if isinstance(exact, list) else [exact]) if exact else None
+            if not hit and not exact:
+                near = structural_match(segment, customers)
+                hit = near[0] if near else None
+        if hit:
+            hits[hit["id"]] = hit
+    return next(iter(hits.values())) if len(hits) == 1 else None
+
+
+def _reference_match(company, customers, index, master_names) -> dict | None:
     refs = list(master_names if master_names is not None else company_reference_names())
     matched_reference, reference_score = _best_name_match(company, refs)
     if matched_reference:

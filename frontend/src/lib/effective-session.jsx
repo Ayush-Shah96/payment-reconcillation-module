@@ -18,24 +18,21 @@ export function EffectiveSessionProvider({ children }) {
         const userId = readCookie('impersonate');
         const userName = readCookie('impersonate_name');
         const userRole = readCookie('impersonate_role');
-        if (userId && userRole) {
-            setIsImpersonating(true);
-            setEffectiveUser({
-                id: userId,
-                name: userName,
-                email: '',
-                role: userRole,
-            });
-        }
-        else {
-            setIsImpersonating(false);
-            setEffectiveUser(null);
-        }
+        const active = Boolean(userId && userRole);
+        setIsImpersonating(previous => previous === active ? previous : active);
+        const nextUser = active ? { id: userId, name: userName, email: '', role: userRole } : null;
+        setEffectiveUser(previous => {
+            if (!previous && !nextUser) return previous;
+            if (previous && nextUser && previous.id === nextUser.id && previous.name === nextUser.name && previous.role === nextUser.role) return previous;
+            return nextUser;
+        });
     }, []);
     useEffect(() => {
         check();
-        const interval = setInterval(check, 2000);
-        return () => clearInterval(interval);
+        // Impersonation is changed by a full navigation/reload in this app.
+        // Listen for same-page updates without polling and re-rendering the entire shell.
+        window.addEventListener('collections-impersonation-changed', check);
+        return () => window.removeEventListener('collections-impersonation-changed', check);
     }, [check]);
     return (<EffectiveSessionContext.Provider value={{
             effectiveUser,

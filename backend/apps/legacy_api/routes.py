@@ -18,6 +18,7 @@ from apps.analytics.routes import router as analytics_router
 from apps.uploads.routes import router as uploads_router
 from apps.settings.routes import router as settings_router
 from apps.workflow.routes import router as workflow_router
+from apps.workspace.routes import router as workspace_router
 from apps.health.routes import router as health_router
 router = APIRouter()
 router.include_router(authentication_router)
@@ -38,4 +39,5 @@ router.include_router(analytics_router)
 router.include_router(uploads_router)
 router.include_router(settings_router)
 router.include_router(workflow_router)
+router.include_router(workspace_router)
 router.include_router(health_router)

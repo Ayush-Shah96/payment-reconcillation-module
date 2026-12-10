@@ -1,5 +1,5 @@
 'use client';
-import { Fragment, useEffect, useState, useCallback, useRef } from 'react';
+import { Fragment, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSession } from 'next-auth/react';
 import { useDebounce } from '@/lib/useDebounce';
 import { formatCurrency, agingBadgeColor, formatDate, getCustomerEmails, getCustomerCcEmails, todayISO } from '@/lib/utils';
@@ -14,7 +14,7 @@ import { confirmMarkPaid } from '@/lib/confirmMarkPaid';
 
 // Keep the last dashboard payload in memory across route/tab unmounts. This avoids
 // re-downloading thousands of rows when users leave Dashboard and return.
-const DASHBOARD_CACHE_TTL_MS = 15_000;
+const DASHBOARD_CACHE_TTL_MS = 5 * 60 * 1000;
 const dashboardPayloadCache = new Map();
 // React StrictMode can start the same effect twice in development. Share the
 // in-flight GET (including its parsed JSON) so duplicate mounts do not download
@@ -35,6 +35,12 @@ function fetchDashboardRequest(url) {
     dashboardInFlightRequests.set(url, request);
     return request;
 }
+// A save anywhere (this page or another) makes saved payloads and half-finished reads out of date. Registered once for the
+// whole app, because the save often happens while the dashboard is not on screen.
+if (typeof window !== 'undefined') window.addEventListener('collections-api-cache-cleared', () => {
+    dashboardPayloadCache.clear();
+    dashboardInFlightRequests.clear();
+});
 function getSavedFilters() {
     try {
         const raw = localStorage.getItem('dash_filters');
@@ -49,8 +55,12 @@ export default function DashboardPage() {
     const [stats, setStats] = useState(null);
     const [customers, setCustomers] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [invoiceDataLoaded, setInvoiceDataLoaded] = useState(false);
+    const [invoiceDataLoading, setInvoiceDataLoading] = useState(false);
     const [loadError, setLoadError] = useState('');
     const hasLoadedRef = useRef(false);
+    const loadSeqRef = useRef(0);            // only the newest load may update the screen
+    const detailShownRef = useRef(false);    // invoice rows are already on screen
     const [search, setSearch] = useState(saved.search || '');
     const debouncedSearch = useDebounce(search, 400);
     const [aging, setAging] = useState(saved.aging || '');
@@ -209,8 +219,9 @@ export default function DashboardPage() {
         catch { }
     }, [search, appliedAging, appliedStatusFilter, sortKey, sortDir, view, appliedAmtMin, appliedAmtMax, appliedDueTill, appliedShowSnoozed, appliedOdMin, appliedOdMax, appliedInvDateFrom, appliedInvDateTo, appliedDueDateFrom, appliedInvAmtMin, appliedInvAmtMax, appliedInvNum, appliedPayStatus, appliedCustomerEmail, appliedCustomerPhone, appliedSalesmanIds, appliedSrepId]);
     const loadData = useCallback(async () => {
-        setLoading(true);
         setLoadError('');
+        const seq = ++loadSeqRef.current;
+        const stale = () => seq !== loadSeqRef.current;
         const fetchTimed = fetchDashboardRequest;
         const params = new URLSearchParams();
         if (debouncedSearch)
@@ -226,115 +237,153 @@ export default function DashboardPage() {
         params.set('pageSize', '1000');
         const cacheKey = params.toString();
         const cachedPayload = dashboardPayloadCache.get(cacheKey);
+        const hadCachedPayload = Boolean(cachedPayload);
         // A route remount is not a data mutation: show a recent payload instantly.
         // Calls made later by actions in this mounted page still refresh from server.
-        if (!hasLoadedRef.current && cachedPayload && Date.now() - cachedPayload.savedAt < DASHBOARD_CACHE_TTL_MS) {
+        if (!hasLoadedRef.current && cachedPayload && Date.now() - cachedPayload.savedAt <= 30 * 60 * 1000) {
+            // Paint the last dashboard immediately, then refresh quietly in the background.
+            // This avoids a blank/loading screen when users return to this tab.
             setStats(cachedPayload.stats);
             setCustomers(cachedPayload.customers);
+            const cachedInvoicesReady = cachedPayload.invoiceDataLoaded === true;
+            detailShownRef.current = cachedInvoicesReady;
+            setInvoiceDataLoaded(cachedInvoicesReady);
+            setInvoiceDataLoading(!cachedInvoicesReady);
             setLoading(false);
             setLoadError('');
             hasLoadedRef.current = true;
-            return;
+        } else if (!hasLoadedRef.current) {
+            setLoading(true);
         }
         try {
-            const [statsRes, customersRes, invoicesRes] = await Promise.all([
+            // Phase 1: fetch only the compact dashboard summary. Do not make the
+            // first usable screen wait for the complete invoice ledger.
+            const [statsRes, customersRes] = await Promise.all([
                 fetchTimed('/api/stats'),
                 fetchTimed(`/api/customers?${params}`),
-                fetchTimed('/api/invoices?page=1&pageSize=5000&includePayments=false'),
             ]);
-            const failed = [['/api/stats', statsRes], ['/api/customers', customersRes], ['/api/invoices', invoicesRes]].find(([, response]) => !response.ok);
+            const failed = [['/api/stats', statsRes], ['/api/customers', customersRes]].find(([, response]) => !response.ok);
             if (failed) throw new Error(`${failed[0]} returned HTTP ${failed[1].status}. Check the Python backend logs and database connection.`);
+
             let allCustomers = [];
-            let customerTotalPages = 1;
-            if (customersRes.ok) {
-                const firstPage = await customersRes.json();
-                allCustomers = Array.isArray(firstPage.customers) ? firstPage.customers : [];
-                customerTotalPages = Math.max(1, Number(firstPage.totalPages) || 1);
-                if (customerTotalPages > 1) {
-                    // Fetch remaining pages concurrently rather than serially.
-                    const pageRequests = Array.from({ length: customerTotalPages - 1 }, (_, index) => {
-                        const pageParams = new URLSearchParams(params);
-                        pageParams.set('page', String(index + 2));
-                        return fetchTimed(`/api/customers?${pageParams}`);
-                    });
-                    const pageResponses = await Promise.all(pageRequests);
-                    for (const res of pageResponses) {
-                        if (!res.ok) throw new Error(`Customer page request returned HTTP ${res.status}`);
-                        const pageData = await res.json();
-                        if (Array.isArray(pageData.customers)) allCustomers.push(...pageData.customers);
-                    }
+            const firstPage = await customersRes.json();
+            allCustomers = Array.isArray(firstPage.customers) ? firstPage.customers : [];
+            const customerTotalPages = Math.max(1, Number(firstPage.totalPages) || 1);
+            if (customerTotalPages > 1) {
+                // Keep the customer summary request fan-out bounded.
+                for (let page = 2; page <= customerTotalPages; page += 1) {
+                    const pageParams = new URLSearchParams(params);
+                    pageParams.set('page', String(page));
+                    const response = await fetchTimed(`/api/customers?${pageParams}`);
+                    if (!response.ok) throw new Error(`Customer page request returned HTTP ${response.status}`);
+                    const pageData = await response.json();
+                    if (Array.isArray(pageData.customers)) allCustomers.push(...pageData.customers);
+                    if (page < customerTotalPages) await new Promise(resolve => setTimeout(resolve, 0));
                 }
             }
 
-            // The Python customers endpoint returns customer summaries, while invoice
-            // records are served by /api/invoices. Join them here before dashboard
-            // filtering/rendering so every customer has a safe invoices array.
-            let allInvoices = [];
-            if (invoicesRes.ok) {
-                const firstInvoicePage = await invoicesRes.json();
-                allInvoices = Array.isArray(firstInvoicePage.invoices)
-                    ? firstInvoicePage.invoices
-                    : Array.isArray(firstInvoicePage.data) ? firstInvoicePage.data : [];
-                const invoiceTotalPages = Math.max(1, Number(firstInvoicePage.totalPages) || 1);
-                if (invoiceTotalPages > 1) {
-                    const invoiceRequests = Array.from({ length: invoiceTotalPages - 1 }, (_, index) =>
-                        fetchTimed(`/api/invoices?page=${index + 2}&pageSize=5000&includePayments=false`));
-                    const invoiceResponses = await Promise.all(invoiceRequests);
-                    for (const res of invoiceResponses) {
-                        if (!res.ok) throw new Error(`Invoice page request returned HTTP ${res.status}`);
-                        const pageData = await res.json();
-                        const pageInvoices = Array.isArray(pageData.invoices) ? pageData.invoices : (Array.isArray(pageData.data) ? pageData.data : []);
-                        allInvoices.push(...pageInvoices);
-                    }
-                }
-            }
-            const invoicesByCustomer = new Map();
-            for (const invoice of allInvoices) {
-                const customerId = invoice.customerId || invoice.customer?.id;
-                if (!customerId) continue;
-                const normalizedInvoice = {
-                    ...invoice,
-                    invoiceNumber: String(invoice.invoiceNumber ?? ''),
-                    invoiceAmount: Number(invoice.invoiceAmount ?? 0),
-                    outstandingAmount: Number(invoice.outstandingAmount ?? 0),
-                    daysOverdue: Number(invoice.daysOverdue ?? 0),
-                    isPaid: Boolean(invoice.isPaid),
-                    extraFields: invoice.extraFields && typeof invoice.extraFields === 'object' ? invoice.extraFields : {},
-                };
-                if (!invoicesByCustomer.has(customerId)) invoicesByCustomer.set(customerId, []);
-                invoicesByCustomer.get(customerId).push(normalizedInvoice);
-            }
-            allCustomers = allCustomers.map((customer) => ({
+            const summaryCustomers = allCustomers.map((customer) => ({
                 ...customer,
-                invoices: Array.isArray(customer.invoices) && customer.invoices.length
-                    ? customer.invoices
-                    : (invoicesByCustomer.get(customer.id) || []),
+                invoices: Array.isArray(customer.invoices) ? customer.invoices : [],
                 staffLinks: Array.isArray(customer.staffLinks) ? customer.staffLinks : [],
                 commitments: Array.isArray(customer.commitments) ? customer.commitments : [],
                 totalOutstanding: Number(customer.totalOutstanding ?? customer.outstanding ?? 0),
                 totalOverdue: Number(customer.totalOverdue ?? customer.overdue ?? 0),
                 maxDaysOverdue: Number(customer.maxDaysOverdue ?? customer.daysOverdue ?? 0),
-                invoiceCount: Number(customer.invoiceCount ?? customer.totalInvoices ?? (invoicesByCustomer.get(customer.id) || []).length),
+                invoiceCount: Number(customer.invoiceCount ?? customer.totalInvoices ?? 0),
             }));
-            const nextStats = statsRes.ok ? await statsRes.clone().json() : null;
-            setCustomers(allCustomers);
-            if (nextStats) setStats(nextStats);
-            dashboardPayloadCache.set(cacheKey, { stats: nextStats, customers: allCustomers, savedAt: Date.now() });
-            hasLoadedRef.current = true;
+            const nextStats = await statsRes.json();
+            if (stale()) return;
+            // The summary-first paint is for an empty screen only. A refresh keeps the rows already shown and swaps in the
+            // new data once complete, so expanded customers and the invoice view never blank out after a save.
+            if (!detailShownRef.current) {
+                setCustomers(summaryCustomers);
+                if (nextStats) setStats(nextStats);
+                setInvoiceDataLoaded(false);
+                setInvoiceDataLoading(true);
+                setLoading(false); // The summary screen is interactive while invoice detail loads.
+                hasLoadedRef.current = true;
+                dashboardPayloadCache.set(cacheKey, { stats: nextStats, customers: summaryCustomers, invoiceDataLoaded: false, savedAt: Date.now() });
+            }
+
+            // Phase 2: load invoice detail in the background. Yield between pages
+            // and processing batches so the browser can paint and handle input.
+            try {
+                const invoicesRes = await fetchTimed('/api/invoices?page=1&pageSize=5000&includePayments=false');
+                if (!invoicesRes.ok) throw new Error(`/api/invoices returned HTTP ${invoicesRes.status}`);
+                const firstInvoicePage = await invoicesRes.json();
+                const allInvoices = Array.isArray(firstInvoicePage.invoices)
+                    ? [...firstInvoicePage.invoices]
+                    : Array.isArray(firstInvoicePage.data) ? [...firstInvoicePage.data] : [];
+                const invoiceTotalPages = Math.max(1, Number(firstInvoicePage.totalPages) || 1);
+                for (let page = 2; page <= invoiceTotalPages; page += 1) {
+                    if (stale()) return;
+                    const response = await fetchTimed(`/api/invoices?page=${page}&pageSize=5000&includePayments=false`);
+                    if (!response.ok) throw new Error(`Invoice page ${page} returned HTTP ${response.status}`);
+                    const pageData = await response.json();
+                    const pageInvoices = Array.isArray(pageData.invoices) ? pageData.invoices : (Array.isArray(pageData.data) ? pageData.data : []);
+                    allInvoices.push(...pageInvoices);
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+
+                const invoicesByCustomer = new Map();
+                for (let offset = 0; offset < allInvoices.length; offset += 1000) {
+                    const batch = allInvoices.slice(offset, offset + 1000);
+                    for (const invoice of batch) {
+                        const customerId = invoice.customerId || invoice.customer?.id;
+                        if (!customerId) continue;
+                        const normalizedInvoice = {
+                            ...invoice,
+                            invoiceNumber: String(invoice.invoiceNumber ?? ''),
+                            invoiceAmount: Number(invoice.invoiceAmount ?? 0),
+                            outstandingAmount: Number(invoice.outstandingAmount ?? 0),
+                            daysOverdue: Number(invoice.daysOverdue ?? 0),
+                            isPaid: Boolean(invoice.isPaid),
+                            extraFields: invoice.extraFields && typeof invoice.extraFields === 'object' ? invoice.extraFields : {},
+                        };
+                        if (!invoicesByCustomer.has(customerId)) invoicesByCustomer.set(customerId, []);
+                        invoicesByCustomer.get(customerId).push(normalizedInvoice);
+                    }
+                    if (offset + 1000 < allInvoices.length) await new Promise(resolve => setTimeout(resolve, 0));
+                }
+
+                const customersWithInvoices = summaryCustomers.map((customer) => ({
+                    ...customer,
+                    invoices: customer.invoices.length ? customer.invoices : (invoicesByCustomer.get(customer.id) || []),
+                    _invoiceDetailsLoaded: true,
+                    invoiceCount: Number(customer.invoiceCount ?? customer.totalInvoices ?? (invoicesByCustomer.get(customer.id) || []).length),
+                }));
+                if (stale()) return;
+                detailShownRef.current = true;
+                hasLoadedRef.current = true;
+                setStats(nextStats);
+                setCustomers(customersWithInvoices);
+                setInvoiceDataLoaded(true);
+                dashboardPayloadCache.set(cacheKey, { stats: nextStats, customers: customersWithInvoices, invoiceDataLoaded: true, savedAt: Date.now() });
+            } catch (invoiceError) {
+                if (stale()) return;
+                console.error('Dashboard invoice details load failed:', invoiceError);
+                setLoadError(`Dashboard summary is ready, but invoice details could not be loaded: ${invoiceError?.message || 'Unknown error'}. Retry to load the full dashboard.`);
+            } finally {
+                if (!stale()) { setInvoiceDataLoading(false); setLoading(false); }
+            }
         } catch (error) {
-            hasLoadedRef.current = false;
+            if (stale()) return;
+            hasLoadedRef.current = hadCachedPayload;
+            setInvoiceDataLoading(false);
             console.error('Dashboard data load failed:', error);
-            setLoadError(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'The dashboard API request timed out after 30 seconds. Check that the Python backend is running and reachable through the Vite /api proxy.' : (error?.message || 'Unable to load dashboard data. Check the backend and browser Network tab.'));
-            setCustomers([]);
+            const message = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'The dashboard refresh timed out.' : (error?.message || 'Unable to refresh dashboard data.');
+            setLoadError(hadCachedPayload ? `${message} Showing the last saved data.` : `${message} Check the backend and browser Network tab.`);
+            if (!hadCachedPayload) setCustomers([]);
         } finally {
-            setLoading(false);
+            if (!stale()) setLoading(false);
         }
     }, [debouncedSearch, appliedAging, appliedStatusFilter, appliedShowSnoozed, appliedDueTill, appliedAmtMin, appliedAmtMax]);
     // No longer defaulting dueTill — it was a hidden filter that caused stat card mismatches
     useEffect(() => {
         Promise.all([
-            fetch('/api/staff').then(r => r.ok ? r.json() : []),
-            fetch('/api/invoices/salesmen').then(r => r.ok ? r.json() : []),
+            fetchDashboardRequest('/api/staff').then(r => r.ok ? r.json() : []),
+            fetchDashboardRequest('/api/invoices/salesmen').then(r => r.ok ? r.json() : []),
         ]).then(([rawStaff, salesmen]) => {
             const staff = Array.isArray(rawStaff) ? rawStaff : [];
             setStaffList(staff);
@@ -411,20 +460,28 @@ export default function DashboardPage() {
         loadData();
     }
     async function handleMarkPaid(invoiceId, isPaid) {
-        await fetch('/api/invoices', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: invoiceId, isPaid }),
-        });
-        if (isPaid) {
-            toastWithUndo('Invoice marked as paid', () => handleMarkPaid(invoiceId, false));
+        try {
+            const response = await fetch('/api/invoices', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: invoiceId, isPaid }),
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => ({}));
+                throw new Error(payload.detail || payload.message || `Update failed (${response.status})`);
+            }
+            if (isPaid) toastWithUndo('Invoice marked as paid', () => handleMarkPaid(invoiceId, false));
+            else toast('Invoice marked as unpaid', 'info');
+            await loadData();
+        } catch (error) {
+            toast(error?.message || 'Could not update invoice. Please try again.', 'error');
         }
-        else {
-            toast('Invoice marked as unpaid', 'info');
-        }
-        loadData();
     }
     function handleExport() {
+        if (!invoiceDataLoaded) {
+            toast('Invoice details are still loading. Please try the export again in a moment.', 'info');
+            return;
+        }
         if (view === 'customer') {
             exportCustomerReport('Dashboard Export', filtered.map((c) => ({
                 name: c.name, email1: c.email1, phone: c.phone,
@@ -450,7 +507,7 @@ export default function DashboardPage() {
             })), 'Dashboard_Invoices', 'Invoices');
         }
     }
-    function invMatchesFilter(inv, ignoreBucket = false) {
+    const invMatchesFilter = useCallback((inv, ignoreBucket = false) => {
         // ── Aging buckets (from stat cards) ──
         if (aging && !ignoreBucket) {
             const matchAging = aging === 'not-due' ? inv.daysOverdue < 0 :
@@ -551,17 +608,18 @@ export default function DashboardPage() {
         if (payStatus === 'unpaid' && inv.isPaid)
             return false;
         return true;
-    }
+    }, [aging, statusFilter, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, customerEmail, customerPhone, salesmanIds, payStatus]);
     // Filter + sort
-    const filtered = customers
+    const filtered = useMemo(() => customers
         .filter((c) => {
         if (statusFilter === 'overdue' && c.totalOverdue === 0)
             return false;
-        if (statusFilter === 'critical' && !(c.invoices || []).some((i) => i.daysOverdue >= 90))
+        if (invoiceDataLoaded && statusFilter === 'critical' && !(c.invoices || []).some((i) => i.daysOverdue >= 90))
             return false;
-        // Check if customer has at least one invoice matching ALL active filters
+        // Standard aging/status filters are already applied by /api/customers.
+        // Invoice-level filters are applied once the background invoice detail is ready.
         const links = c.staffLinks || [];
-        const customerInvMatches = (c.invoices || []).some((i) => invMatchesFilter({ ...i, customerEmail: c.email1, customerPhone: c.phone, staffLinks: links }));
+        const customerInvMatches = !invoiceDataLoaded || (c.invoices || []).some((i) => invMatchesFilter({ ...i, customerEmail: c.email1, customerPhone: c.phone, staffLinks: links }));
         if (!customerInvMatches)
             return false;
         // SREP filter: check customer staffLinks
@@ -593,6 +651,7 @@ export default function DashboardPage() {
         .map((c) => {
         // Always recalculate maxDaysOverdue from invoices to preserve negative values
         const customerInvoices = Array.isArray(c.invoices) ? c.invoices : [];
+        if (!invoiceDataLoaded) return { ...c, maxDaysOverdue: Number(c.maxDaysOverdue ?? c.daysOverdue ?? 0) };
         const computedMax = customerInvoices.reduce((m, i) => Math.max(m, Number(i.daysOverdue) || 0), -Infinity);
         const hasAnyFilter = aging !== '' || statusFilter === 'overdue' || statusFilter === 'critical' || dueTill !== '' || odMin !== '' || odMax !== '' || invDateFrom !== '' || invDateTo !== '' || dueDateFrom !== '' || invAmtMin !== '' || invAmtMax !== '' || amtMin !== '' || amtMax !== '' || invNum !== '' || payStatus !== 'all' || customerEmail !== '' || customerPhone !== '' || salesmanIds.length > 0 || srepId !== '';
         if (!hasAnyFilter)
@@ -605,8 +664,10 @@ export default function DashboardPage() {
         const totalOverdue = matchingInvs.filter(i => i.daysOverdue >= 0).reduce((s, i) => s + i.outstandingAmount, 0);
         const maxDaysOverdue = matchingInvs.reduce((m, i) => Math.max(m, i.daysOverdue), -Infinity);
         return { ...c, invoices: matchingInvs, totalOutstanding, totalOverdue, maxDaysOverdue, invoiceCount: matchingInvs.length };
-    });
-    const selectedCustomers = filtered.filter((c) => selectedIds.has(c.id));
+    }), [customers, invoiceDataLoaded, statusFilter, srepId, sortDir, sortKey, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, invMatchesFilter]);
+    // Tables go back to page 1 when the filters or sort change, not when a save merely reloads the same view.
+    const pageResetKey = JSON.stringify([search, statusFilter, srepId, sortKey, sortDir, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds]);
+    const selectedCustomers = useMemo(() => filtered.filter((c) => selectedIds.has(c.id)), [filtered, selectedIds]);
     function toggleSelect(id) {
         setSelectedIds((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
     }
@@ -652,13 +713,13 @@ export default function DashboardPage() {
             default: return 0;
         }
     }
-    const flatInvoices = filtered.flatMap((c) => (Array.isArray(c.invoices) ? c.invoices : [])
+    const flatInvoices = useMemo(() => filtered.flatMap((c) => (Array.isArray(c.invoices) ? c.invoices : [])
         .filter((i) => !i.isPaid)
-        .map((i) => ({ ...i, customerName: c.name, customerId: c.id, customer: c }))).sort(invSortCompare);
+        .map((i) => ({ ...i, customerName: c.name, customerId: c.id, customer: c }))).sort(invSortCompare), [filtered, invSortKey, invSortDir]);
     // KPI cards describe exactly the customers/invoices in the current scope (search, salesman, SREP, amount/date filters ...),
     // not the whole company. The aging / overdue quick-filters set by clicking a card itself are ignored here so the cards stay
     // comparable with each other while one of them is selected.
-    const kpiScope = (() => {
+    const kpiScope = useMemo(() => {
         const hasSrep = !!srepId;
         const SALES_ROLES = ['SALES_TEAM', 'SREP1', 'SREP2', 'SREP3'];
         let outstanding = 0, overdue = 0, notDue = 0, countNotDue = 0, customersN = 0, overdueCustomers = 0;
@@ -682,8 +743,8 @@ export default function DashboardPage() {
         return { totalOutstanding: outstanding, totalOverdue: overdue, notYetDue: notDue, countNotYetDue: countNotDue,
             totalCustomers: customersN, overdueCustomers,
             aging: { bucket1_30: bucket.a[0], count1_30: bucket.a[1], bucket31_60: bucket.b[0], count31_60: bucket.b[1], bucket61_90: bucket.c[0], count61_90: bucket.c[1], bucket90plus: bucket.d[0], count90plus: bucket.d[1] } };
-    })();
-    const kpi = stats && customers.length > 0 ? kpiScope : stats;
+    }, [customers, srepId, invMatchesFilter]);
+    const kpi = stats && invoiceDataLoaded && customers.length > 0 ? kpiScope : stats;
     const agingBuckets = kpi ? [
         { label: '1–30 Days', value: '1-30', amount: kpi.aging.bucket1_30, count: kpi.aging.count1_30, colorVal: 'text-amber-700', border: 'border-l-amber-400' },
         { label: '31–60 Days', value: '31-60', amount: kpi.aging.bucket31_60, count: kpi.aging.count31_60, colorVal: 'text-orange-700', border: 'border-l-orange-500' },
@@ -714,6 +775,7 @@ export default function DashboardPage() {
     return (<>
       <div className="p-3 md:p-4 flex flex-col gap-2.5 bg-[#f4f3ef] h-full">
           {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{loadError} <button onClick={loadData} className="ml-2 underline font-semibold">Retry</button></div>}
+          {invoiceDataLoading && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] text-blue-800" role="status">Dashboard summary is ready. Loading invoice details in the background; you can continue using the customer list.</div>}
           {/* ── Stats Row ── */}
           {kpi && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
               <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); }} active={false}/>
@@ -1057,7 +1119,7 @@ export default function DashboardPage() {
                     <p className="text-sm text-gray-400 mb-5">Try adjusting your search or filters</p>
                     <button onClick={() => { setSearch(''); setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); }} className="bg-[#18181b] hover:bg-[#2d2c28] text-white px-5 py-2 rounded-lg text-[13px] font-medium">Clear all filters</button>
                   </>)}
-              </div>) : view === 'customer' ? (<CustomerTable customers={filtered} loading={loading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setSnoozeMenu={setSnoozeMenu} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll}/>) : (<InvoiceTable invoices={flatInvoices} loading={loading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
+              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setSnoozeMenu={setSnoozeMenu} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
           </div>
         </div>
 
@@ -1108,7 +1170,13 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
     </div>);
 }
 // ── Customer Table ─────────────────────────────────────────────────────────────
-function CustomerTable({ customers, loading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll }) {
+function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll }) {
+    const [page, setPage] = useState(1);
+    const pageSize = 50;
+    const pageCount = Math.max(1, Math.ceil(customers.length / pageSize));
+    const current = Math.min(page, pageCount);
+    const pageCustomers = customers.slice((current - 1) * pageSize, current * pageSize);
+    useEffect(() => setPage(1), [resetKey]);
     const allSelected = customers.length > 0 && customers.every((c) => selectedIds.has(c.id));
     const someSelected = customers.some((c) => selectedIds.has(c.id));
     return (<div className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
@@ -1151,7 +1219,7 @@ function CustomerTable({ customers, loading, expandedIds, toggleExpand, sortKey,
                   <p className="text-[12px] mt-1">Try adjusting filters or upload invoice data</p>
                 </div>
               </td>
-            </tr>) : (customers.map((c) => {
+            </tr>) : (pageCustomers.map((c) => {
             const expanded = expandedIds.has(c.id);
             const hasBrokenCommitment = c.commitments?.some((cm) => cm.status === 'BROKEN');
             const hasPendingCommitment = c.commitments?.some((cm) => cm.status === 'PENDING' || cm.status === 'PARTIAL');
@@ -1205,13 +1273,21 @@ function CustomerTable({ customers, loading, expandedIds, toggleExpand, sortKey,
                   </tr>
                   {expanded && (<tr className="bg-[#eeede7]">
                       <td colSpan={10} className="px-3 pb-4 pt-1">
-                        <InvoiceSubTable customer={c} agingFilter={agingFilter} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={openWhatsApp} setNoteModal={setNoteModal}/>
+                        {invoiceDataLoading && !(c.invoices || []).length ? <div className="rounded-lg bg-white border border-[#e0ddd4] p-4 text-[12px] text-gray-500">Loading this customer's invoice details…</div> : <InvoiceSubTable customer={c} agingFilter={agingFilter} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={openWhatsApp} setNoteModal={setNoteModal}/>}
                       </td>
                     </tr>)}
                 </Fragment>);
         }))}
         </tbody>
       </table>
+      {!loading && customers.length > pageSize && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-[#e0ddd4] bg-white px-3 py-2 text-[11px] text-gray-600">
+        <span>Showing {(current - 1) * pageSize + 1}–{Math.min(current * pageSize, customers.length)} of {customers.length} customers</span>
+        <div className="flex items-center gap-2">
+          <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Previous</button>
+          <span>Page {current} / {pageCount}</span>
+          <button type="button" disabled={current >= pageCount} onClick={() => setPage(current + 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Next</button>
+        </div>
+      </div>}
     </div>);
 }
 function PayPatternBadge({ customer: c }) {
@@ -1327,16 +1403,22 @@ function getInvoiceItemCode(inv) {
     const key = Object.keys(fields).find((name) => ['item code', 'itemcode', 'product code', 'sku'].includes(String(name).trim().toLowerCase()));
     return String(key ? fields[key] ?? '' : '').trim();
 }
-function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWhatsApp, setNoteModal, invSortKey, invSortDir, handleInvSort }) {
+function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailModal, openWhatsApp, setNoteModal, invSortKey, invSortDir, handleInvSort }) {
     const [itemFilter, setItemFilter] = useState('');
     const [itemCodeFilter, setItemCodeFilter] = useState('');
-    const itemCodes = [...new Set(invoices.map(getInvoiceItemCode).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    const visibleInvoices = invoices.filter((inv) => {
+    const [page, setPage] = useState(1);
+    const pageSize = 100;
+    const itemCodes = useMemo(() => [...new Set(invoices.map(getInvoiceItemCode).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [invoices]);
+    const visibleInvoices = useMemo(() => invoices.filter((inv) => {
         const description = getInvoiceItemDescription(inv).toLowerCase();
         const code = getInvoiceItemCode(inv).toLowerCase();
         return (!itemFilter || description.includes(itemFilter.trim().toLowerCase()) || code.includes(itemFilter.trim().toLowerCase()))
             && (!itemCodeFilter || code === itemCodeFilter.toLowerCase());
-    });
+    }), [invoices, itemFilter, itemCodeFilter]);
+    const pageCount = Math.max(1, Math.ceil(visibleInvoices.length / pageSize));
+    const current = Math.min(page, pageCount);
+    const pageInvoices = visibleInvoices.slice((current - 1) * pageSize, current * pageSize);
+    useEffect(() => setPage(1), [resetKey, itemFilter, itemCodeFilter]);
     return (<div className="overflow-x-auto overflow-y-auto flex-1 min-h-0">
       <div className="flex flex-wrap items-end gap-2 px-3 py-2 border-b border-[#e0ddd4] bg-white sticky top-0 z-10">
         <div className="min-w-[220px] flex-1 max-w-md">
@@ -1385,7 +1467,7 @@ function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWh
           </tr>
         </thead>
         <tbody className="divide-y divide-[#f0efe9]">
-          {loading ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : visibleInvoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices match the item filters</td></tr>) : visibleInvoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
+          {loading ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : visibleInvoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices match the item filters</td></tr>) : pageInvoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
               <td className="px-3 py-2.5 font-semibold text-gray-900">{inv.customerName}</td>
               <td className="px-3 py-2.5 font-mono text-[11.5px] text-[#1b4f99] bg-blue-50/30">{inv.invoiceNumber}</td>
               <td className="px-3 py-2.5 text-left min-w-[260px]">
@@ -1418,6 +1500,14 @@ function InvoiceTable({ invoices, loading, handleMarkPaid, setEmailModal, openWh
             </tr>))}
         </tbody>
       </table>
+      {!loading && visibleInvoices.length > pageSize && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-[#e0ddd4] bg-white px-3 py-2 text-[11px] text-gray-600">
+        <span>Showing {(current - 1) * pageSize + 1}–{Math.min(current * pageSize, visibleInvoices.length)} of {visibleInvoices.length} invoices</span>
+        <div className="flex items-center gap-2">
+          <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Previous</button>
+          <span>Page {current} / {pageCount}</span>
+          <button type="button" disabled={current >= pageCount} onClick={() => setPage(current + 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Next</button>
+        </div>
+      </div>}
     </div>);
 }
 // ── Action Button ──────────────────────────────────────────────────────────────
