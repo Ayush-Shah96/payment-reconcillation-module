@@ -68,6 +68,25 @@ def actions_summary(request: Request, db: Session = Depends(get_db), user=Depend
         if day < since.isoformat(): continue
         if uid not in summary: summary[uid]={"_name":"Unknown User","_email":"","_role":"","days":{}}
         summary[uid].setdefault("_apps",{})[app_key]=summary[uid].setdefault("_apps",{}).get(app_key,0)+int(count or 0)
+    # Logins the admin mapped to one person (Settings -> Mapping) are shown, and counted, as one.
+    from apps.settings.mapping import user_merges, user_departments, department_for
+    for dup, main in user_merges(db).items():
+        src = summary.pop(dup, None)
+        if not src: continue
+        dst = summary.setdefault(main, {"_name": src.get("_name"), "_email": src.get("_email") or "", "_role": src.get("_role") or "", "days": {}})
+        for day, bucket in src.get("days", {}).items():
+            into = dst["days"].setdefault(day, {})
+            for k, v in bucket.items(): into[k] = into.get(k, 0) + int(v or 0)
+        for k, v in (src.get("_apps") or {}).items():
+            dst.setdefault("_apps", {})[k] = dst.setdefault("_apps", {}).get(k, 0) + int(v or 0)
+        for k in ("_firstLogin",):
+            if src.get(k) and (not dst.get(k) or src[k] < dst[k]): dst[k] = src[k]
+        if src.get("_lastLogin") and (not dst.get("_lastLogin") or src["_lastLogin"] > dst["_lastLogin"]): dst["_lastLogin"] = src["_lastLogin"]
+        dst.setdefault("_mergedFrom", []).append(src.get("_name") or dup)
+    dept = user_departments(db)
+    for uid, item in summary.items():
+        item["_department"] = department_for(item.get("_role"), dept.get(uid))
+        item["_departmentSet"] = uid in dept
     for uid, item in summary.items():
         item["_emailsSent"] = sum(
             int(count or 0) for day_data in item.get("days", {}).values()

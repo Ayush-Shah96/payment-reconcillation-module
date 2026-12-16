@@ -257,6 +257,17 @@ def _slug(name: str) -> str:
 
 
 def _get_or_create_customer(db, name: str) -> dict[str, Any]:
+    # A name the admin mapped to an existing customer (Settings -> Mapping) is that customer.
+    try:
+        from apps.settings.mapping import company_aliases, name_key
+        cache = db.info.setdefault("company_alias_cache", None) or db.info.setdefault("company_alias_cache", company_aliases(db))
+        target = cache.get(name_key(name))
+        if target:
+            mapped = _one(db, 'SELECT id,name,"creditLimit" AS "creditLimit","originalCreditLimit" AS "originalCreditLimit" FROM public."Customer" WHERE id=:id', {"id": target})
+            if mapped:
+                return mapped
+    except Exception:
+        pass
     row = _one(db, 'SELECT id,name,"creditLimit" AS "creditLimit","originalCreditLimit" AS "originalCreditLimit" FROM public."Customer" WHERE lower(name)=lower(:name) ORDER BY "createdAt" LIMIT 1', {"name": name})
     if row:
         return row
@@ -306,6 +317,12 @@ def _recalc_customer_paid(db, customer_id: str):
                    {"paid": int(row["open"] or 0) == 0, "id": customer_id})
 
 
+def _not_salesperson(user):
+    """Uploading data is for accounts users and administrators, never for salespeople."""
+    if str(user.get("role") or "").upper() in ("SALESMAN", "SALES_REP"):
+        raise HTTPException(403, "Uploading and changing master data is not available to salespeople.")
+
+
 @router.get("/upload/history")
 def upload_history(limit: int = 200, db=Depends(get_db), user=Depends(_require_user)):
     """Every outstanding-invoice file uploaded: when, by whom, what was in it, and how the balance moved."""
@@ -335,6 +352,8 @@ def upload_history(limit: int = 200, db=Depends(get_db), user=Depends(_require_u
 
 @router.post("/upload")
 def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+    if str(request.query_params.get("type") or request.query_params.get("kind") or "outstanding").lower() not in ("payment", "payments"):
+        _not_salesperson(user)  # payment imports keep their own permission
     # This endpoint performs synchronous SQLAlchemy work. Declaring it as a sync
     # FastAPI route runs it in the worker threadpool instead of blocking the ASGI
     # event loop while a large workbook is parsed/imported.
@@ -785,80 +804,41 @@ def get_customer_average_payment_days(db: Session = Depends(get_db), user=Depend
             "meta": meta if isinstance(meta, dict) else {}, "mapping": mapping}
 
 
-@router.post("/master-data/customer-average-payment-days")
-def upload_customer_average_payment_days(file: UploadFile = File(...),
-                                         db: Session = Depends(get_db),
-                                         user=Depends(_require_user)):
-    # Keep synchronous parsing and SQLAlchemy work off the ASGI event loop.
-    filename = (file.filename or "").lower()
-    content = file.file.read()
-    if not filename.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
-        raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv file.")
-    if not content:
-        raise HTTPException(400, "The uploaded file is empty.")
-    try:
-        raw = _read_spreadsheet_raw(filename, content)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(400, f"Could not parse the spreadsheet: {exc}") from exc
-    raw = [r for r in raw if r and any(v not in (None, "") for v in r)]
-    if len(raw) < 2:
-        raise HTTPException(400, "No customer rows found in the spreadsheet.")
-    header = [re.sub(r"[^a-z0-9]", "", str(v or "").lower()) for v in raw[0]]
-    customer_idx = next((i for i, v in enumerate(header) if "customer" in v or v in ("name", "customername")), None)
-    # Accept common spreadsheet labels such as:
-    # "Average delay Date (time taken to pay after due date)".
-    days_idx = next((i for i, v in enumerate(header)
-                     if any(token in v for token in ("avg", "average", "delay"))
-                     and any(token in v for token in ("day", "date", "time", "pay"))), None)
-    if customer_idx is None or days_idx is None:
-        raise HTTPException(400, "Could not identify the Customer and average days-to-pay columns.")
-    records, seen, duplicates, skipped = [], set(), 0, 0
-    for values in raw[1:]:
-        name = str(values[customer_idx] or "").strip() if customer_idx < len(values) else ""
-        if not name or name.strip().lower() in ("total", "total / overall", "overall"):
-            skipped += 1
-            continue
-        raw_days = values[days_idx] if days_idx < len(values) else None
-        try:
-            days = float(raw_days) if raw_days not in (None, "") else None
-            if days is not None and (not math.isfinite(days) or days < 0 or days > 999999.999999):
-                days = None
-        except (TypeError, ValueError):
-            days = None
-        if days is None:
-            skipped += 1
-            continue
-        norm_name = _norm(name)
-        duplicate = norm_name in seen
-        if duplicate:
-            duplicates += 1
-        seen.add(norm_name)
-        records.append({"customerName": name, "averageDaysToPay": days, "duplicate": duplicate})
-    if not records:
-        raise HTTPException(400, "No valid customer records were found.")
-    payload = {"rows": records, "meta": {
-        "uploadedAt": datetime.utcnow().isoformat() + "Z",
-        "filename": file.filename,
-        "recordCount": len(records),
-        "duplicateCount": duplicates,
-        "skippedRows": skipped,
-    }}
-    value = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    existing = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=:key LIMIT 1',
-                     {"key": "customer_average_payment_days"})
+AVG_SETTING = "customer_average_payment_days"
+
+
+def _avg_payload(db):
+    row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": AVG_SETTING})
+    payload = _json(row.get("value") if row else None, {}) or {}
+    if isinstance(payload, list):
+        payload = {"rows": payload, "meta": {}}
+    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    return rows, meta
+
+
+def _avg_save_and_apply(db, user, rows, meta, audit_text):
+    """Store the list, then apply it to the latest outstanding upload in the same transaction.
+    Earlier upload dates stay frozen; a failure rolls back both steps."""
+    from apps.analytics.payment_days import normalize_customer_name
+    counts: dict[str, int] = {}
+    for r in rows:
+        k = normalize_customer_name(r.get("customerName"))
+        counts[k] = counts.get(k, 0) + 1
+    seen: set[str] = set()
+    for r in rows:
+        k = normalize_customer_name(r.get("customerName"))
+        r["duplicate"] = counts[k] > 1 and k in seen
+        seen.add(k)
+    meta["recordCount"] = len(rows)
+    meta["duplicateCount"] = sum(1 for r in rows if r.get("duplicate"))
+    value = json.dumps({"rows": rows, "meta": meta}, ensure_ascii=False, separators=(",", ":"))
+    existing = _one(db, 'SELECT id FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": AVG_SETTING})
     if existing:
-        db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'),
-                   {"value": value, "id": existing["id"]})
+        db.execute(text('UPDATE public."AppSetting" SET value=:value,"updatedAt"=now() WHERE id=:id'), {"value": value, "id": existing["id"]})
     else:
-        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'),
-                   {"id": _id(), "key": "customer_average_payment_days", "value": value})
-    _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED",
-           f"Imported {len(records)} customer average payment-day records")
-    # Apply the Excel to the latest outstanding upload in the same transaction.
-    # Earlier upload dates remain frozen; a failure rolls back both the setting
-    # change and its latest-upload restamp.
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'), {"id": _id(), "key": AVG_SETTING, "value": value})
+    _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED", audit_text)
     from apps.analytics.outstanding_ledger import restamp_latest_avg_days, latest_upload_summary
     from apps.analytics.payment_days import load_customer_delay_profiles
     try:
@@ -869,7 +849,87 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
     except Exception:
         db.rollback()
         raise
-    return {"rows": records, "meta": payload["meta"], "restampedInvoices": restamped,
-            "mapping": mapping,
-            "latestUploadCoverage": latest_summary,
-            "message": "Customer average payment days saved. The latest outstanding upload was updated; earlier upload assumptions remain unchanged."}
+    return {"rows": rows, "meta": meta, "restampedInvoices": restamped, "mapping": mapping, "latestUploadCoverage": latest_summary}
+
+
+@router.post("/master-data/customer-average-payment-days")
+def upload_customer_average_payment_days(file: UploadFile = File(...),
+                                         db: Session = Depends(get_db),
+                                         user=Depends(_require_user)):
+    _not_salesperson(user)
+    # Keep synchronous parsing and SQLAlchemy work off the ASGI event loop.
+    filename = (file.filename or "").lower()
+    content = file.file.read()
+    if not filename.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
+        raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv file.")
+    if not content:
+        raise HTTPException(400, "The uploaded file is empty.")
+    from apps.analytics.payment_days import normalize_customer_name
+    from apps.uploads import avg_days as AD
+    try:
+        raw, early, early_sheet = AD.read_workbook(content, filename, _read_spreadsheet_raw)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, f"Could not parse the spreadsheet: {exc}") from exc
+    raw = [r for r in raw if r and any(v not in (None, "") for v in r)]
+    if len(raw) < 2:
+        raise HTTPException(400, "No customer rows found in the spreadsheet.")
+    records, duplicates, skipped, found = AD.parse_rows(raw, normalize_customer_name, early)
+    if records is None:
+        raise HTTPException(400, "Could not identify the Customer column and an average delay days (or average early days) column.")
+    if not records:
+        raise HTTPException(400, "No valid customer records were found.")
+    # Hand-typed rows for customers that are not in this file stay; customers in the file take the file's figures.
+    old_rows, _ = _avg_payload(db)
+    in_file = {normalize_customer_name(r["customerName"]) for r in records}
+    kept = [r for r in old_rows if r.get("source") == "manual" and normalize_customer_name(r.get("customerName")) not in in_file]
+    meta = {"uploadedAt": datetime.utcnow().isoformat() + "Z", "filename": file.filename, "skippedRows": skipped,
+            "columns": found, "earlyFrom": early_sheet, "keptManualRows": len(kept)}
+    out = _avg_save_and_apply(db, user, records + kept, meta, f"Imported {len(records)} customer average payment-day records")
+    out["message"] = ("Customer average payment days saved." + (f" Average early days were worked out from the '{early_sheet}' sheet." if early_sheet else "")
+                      + (f" {len(kept)} hand-typed row(s) not in the file were kept." if kept else "")
+                      + " The latest outstanding upload was updated; earlier upload assumptions remain unchanged.")
+    return out
+
+
+@router.post("/master-data/customer-average-payment-days/row")
+def save_customer_average_payment_row(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _not_salesperson(user)
+    """Add or change one customer by hand. originalName is the name the row had before (for a rename)."""
+    from apps.analytics.payment_days import normalize_customer_name
+    from apps.uploads import avg_days as AD
+    try:
+        row = AD.clean_manual(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    rows, meta = _avg_payload(db)
+    is_new = not body.get("originalName")
+    orig = normalize_customer_name(body.get("originalName") or row["customerName"])
+    new_key = normalize_customer_name(row["customerName"])
+    if (is_new or new_key != orig) and any(normalize_customer_name(r.get("customerName")) == new_key for r in rows):
+        raise HTTPException(409, "A customer with that name is already in the list. Use Edit on that row.")
+    row.update({"source": "manual", "editedAt": datetime.utcnow().isoformat() + "Z", "editedBy": user.get("name") or user.get("email") or ""})
+    idx = next((i for i, r in enumerate(rows) if normalize_customer_name(r.get("customerName")) == orig), None)
+    if idx is None:
+        rows.append(row)
+    else:
+        rows[idx] = {**rows[idx], **row}
+    meta.setdefault("uploadedAt", datetime.utcnow().isoformat() + "Z")
+    out = _avg_save_and_apply(db, user, rows, meta, f"Edited average payment days for {row['customerName']}")
+    out["message"] = "Saved. The latest outstanding upload was updated."
+    return out
+
+
+@router.delete("/master-data/customer-average-payment-days/row")
+def delete_customer_average_payment_row(name: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _not_salesperson(user)
+    from apps.analytics.payment_days import normalize_customer_name
+    rows, meta = _avg_payload(db)
+    key = normalize_customer_name(name)
+    left = [r for r in rows if normalize_customer_name(r.get("customerName")) != key]
+    if len(left) == len(rows):
+        raise HTTPException(404, "Customer not in the list")
+    out = _avg_save_and_apply(db, user, left, meta, f"Removed {name} from average payment days")
+    out["message"] = "Removed. The latest outstanding upload was updated."
+    return out

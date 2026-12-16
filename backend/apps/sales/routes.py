@@ -31,6 +31,9 @@ ADMIN_ROLES = ("admin", "super_admin")
 def role_for(db, user):
     r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"),
                    {"u": user["id"]}).mappings().first()
+    # A Super Admin of the application can always use every part of the Offers screen, with or without an assigned role.
+    if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN"):
+        return {"role": "super_admin", "display_name": (r or {}).get("display_name") or user.get("name") or user.get("username") or user.get("email") or "Super admin"}
     if not r:
         raise HTTPException(403, "Sales Tracker access has not been assigned")
     return dict(r)
@@ -41,7 +44,7 @@ def is_admin(role):
 
 
 def need_salesperson(r):
-    if r["role"] != "salesperson":
+    if r["role"] not in ("salesperson", "super_admin"):
         raise HTTPException(403, "Only salespeople can record sales activity")
 
 
@@ -206,7 +209,7 @@ def offer_payload(x):
 def today_offers(db, r, uid, t):
     adm = is_admin(r["role"])
     rows = db.execute(text('''
-        SELECT o.id, o.entry_date, o.customer_id, c.name AS customer, s.display_name AS sp,
+        SELECT o.id, o.entry_date, o.customer_id, c.name AS customer, COALESCE(s.display_name, (SELECT u.name FROM public."User" u WHERE u.id=o.salesperson_id)) AS sp,
                o.salesperson_id, o.note, o.quote,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'line_no', l.line_no,
                    'product', l.product, 'qty', l.qty_mt, 'rate', l.rate_per_kg, 'deliver', l.deliver_from,
@@ -214,7 +217,7 @@ def today_offers(db, r, uid, t):
                  FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines
         FROM sales_offer o
         JOIN sales_customer c ON c.id=o.customer_id
-        JOIN sales_roles s ON s.user_id=o.salesperson_id
+        LEFT JOIN sales_roles s ON s.user_id=o.salesperson_id
         WHERE o.entry_date=:t AND (:adm OR o.salesperson_id=:uid)
         ORDER BY o.saved_at'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
     return [offer_payload(x) for x in rows]

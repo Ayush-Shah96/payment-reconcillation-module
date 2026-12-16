@@ -699,15 +699,22 @@ def forecast_accuracy(request: Request, db: Session = Depends(get_db), user=Depe
 def usage_heartbeat(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     seconds=max(0,min(3600,int(body.get("seconds") or body.get("activeSeconds") or 0)))
     if not seconds: return {"ok":True,"added":0}
-    row=_one(db,'SELECT id,value FROM public."AppSetting" WHERE key=\'usage_daily_json\' LIMIT 1')
-    usage=_json(row.get("value") if row else None,{}) or {}
-    key=f"{user['id']}|{_business_today().isoformat()}"
-    usage[key]=int(usage.get(key,0) or 0)+seconds
-    cutoff=(_business_today()-timedelta(days=365)).isoformat()
-    usage={k:v for k,v in usage.items() if len(k.split('|',1))==2 and k.split('|',1)[1]>=cutoff}
-    value=json.dumps(usage)
-    if row:
-        db.execute(text('UPDATE public."AppSetting" SET value=:v,"updatedAt"=now() WHERE id=:id'),{"v":value,"id":row["id"]})
-    else:
-        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,\'usage_daily_json\',:v,now())'),{"id":_id(),"v":value})
+    # One writer at a time: both counters are single JSON values, so two people's beats used to overwrite each other.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('usage_heartbeat'))"))
+    today=_business_today()
+    cutoff=(today-timedelta(days=365)).isoformat()
+    def bump(setting_key, item_key, amount):
+        row=_one(db,'SELECT id,value FROM public."AppSetting" WHERE key=:k LIMIT 1',{"k":setting_key})
+        data=_json(row.get("value") if row else None,{}) or {}
+        data[item_key]=int(data.get(item_key,0) or 0)+amount
+        data={k:v for k,v in data.items() if k.split('|')[1:2] and k.split('|')[1]>=cutoff}
+        value=json.dumps(data)
+        if row:
+            db.execute(text('UPDATE public."AppSetting" SET value=:v,"updatedAt"=now() WHERE id=:id'),{"v":value,"id":row["id"]})
+        else:
+            db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:k,:v,now())'),{"id":_id(),"k":setting_key,"v":value})
+    bump('usage_daily_json',f"{user['id']}|{today.isoformat()}",seconds)
+    # The page the time was spent on, by its first path segment (/sales/..., /forecast ...).
+    page=re.sub(r"[^a-z0-9_-]","",(str(body.get("app") or "").strip("/").split("/")[0] or "home").lower())[:30] or "home"
+    bump('usage_app_daily_json',f"{user['id']}|{today.isoformat()}|{page}",seconds)
     db.commit(); return {"ok":True,"added":seconds}

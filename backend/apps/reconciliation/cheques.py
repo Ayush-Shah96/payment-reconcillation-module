@@ -179,6 +179,33 @@ def _register(db) -> dict:
             "customerNotFound": counts["CUSTOMER_NOT_FOUND"], "entries": entries[:500]}
 
 
+def _save_entries(db, user, entries) -> tuple[int, int]:
+    """Put entries in the register (the same cheque again is updated, never duplicated) and pair them with statement credits.
+    Returns (new entries, entries paired now)."""
+    customers, index, _salesmen = _customer_context(db)
+    aliases, parties = load_aliases(db), party_rules.load_parties(db)
+    exact = {c["name"].casefold(): c for c in customers}
+    known: dict[str, dict | None] = {}
+    added = 0
+    for e in entries:
+        label = e["customer"]
+        if label not in known:
+            known[label] = exact.get(label.casefold()) or _identify(label, label, customers, index, aliases, parties)
+        hit = known[label]
+        values = {"no": e["chequeNo"], "key": cheque_key(e["chequeNo"]), "ck": str(hit["id"]) if hit else None,
+                  "cn": hit["name"] if hit else label, "amt": e["amount"], "d": e["date"], "bank": e["bank"],
+                  "inv": ",".join(e["invoices"]), "src": e["file"], "by": user.get("name")}
+        old = _one(db, f'SELECT id FROM {CHEQUE} WHERE "chequeKey"=:key AND amount=:amt AND "customerName"=:cn', values)
+        if old:
+            db.execute(text(f'''UPDATE {CHEQUE} SET "customerKey"=:ck, "chequeDate"=COALESCE(:d,"chequeDate"), bank=COALESCE(:bank,bank),
+                    invoices=COALESCE(NULLIF(:inv,''),invoices) WHERE id=:id'''), {**values, "id": old["id"]})
+        else:
+            db.execute(text(f'''INSERT INTO {CHEQUE} (id,"chequeNo","chequeKey","customerKey","customerName",amount,"chequeDate",bank,invoices,
+                    "sourceFile","uploadedByName") VALUES (:id,:no,:key,:ck,:cn,:amt,:d,:bank,:inv,:src,:by)'''), {**values, "id": _id()})
+            added += 1
+    return added, apply_cheques(db)
+
+
 @router.get("/reconciliation/upload/cheques")
 def get_cheques(db: Session = Depends(get_db), user=Depends(_require_user)):
     _require_accounts(user)
@@ -211,28 +238,7 @@ def upload_cheques(files: list[UploadFile] = File(...), db: Session = Depends(ge
     if not entries:
         raise HTTPException(400, " ".join(f"{r['file']}: {r['message'] or 'no cheque entries found.'}" for r in reports))
 
-    customers, index, _salesmen = _customer_context(db)
-    aliases, parties = load_aliases(db), party_rules.load_parties(db)
-    exact = {c["name"].casefold(): c for c in customers}
-    known: dict[str, dict | None] = {}
-    added = 0
-    for e in entries:
-        label = e["customer"]
-        if label not in known:
-            known[label] = exact.get(label.casefold()) or _identify(label, label, customers, index, aliases, parties)
-        hit = known[label]
-        values = {"no": e["chequeNo"], "key": cheque_key(e["chequeNo"]), "ck": str(hit["id"]) if hit else None,
-                  "cn": hit["name"] if hit else label, "amt": e["amount"], "d": e["date"], "bank": e["bank"],
-                  "inv": ",".join(e["invoices"]), "src": e["file"], "by": user.get("name")}
-        old = _one(db, f'SELECT id FROM {CHEQUE} WHERE "chequeKey"=:key AND amount=:amt AND "customerName"=:cn', values)
-        if old:
-            db.execute(text(f'''UPDATE {CHEQUE} SET "customerKey"=:ck, "chequeDate"=COALESCE(:d,"chequeDate"), bank=COALESCE(:bank,bank),
-                    invoices=COALESCE(NULLIF(:inv,''),invoices) WHERE id=:id'''), {**values, "id": old["id"]})
-        else:
-            db.execute(text(f'''INSERT INTO {CHEQUE} (id,"chequeNo","chequeKey","customerKey","customerName",amount,"chequeDate",bank,invoices,
-                    "sourceFile","uploadedByName") VALUES (:id,:no,:key,:ck,:cn,:amt,:d,:bank,:inv,:src,:by)'''), {**values, "id": _id()})
-            added += 1
-    matched = apply_cheques(db)
+    added, matched = _save_entries(db, user, entries)
     audit(db, user, "CHEQUE_UPLOAD", f"{len(entries)} cheque entries read, {added} new, {matched} paired with statement credits")
     bump_version(db)
     db.commit()
@@ -248,3 +254,35 @@ def clear_waiting_cheques(db: Session = Depends(get_db), user=Depends(_require_u
     audit(db, user, "CHEQUE_CLEAR", f"{removed} unpaired cheque entries removed")
     db.commit()
     return {"removed": int(removed or 0), **_register(db)}
+
+
+@router.post("/reconciliation/upload/cheques/manual")
+def add_cheque_manually(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """One cheque typed in by hand. It is handled exactly like a row of an uploaded sheet."""
+    _require_accounts(user)
+    number = _text(body.get("chequeNo"))
+    customer = _text(body.get("customer"))
+    try:
+        amount = bankparse.to_amount(body.get("amount"))
+    except Exception:
+        amount = None
+    if not cheque_key(number):
+        raise HTTPException(400, "Enter the cheque number (digits).")
+    if not customer:
+        raise HTTPException(400, "Enter the customer name.")
+    if not amount or amount <= 0:
+        raise HTTPException(400, "Enter an amount greater than zero.")
+    on = None
+    if body.get("date"):
+        on = bankparse.to_date(body.get("date"))
+        if not on:
+            raise HTTPException(400, "The date is not valid. Use the date picker.")
+    invoices = INVOICE_REF.findall(_text(body.get("invoices")).upper())
+    entry = {**_entry(number, customer, amount, on, bank_code(body.get("bank")), invoices), "file": "Manual entry"}
+    added, matched = _save_entries(db, user, [entry])
+    audit(db, user, "CHEQUE_MANUAL", f"Cheque {number} for {customer}, {amount}: {'new' if added else 'already in the register'}, {matched} paired with a statement credit")
+    bump_version(db)
+    db.commit()
+    reg = _register(db)
+    found = next((e for e in reg["entries"] if cheque_key(e["chequeNo"]) == cheque_key(number) and e["amount"] == float(amount)), None)
+    return {"added": added, "newlyMatched": matched, "status": found["status"] if found else None, "customerName": found["customerName"] if found else customer, **reg}

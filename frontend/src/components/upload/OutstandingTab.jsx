@@ -161,14 +161,14 @@ export default function OutstandingTab() {
   const card = 'rounded-xl border border-[#e0e4ec] bg-white p-3';
   const uploading = upload.uploading;
   return <div className="flex flex-col lg:flex-row gap-3 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
-    <div className="flex flex-col gap-3 shrink-0 lg:w-[360px] lg:min-h-0 lg:overflow-y-auto">
+    <div className="flex flex-col gap-3 shrink-0 lg:w-[460px] lg:min-h-0 lg:overflow-y-auto">
       <div className={card}>
         <h3 className="text-[13px] font-semibold text-gray-900 mb-2">Upload outstanding invoices</h3>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); }}
-          className="w-full rounded-xl border-2 border-dashed border-[#c3cad8] px-4 py-7 text-center hover:border-[#1b4f99] hover:bg-[#f6f8fc] disabled:opacity-70">
-          <span className="block text-[13px] font-semibold text-[#1b4f99]">{uploading ? (upload.progress >= 99 ? 'Importing rows…' : `Uploading… ${upload.progress}%`) : 'Drag & drop or click to browse'}</span>
-          <span className="mt-1 block text-[11px] text-gray-400">.xlsx, .xlsm, .xls, .csv</span>
+          className="w-full rounded-xl border-2 border-dashed border-[#c3cad8] px-4 py-16 text-center hover:border-[#1b4f99] hover:bg-[#f6f8fc] disabled:opacity-70">
+          <span className="block text-[15px] font-semibold text-[#1b4f99]">{uploading ? (upload.progress >= 99 ? 'Importing rows…' : `Uploading… ${upload.progress}%`) : 'Drag & drop or click to browse'}</span>
+          <span className="mt-2 block text-[12px] text-gray-400">.xlsx, .xlsm, .xls, .csv</span>
         </button>
         <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={e => { handleFile(e.target.files?.[0]); e.target.value = ''; }} />
         {upload.error && <p role="alert" className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{upload.error}</p>}
@@ -214,10 +214,10 @@ export default function OutstandingTab() {
         ]} />
       </div>
       <div className="overflow-auto flex-1 min-h-0">
-        <table className="w-full min-w-[1100px] text-[12px]">
+        <table className="w-full text-[12px]">
           <thead className="sticky top-0"><tr>
             {['As on', 'File', 'Uploaded', 'By'].map(h => <th key={h} className={`${th} text-left`}>{h}</th>)}
-            {['Rows', 'Customers', 'Open invoices', 'Total outstanding', 'Overdue', 'Change'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}
+            {['Rows', 'Customers'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}
           </tr></thead>
           <tbody>{rows.map(r => <tr key={r.id} className="border-t border-[#f0f1f4] hover:bg-[#fafbfc]">
             <td className="px-3 py-2 font-semibold whitespace-nowrap">{dayOf(r.asOn)}{r.isActive && <span className="ml-2 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">Latest</span>}</td>
@@ -226,12 +226,8 @@ export default function OutstandingTab() {
             <td className="px-3 py-2 text-gray-600">{r.uploadedBy || '—'}</td>
             <td className="px-3 py-2 text-right tabular-nums">{Number(r.rowCount).toLocaleString('en-IN')}</td>
             <td className="px-3 py-2 text-right tabular-nums">{r.customers == null ? '—' : Number(r.customers).toLocaleString('en-IN')}</td>
-            <td className="px-3 py-2 text-right tabular-nums">{r.openInvoices == null ? '—' : r.openInvoices.toLocaleString('en-IN')}</td>
-            <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{rupees(r.outstanding)}</td>
-            <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-red-700">{rupees(r.overdue)}</td>
-            <td className={`px-3 py-2 text-right tabular-nums whitespace-nowrap ${r.change > 0 ? 'text-red-700' : r.change < 0 ? 'text-green-700' : 'text-gray-400'}`}>{r.change == null ? '—' : `${r.change > 0 ? '+' : r.change < 0 ? '-' : ''}${rupees(Math.abs(r.change))}`}</td>
           </tr>)}
-          {!rows.length && <tr><td colSpan={10} className={`px-3 py-8 text-center ${history.error ? 'text-red-700' : 'text-gray-400'}`}>{history.loading ? 'Loading…' : history.error || 'No uploads found.'}</td></tr>}</tbody>
+          {!rows.length && <tr><td colSpan={6} className={`px-3 py-8 text-center ${history.error ? 'text-red-700' : 'text-gray-400'}`}>{history.loading ? 'Loading…' : history.error || 'No uploads found.'}</td></tr>}</tbody>
         </table>
       </div>
     </div>

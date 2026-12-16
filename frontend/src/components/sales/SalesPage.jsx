@@ -11,6 +11,9 @@ export default function SalesPage() {
   const [notice, setNotice] = useState('');
   const [tick, setTick] = useState(0);             // bumped when something changes, so the admin tables fetch again
   const [liveAt, setLiveAt] = useState('');
+  // A Super Admin can also work the day's offers on any customer.
+  const [entryMode, setEntryMode] = useState(() => { try { return localStorage.getItem('sales-entry-mode') === '1'; } catch { return false; } });
+  const switchMode = () => setEntryMode((v) => { const n = !v; try { localStorage.setItem('sales-entry-mode', n ? '1' : '0'); } catch { /* ignore */ } return n; });
   const seen = useRef(null);
 
   const load = useCallback(async () => {
@@ -75,6 +78,7 @@ export default function SalesPage() {
         </div>
         <div className="flex items-center gap-2">
           {data.is_admin && <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1f8a5b]" title="Checked every 5 seconds"><i className="inline-block h-2 w-2 rounded-full bg-[#1f8a5b]" />Live{liveAt ? ` · ${liveAt}` : ''}</span>}
+          {data.me.role === 'super_admin' && <button onClick={switchMode} className="rounded-[9px] border border-[#315bd6] bg-[#f4f7ff] px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#e8eefc]">{entryMode ? 'Admin view' : 'Offer entry (all customers)'}</button>}
           <span className="rounded-[9px] border border-[#e2e8f0] bg-white px-3 py-2 text-[11px] font-semibold text-[#4c5a71]">{data.me.name} · {roleLabel}</span>
           <button onClick={() => load()} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[11.5px] font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]">Refresh</button>
         </div>
@@ -83,7 +87,7 @@ export default function SalesPage() {
       {error && <div role="alert" className="rounded-[10px] border border-[#f0c9c9] bg-[#fdf1f1] p-3 text-[12px] text-[#a23f3f]">{error}</div>}
       {notice && <div role="status" className="fixed bottom-4 right-4 z-50 rounded-[10px] bg-[#1b2943] px-4 py-2 text-[12px] text-white shadow-lg">{notice}</div>}
 
-      {data.is_admin ? (
+      {data.is_admin && !(entryMode && data.me.role === 'super_admin') ? (
         <AdminView data={data} reload={load} onError={setError} notify={setNotice} tick={tick} />
       ) : (
         <SalespersonView data={data} reload={load} onError={setError} notify={setNotice} />

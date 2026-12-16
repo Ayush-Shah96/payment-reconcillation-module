@@ -2,9 +2,13 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useToast } from '@/lib/toast';
+import { useSession } from 'next-auth/react';
+import { useEffectiveSession } from '@/lib/effective-session';
 import { extractEmails, BLANK_LOCATION, BLANK_LOCATION_LABEL } from '@/lib/utils';
 import BankStatementUpload from '@/components/reconciliation/BankStatementUpload';
 import ChequeUpload from '@/components/reconciliation/ChequeUpload';
+import OutstandingTab from '@/components/upload/OutstandingTab';
+import AveragePaymentDays from '@/components/upload/AveragePaymentDays';
 const TABS = [
     {
         key: 'outstanding', label: 'Outstanding Invoices', desc: 'Upload AR outstanding / invoice data snapshot',
@@ -110,6 +114,12 @@ export default function MasterDataPage() {
     const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'outstanding');
     const router = useRouter();
     const { toast } = useToast();
+    // Salespeople cannot upload anything here, so those sections are not shown to them.
+    const { data: session } = useSession();
+    const { effectiveUser, isImpersonating } = useEffectiveSession();
+    const role = String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase();
+    const visibleTabs = ['SALESMAN', 'SALES_REP'].includes(role) ? TABS.filter(t => t.key === 'directory') : TABS;
+    useEffect(() => { if (!visibleTabs.some(t => t.key === activeTab)) setActiveTab(visibleTabs[0].key); }, [visibleTabs.length]); // eslint-disable-line react-hooks/exhaustive-deps
     const [uploadState, setUploadState] = useState({ uploading: false, result: null, error: '' });
     const fileRef = useRef(null);
     const [hideNegative, setHideNegative] = useState(true);
@@ -166,142 +176,19 @@ export default function MasterDataPage() {
         }
     }
     return (<div className="master-data-page p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
-      {/* Header */}
-      <div className="master-data-heading">
-        <h2 className="text-[15px] font-semibold text-gray-900 tracking-tight">Master Data</h2>
-        <p className="text-[12px] text-gray-500 mt-0.5">Upload data files or manage records directly.</p>
-      </div>
-
-      {/* Tab bar */}
-      <div className="master-data-tabs flex gap-1 p-1 bg-white border border-[#e0ddd4] rounded-lg shadow-sm" role="tablist" aria-label="Master data sections">
-        {TABS.map((t) => (<button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => { setActiveTab(t.key); router.replace(`/upload?tab=${t.key}`, { scroll: false }); }} className={`master-data-tab flex items-center gap-2 px-4 py-2 rounded-md text-[12.5px] font-medium transition-all ${activeTab === t.key ? 'bg-[#18181b] text-white shadow-sm' : 'text-gray-500 hover:text-gray-700 hover:bg-[#f4f3ef]'}`}>
-            {t.icon}
-            <span className="master-data-tab-label">{t.label}</span>
-            <small className="master-data-tab-desc">{t.desc}</small>
+      {/* Section tabs: small and in one row. Sections the person cannot use are not shown. */}
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Master data sections">
+        {visibleTabs.map((t) => (<button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} title={t.desc} onClick={() => { setActiveTab(t.key); router.replace(`/upload?tab=${t.key}`, { scroll: false }); }}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11.5px] font-semibold transition-colors ${activeTab === t.key ? 'border-[#00072D] bg-[#00072D] text-white' : 'border-[#e0ddd4] bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>
+            <span className="[&>svg]:h-3.5 [&>svg]:w-3.5">{t.icon}</span>{t.label}
           </button>))}
       </div>
 
       {/* Outstanding Invoices Upload */}
-      {activeTab === 'outstanding' && (<div className="master-data-outstanding flex gap-4 flex-1 min-h-0 overflow-hidden">
-          {/* Upload zone */}
-          <div className="master-data-upload-column flex flex-col gap-3 w-[420px] shrink-0">
-            <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
-              <h3 className="font-semibold text-[13px] text-gray-900 mb-1">{TABS.find(t => t.key === 'outstanding').label}</h3>
-              <p className="text-[12px] text-gray-500 mb-4">{TABS.find(t => t.key === 'outstanding').desc}</p>
+      {activeTab === 'outstanding' && visibleTabs.some(t => t.key === 'outstanding') && (<div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden"><OutstandingTab /></div>)}
 
-              {/* Drop zone */}
-              <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && !uploadState.uploading)
-            handleFile(f); }} onClick={() => !uploadState.uploading && fileRef.current?.click()} className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${uploadState.uploading ? 'border-[#1b4f99] bg-blue-50' : 'border-[#c5c2ae] hover:border-[#1b4f99] hover:bg-[#f4f3ef]'}`}>
-                {uploadState.uploading ? (<div className="text-[#1b4f99]">
-                    <svg className="w-8 h-8 mx-auto mb-2 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                    <p className="text-[13px] font-medium">{uploadState.progress >= 99 ? 'Importing and validating rows…' : `Uploading… ${uploadState.progress || 0}%`}</p>
-                    <div className="h-1.5 bg-blue-100 rounded-full mt-3 overflow-hidden"><div className="h-full bg-[#1b4f99] transition-all" style={{ width: `${uploadState.progress || 0}%` }}/></div>
-                  </div>) : (<>
-                    <svg className="w-8 h-8 mx-auto mb-2 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
-                    </svg>
-                    <p className="text-[13px] font-medium text-gray-700">Drag & drop or click to browse</p>
-                    <p className="text-[11.5px] text-gray-400 mt-1">.xlsx, .xlsm, .xls, .csv</p>
-                  </>)}
-              </div>
-              <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" disabled={uploadState.uploading} onChange={(e) => { const f = e.target.files?.[0]; if (f) {
-            handleFile(f);
-            e.target.value = '';
-        } }}/>
-
-              {uploadState.error && (<div className="mt-3 bg-red-50 border border-red-200 text-red-700 text-[12.5px] px-4 py-3 rounded-lg">
-                  <div className="flex items-start gap-2">
-                    <svg className="w-4 h-4 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                    <span>{uploadState.error}</span>
-                  </div>
-                </div>)}
-              {uploadState.result && (<div className="mt-3 bg-green-50 border border-green-200 text-green-800 text-[12.5px] px-4 py-3 rounded-lg space-y-2">
-                  <p className="font-semibold text-[13px]">✓ Upload successful!</p>
-                  <p>{uploadState.result.imported} records imported · {uploadState.result.skipped} skipped{uploadState.result.extraCount ? ` · ${uploadState.result.extraCount} extra columns stored` : ''}</p>
-                  {uploadState.result.message && <p className="text-[11.5px] text-green-600">{uploadState.result.message}</p>}
-                  {uploadState.result.reasons?.length > 0 && <details className="text-[11px] text-amber-800"><summary className="cursor-pointer">View {uploadState.result.reasons.length} row error(s)</summary><div className="mt-1 max-h-32 overflow-auto space-y-1">{uploadState.result.reasons.slice(0, 20).map((item, index) => <p key={`${item.row}-${index}`}>Row {item.row}: {item.error}</p>)}</div></details>}
-                  {uploadState.result.columnMap && (<div className="border-t border-green-200 pt-2 mt-2">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-green-700 mb-1.5">Column Mapping Detected</p>
-                      <div className="grid grid-cols-2 gap-1">
-                        {Object.entries(uploadState.result.columnMap).map(([expected, detected]) => (<div key={expected} className="flex items-center gap-1.5 text-[11px]">
-                            <span className={detected ? 'text-green-700' : 'text-gray-400'}>{detected ? '✓' : '—'}</span>
-                            <span className="text-green-700 font-medium">{expected}</span>
-                            {detected && <span className="text-green-500 truncate">→ "{detected}"</span>}
-                          </div>))}
-                      </div>
-                    </div>)}
-                  <p className="text-[11px] text-green-600">Redirecting to dashboard…</p>
-                </div>)}
-            </div>
-
-            {/* Info card */}
-            <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-[12px] text-blue-700">
-              <p className="font-semibold mb-1">How uploads work</p>
-              <ul className="space-y-0.5 text-[11.5px] text-blue-600">
-                <li>• Each upload creates a snapshot of outstanding invoices</li>
-                <li>• An invoice missing from the next upload is marked paid; a lower balance is collected</li>
-                <li>• Upload the full outstanding file: a much smaller file marks nothing as paid</li>
-                <li>• Customer records are created/updated automatically</li>
-                <li>• Redirect to dashboard happens after successful upload</li>
-              </ul>
-            </div>
-
-            {/* Negative-amount invoice visibility */}
-            <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm px-4 py-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[12.5px] font-semibold text-gray-900">Hide negative amount invoices?</p>
-                  <p className="text-[11px] text-gray-500 mt-0.5">Negative balances are stored but hidden from dashboard, invoices and reports when ON.</p>
-                </div>
-                <button onClick={() => toggleHideNegative(!hideNegative)} disabled={savingSetting} className={`relative w-10 h-5.5 shrink-0 rounded-full transition-colors disabled:opacity-50 ${hideNegative ? 'bg-[#1b4f99]' : 'bg-gray-300'}`} style={{ height: 22 }} aria-pressed={hideNegative}>
-                  <span className={`absolute top-0.5 w-4.5 h-4.5 bg-white rounded-full shadow transition-transform ${hideNegative ? 'translate-x-5' : 'translate-x-0.5'}`} style={{ width: 18, height: 18 }}/>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Column guide */}
-          <div className="master-data-column-guide flex-1 min-h-0 overflow-y-auto">
-            <div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="font-semibold text-[13px] text-gray-900">Expected Columns</h3>
-                  <p className="text-[11.5px] text-gray-400 mt-0.5">Column names are flexible — the system auto-detects common variations</p>
-                </div>
-                <button onClick={async () => {
-                const XLSX = await import('xlsx');
-                const cols = COLUMNS.outstanding;
-                const headers = cols.map(c => c.col);
-                const sampleRows = [
-                    Object.fromEntries(headers.map(h => [h, getSampleValue(h, 1)])),
-                    Object.fromEntries(headers.map(h => [h, getSampleValue(h, 2)])),
-                ];
-                const ws = XLSX.utils.json_to_sheet(sampleRows);
-                const wb = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(wb, ws, 'Sample Outstanding');
-                XLSX.writeFile(wb, 'Sample_Outstanding_Invoices.xlsx');
-            }} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-600 text-[12px] font-medium rounded-lg transition-colors">
-                  <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
-                  </svg>
-                  Download Sample
-                </button>
-              </div>
-              <div className="space-y-1.5">
-                {COLUMNS.outstanding.map(({ col, req }) => (<div key={col} className="flex items-center justify-between px-3 py-2 bg-[#f4f3ef] rounded-lg border border-[#e0ddd4]">
-                    <span className="text-[12.5px] text-gray-700 font-medium">{col}</span>
-                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${req === 'Required' ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-gray-100 text-gray-400 border border-gray-200'}`}>{req}</span>
-                  </div>))}
-              </div>
-            </div>
-          </div>
-        </div>)}
-
-      {activeTab === 'statements' && (<div className="master-data-panel-wrap master-data-statements flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /><div className="mt-4"><ChequeUpload /></div></div>)}
-      {activeTab === 'people' && (<div className="master-data-panel-wrap master-data-people-wrap flex-1 min-h-0 overflow-y-auto">
+      {activeTab === 'statements' && visibleTabs.some(t => t.key === 'statements') && (<div className="flex-1 min-h-0 overflow-y-auto"><StatementsTabs /></div>)}
+      {activeTab === 'people' && visibleTabs.some(t => t.key === 'people') && (<div className="master-data-panel-wrap master-data-people-wrap flex-1 min-h-0 overflow-y-auto">
           <PeopleDirectoryTab />
         </div>)}
 
@@ -309,8 +196,8 @@ export default function MasterDataPage() {
           <CustomerDirectoryTab />
         </div>)}
 
-      {activeTab === 'avg-payment-date' && (<div className="master-data-panel-wrap master-data-average-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
-          <CustomerAveragePaymentDateTab />
+      {activeTab === 'avg-payment-date' && visibleTabs.some(t => t.key === 'avg-payment-date') && (<div className="master-data-panel-wrap master-data-average-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
+          <AveragePaymentDays />
         </div>)}
     </div>);
 }
@@ -931,75 +818,14 @@ function PeopleDirectoryTab() {
     </div>);
 }
 
-
-function CustomerAveragePaymentDateTab() {
-  const [rows, setRows] = useState([]);
-  const [meta, setMeta] = useState({});
-  const [mapping, setMapping] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [search, setSearch] = useState('');
-  const fileRef = useRef(null);
-
-  const load = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      const res = await fetch('/api/master-data/customer-average-payment-days', { cache: 'no-store' });
-      if (!res.ok) throw new Error('Unable to load imported payment-delay data');
-      const data = await res.json();
-      setRows(data.rows || []); setMeta(data.meta || {}); setMapping(data.mapping || {});
-    } catch (e) { setError(e.message || 'Unable to load data'); }
-    finally { setLoading(false); }
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
-  async function upload(file) {
-    if (!file) return;
-    setUploading(true); setError(''); setMessage('');
-    try {
-      const fd = new FormData(); fd.append('file', file);
-      const res = await fetch('/api/master-data/customer-average-payment-days', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Upload failed');
-      setRows(data.rows || []); setMeta(data.meta || {}); setMapping(data.mapping || {});
-      setMessage(`${data.message || 'Customer payment days imported.'} ${Number(data.restampedInvoices || 0).toLocaleString('en-IN')} latest-upload invoice(s) restamped.`);
-    } catch (e) { setError(e.message || 'Upload failed'); }
-    finally { setUploading(false); if (fileRef.current) fileRef.current.value = ''; }
-  }
-  const filtered = rows.filter(r => String(r.customerName || '').toLowerCase().includes(search.toLowerCase()));
-  return <div className="master-data-panel master-data-average flex flex-col gap-3 min-h-0 flex-1 bg-white border border-[#e0ddd4] rounded-xl p-4 overflow-hidden">
-    <div className="master-data-average-toolbar flex flex-wrap items-center justify-between gap-3">
-      <div><h3 className="text-[13px] font-semibold text-gray-900">Customer – Average Payment Days</h3>
-        <p className="text-[11px] text-gray-500 mt-1">Upload each customer's average number of calendar days after the invoice due date that payment is normally received.</p></div>
-      <div className="flex gap-2">
-        <input ref={fileRef} type="file" accept=".xlsx,.xls,.xlsm,.csv" className="hidden" onChange={e => upload(e.target.files?.[0])}/>
-        <button onClick={() => fileRef.current?.click()} disabled={uploading} className="px-3 py-2 rounded-lg bg-[#1b4f99] text-white text-[12px] disabled:opacity-50">{uploading ? 'Uploading…' : 'Upload Excel / CSV'}</button>
-        <button onClick={load} className="px-3 py-2 rounded-lg border border-[#e0ddd4] text-[12px]">Refresh</button>
+/* Bank statements: two sub-tabs. */
+function StatementsTabs() {
+    const [sub, setSub] = useState('statements');
+    return (<div className="flex flex-col gap-3">
+      <div className="flex gap-1.5" role="tablist" aria-label="Bank statements">
+        {[['statements', 'Upload bank statements'], ['cheques', 'Cheque entries']].map(([k, l]) => (<button key={k} type="button" role="tab" aria-selected={sub === k} onClick={() => setSub(k)}
+          className={`rounded-lg border px-3 py-1.5 text-[11.5px] font-semibold ${sub === k ? 'border-[#1b4f99] bg-[#eef3fb] text-[#1b4f99]' : 'border-[#e0ddd4] bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>{l}</button>))}
       </div>
-    </div>
-    {error && <p className="text-[12px] text-red-600 bg-red-50 p-2 rounded">{error}</p>}
-    {message && <p role="status" className="text-[12px] text-green-800 bg-green-50 border border-green-100 p-2 rounded">{message}</p>}
-    <div className="master-data-average-meta flex items-center justify-between gap-2 text-[11px] text-gray-500">
-      <span>{rows.length} customer records · {meta.duplicateCount || 0} duplicate names · {meta.skippedRows || 0} skipped rows · {meta.uploadedAt ? `Updated ${new Date(meta.uploadedAt).toLocaleString()}` : 'No upload yet'}</span>
-      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search customer..." className="w-56 px-3 py-1.5 border border-[#e0ddd4] rounded-lg text-[12px]"/>
-    </div>
-    {(mapping.customersInDatabase != null) && <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-3 py-2 text-[11px] leading-5 text-blue-900">
-      Customer-ID matching: <strong>{mapping.customersMatchedToExcel || 0}</strong> matched to Excel · <strong>{mapping.customersUsingDefault || 0}</strong> use the {mapping.defaultDelayDays || 15}-day fallback · <strong>{mapping.customersWithConflictingExcelRows || 0}</strong> have conflicting duplicate Excel values · <strong>{mapping.customersWithAmbiguousDatabaseNames || 0}</strong> have ambiguous database names.
-      Conflicting or ambiguous names are not guessed; they use the fallback until the master data is corrected.
-    </div>}
-    <div className="master-data-table-wrap overflow-auto border border-[#e0ddd4] rounded-lg flex-1">
-      <table className="w-full text-[12px]">
-        <thead className="sticky top-0 bg-[#f7f6f2]"><tr>
-          <th className="text-left px-3 py-2">Customer</th><th className="text-right px-3 py-2">Average days after invoice due date</th>
-        </tr></thead>
-        <tbody className="divide-y divide-gray-100">
-          {loading ? <tr><td colSpan={2} className="text-center py-8 text-gray-400">Loading…</td></tr> :
-            filtered.map((r, i) => <tr key={`${r.customerName}-${i}`}><td className="px-3 py-2">{r.customerName} {r.duplicate && <span className="ml-2 text-[10px] text-amber-700">Duplicate</span>}</td><td className="px-3 py-2 text-right tabular-nums">{r.averageDaysToPay == null ? '—' : Number(r.averageDaysToPay).toFixed(2)}</td></tr>)}
-          {!loading && !filtered.length && <tr><td colSpan={2} className="text-center py-8 text-gray-400">No records found.</td></tr>}
-        </tbody>
-      </table>
-    </div>
-  </div>;
+      {sub === 'statements' ? <BankStatementUpload /> : <ChequeUpload />}
+    </div>);
 }

@@ -33,6 +33,7 @@ from apps.reconciliation.cheques import router as reconciliation_cheque_router
 from apps.sales.routes import router as sales_router
 from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
 from apps.settings.routes import router as settings_router
+from apps.settings.mapping import router as mapping_router
 from apps.workflow.routes import router as workflow_router
 from apps.workspace.routes import router as workspace_router
 from apps.health.routes import router as health_router
@@ -291,7 +292,7 @@ routers = [
     authentication_router, administration_router, customers_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, sales_router,
+    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, sales_router, mapping_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

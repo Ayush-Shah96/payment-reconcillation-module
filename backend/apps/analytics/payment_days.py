@@ -185,6 +185,19 @@ def load_customer_delay_profiles(db, default_delay_days: int = DEFAULT_DELAY_DAY
     else:
         excel_rows, meta = [], {}
     customer_rows = _rows(db, 'SELECT id, name FROM public."Customer"')
+    # Names the admin mapped to a customer (Settings -> Mapping) are read as that customer's name.
+    try:
+        from apps.settings.mapping import company_aliases
+        aliases = company_aliases(db)
+    except Exception:  # mapping is optional; never block the forecast
+        aliases = {}
+    if aliases:
+        names = {str(c["id"]): c["name"] for c in customer_rows}
+        mapped = []
+        for r in excel_rows or []:
+            target = aliases.get(normalize_customer_name(r.get("customerName"))) if isinstance(r, dict) else None
+            mapped.append({**r, "customerName": names[target]} if target in names else r)
+        excel_rows = mapped
     profiles, diagnostics = resolve_customer_delay_profiles(customer_rows, excel_rows, default_delay_days)
     diagnostics["excelUploadedAt"] = meta.get("uploadedAt") if isinstance(meta, dict) else None
     diagnostics["excelFilename"] = meta.get("filename") if isinstance(meta, dict) else None

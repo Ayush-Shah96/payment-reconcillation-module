@@ -158,11 +158,68 @@ def edit_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_u
     if sets: sets.append('"updatedAt"=now()'); db.execute(text(f'UPDATE public."User" SET {",".join(sets)} WHERE id=:id'),params); _audit(db,user,"USER_EDITED",f"Edited user {uid}"); db.commit(); response_cache.clear_access(uid)
     return {"user":_one(db,'SELECT id,name,username,alias,email,role::text AS role,"isActive" AS "isActive" FROM public."User" WHERE id=:id',{"id":uid}),"clipboardMessage":"Password reset" if body.get("newPassword") else ""}
 
+def _purge_user(db, uid):
+    """Remove a user from the whole system: the login, everything that points at it, and their settings.
+
+    Foreign keys are read from the database, so tables added later are covered. A link that may be empty is
+    cleared; a link that must have a user (for example a sales offer's salesperson) has its rows removed.
+    """
+    fks = db.execute(text("""
+        SELECT n.nspname AS sch, c.relname AS tbl, a.attname AS col, k.confdeltype AS rule, a.attnotnull AS notnull
+        FROM pg_constraint k
+        JOIN pg_class c ON c.oid = k.conrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY(k.conkey)
+        WHERE k.contype = 'f' AND k.confrelid = 'public."User"'::regclass AND array_length(k.conkey, 1) = 1""")).mappings().all()
+    cleared = {}
+    for f in fks:
+        if f["rule"] in ("c", "n"):
+            continue  # the database handles these itself
+        ref = f'"{f["sch"]}"."{f["tbl"]}"'
+        if f["notnull"]:
+            n = db.execute(text(f'DELETE FROM {ref} WHERE "{f["col"]}" = :u'), {"u": uid}).rowcount
+        else:
+            n = db.execute(text(f'UPDATE {ref} SET "{f["col"]}" = NULL WHERE "{f["col"]}" = :u'), {"u": uid}).rowcount
+        if n:
+            cleared[f["tbl"]] = cleared.get(f["tbl"], 0) + n
+    # Settings kept outside the user's own row.
+    db.execute(text('DELETE FROM public."AppSetting" WHERE key LIKE :a OR key LIKE :b OR key LIKE :c'),
+               {"a": TAB_ACCESS_SETTING_PREFIX + uid, "b": f"analytics_projections:{uid}", "c": f"discounting_option_preferences:%{uid}"})
+    for key in ("usage_daily_json", "usage_app_daily_json", "user_merge_map", "user_departments"):
+        row = _one(db, 'SELECT id,value FROM public."AppSetting" WHERE key=:k LIMIT 1', {"k": key})
+        data = _json(row.get("value") if row else None, {}) or {}
+        if not isinstance(data, dict):
+            continue
+        left = {k: v for k, v in data.items() if k.split("|")[0] != uid and k != uid and v != uid}
+        if len(left) != len(data):
+            db.execute(text('UPDATE public."AppSetting" SET value=:v,"updatedAt"=now() WHERE id=:id'), {"v": json.dumps(left), "id": row["id"]})
+    if _one(db, """SELECT 1 AS ok FROM information_schema.columns WHERE table_schema='public'
+            AND table_name='sales_offer_format' AND column_name='owner_id'"""):
+        db.execute(text("DELETE FROM public.sales_offer_format WHERE owner_id=:u"), {"u": uid})
+    db.execute(text('DELETE FROM public."User" WHERE id=:id'), {"id": uid})
+    return cleared
+
+
 @router.delete("/users")
 def deactivate_user(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
     _admin(user); uid=request.query_params.get("id")
     if not uid: raise HTTPException(400,"Missing id")
     if uid==user["id"]: raise HTTPException(400,"Cannot deactivate yourself")
+    if str(request.query_params.get("permanent") or "").lower() in ("1","true","yes"):
+        if user["role"] not in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"Only a Super Admin can delete a user permanently")
+        target=_one(db,'SELECT id,name,email,role::text AS role FROM public."User" WHERE id=:id',{"id":uid})
+        if not target: raise HTTPException(404,"User not found")
+        if target["role"] in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(403,"A Super Admin account cannot be deleted here. Use scripts/delete_users.py with --include-super-admin.")
+        try:
+            cleared=_purge_user(db,uid)
+            _audit(db,user,"PROFILE_UPDATE",f"Permanently deleted user {target.get('name') or target.get('email') or uid}")
+            db.commit()
+        except HTTPException: raise
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(409,f"Could not delete this user without breaking other records, so nothing was changed: {str(exc.__cause__ or exc)[:200]}")
+        response_cache.clear_access(uid)
+        return {"ok":True,"deleted":True,"removedFrom":cleared}
     r=db.execute(text('UPDATE public."User" SET "isActive"=false,"updatedAt"=now() WHERE id=:id'),{"id":uid})
     if not r.rowcount: raise HTTPException(404,"User not found")
     _audit(db,user,"PROFILE_UPDATE",f"Deactivated user {uid}"); db.commit(); response_cache.clear_access(uid); return {"ok":True,"deactivated":True}
