@@ -9,7 +9,7 @@ from __future__ import annotations
 METHODS = ("BEST", "FIFO", "MANUAL")
 TOLERANCE = 100            # paise: totals within one rupee of the receipt count as an exact match
 TDS_RATE = 0.002           # a receipt may be short of the invoice by this much (tax deducted by the customer)
-SEARCH_LIMIT = 300_000     # combinations tried before Best Case settles for the closest total found
+SEARCH_LIMIT = 300_000     # bounded search; if exhausted without proving uniqueness, fail closed
 
 
 def oldest_first(invoices: list[dict]) -> list[dict]:
@@ -37,86 +37,123 @@ def fifo(invoices: list[dict], amount) -> dict[str, float]:
     return _apply([(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0], _paise(amount))
 
 
-def best_case(invoices: list[dict], amount) -> dict[str, float]:
-    """The set of whole invoices that adds up to the receipt, or else comes closest from below.
+def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max_size: int = 8) -> list[list[tuple[dict, int]]]:
+    """Find at most two distinct invoice combinations in a money band.
 
-    Preference: one invoice of that amount, then two, then any combination. Where several single invoices or pairs match,
-    the oldest wins. If every invoice is bigger than the receipt, the smallest one is part-paid.
+    Invoice identity matters here: two different invoices with the same outstanding are
+    ambiguous, not interchangeable. Returning two results is enough to reject ambiguity.
+    """
+    ordered = sorted(items, key=lambda x: (-x[1], x[0].get("dueDate") or "9999-12-31", x[0]["invoiceNumber"]))
+    found: list[list[tuple[dict, int]]] = []
+    steps = 0
+
+    def walk(start: int, total: int, chosen: list[tuple[dict, int]]):
+        nonlocal steps
+        if len(found) >= 2 or steps >= SEARCH_LIMIT:
+            return
+        if chosen and low <= total <= high:
+            found.append(chosen.copy())
+            if len(found) >= 2:
+                return
+            # Keep exploring while there is room below the upper bound. A smaller
+            # invoice may create a second valid run, which makes the match ambiguous.
+        if len(chosen) >= max_size or total >= high:
+            return
+        for pos in range(start, len(ordered)):
+            steps += 1
+            if steps >= SEARCH_LIMIT:
+                return
+            item = ordered[pos]
+            if total + item[1] > high:
+                continue
+            walk(pos + 1, total + item[1], chosen + [item])
+            if len(found) >= 2:
+                return
+
+    walk(0, 0, [])
+    # The cap is a safety bound, not proof that the only result found is unique.
+    # Never auto-map if the search space could not be fully checked.
+    if steps >= SEARCH_LIMIT and len(found) < 2:
+        return []
+    return found
+
+
+def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()) -> dict[str, float]:
+    """Return only high-confidence, unambiguous invoice proposals.
+
+    A proposal is made only when the narration explicitly names invoice(s), one invoice
+    matches the receipt, one invoice matches within the configured TDS tolerance, or one
+    unique invoice combination matches. There is deliberately no "largest amount below
+    the receipt" fallback: that heuristic was selecting arbitrary invoice sets and often
+    appeared to select every open invoice for a customer.
     """
     target = _paise(amount)
-    items = [(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0]
+    items = [(i, _paise(i.get("outstanding"))) for i in oldest_first(invoices) if _paise(i.get("outstanding")) > 0]
     if target <= 0 or not items:
         return {}
-    for invoice, value in items:
-        if abs(value - target) <= TOLERANCE:
-            return _apply([(invoice, value)], target)
 
-    first_by_value: dict[int, list[int]] = {}
-    for index, (_invoice, value) in enumerate(items):
-        first_by_value.setdefault(value, []).append(index)
-    for index, (invoice, value) in enumerate(items):
-        wanted = target - value
-        for difference in range(-TOLERANCE, TOLERANCE + 1):
-            other = next((j for j in first_by_value.get(wanted + difference, ()) if j > index), None)
-            if other is not None:
-                return _apply([(invoice, value), items[other]], target)
+    # Explicit invoice references from the bank narration take precedence. A reference
+    # set is used only if every referenced invoice is present and their total fits the
+    # receipt. If the receipt is smaller than the referenced total, ask the user instead.
+    wanted = {str(r).strip().upper() for r in refs if str(r).strip()}
+    named = [item for item in items if str(item[0]["invoiceNumber"]).upper() in wanted]
+    if wanted:
+        # An explicit invoice reference that is absent / already settled / not open is
+        # not permission to fall back to an unrelated invoice with a coincidental amount.
+        if len(named) != len(wanted):
+            return {}
+        named_total = sum(v for _i, v in named)
+        # One explicit invoice reference can identify a part-payment. Several
+        # referenced invoices cannot be split safely when their combined balance
+        # is greater than the credit, so that case stays for manual mapping.
+        if len(named) == 1 or named_total <= target + TOLERANCE:
+            return _apply(named, target)
+        return {}
 
-    # Depth-first search, biggest first, skipping branches that cannot beat the best total so far.
-    pool = sorted((x for x in items if x[1] <= target + TOLERANCE), key=lambda x: -x[1])
-    if not pool:
-        invoice, value = min(items, key=lambda x: x[1])
-        return _apply([(invoice, value)], target)
-    suffix = [0] * (len(pool) + 1)
-    for k in range(len(pool) - 1, -1, -1):
-        suffix[k] = suffix[k + 1] + pool[k][1]
+    # Treat a single invoice and an invoice run as the same search space. If both
+    # explain this credit, the result is ambiguous and nothing is preselected.
+    exact_combos = _unique_combinations(items, target - TOLERANCE, target + TOLERANCE, max_size=8)
+    if len(exact_combos) == 1:
+        return _apply(exact_combos[0], target)
+    if len(exact_combos) > 1:
+        return {}
 
-    best_total, best_set, steps = 0, [], 0
-    chosen: list[int] = []
-    total, k = 0, 0
-    while steps < SEARCH_LIMIT:
-        steps += 1
-        if total > best_total:
-            best_total, best_set = total, chosen.copy()
-            if best_total >= target - TOLERANCE:
-                break
-        if k < len(pool) and total + suffix[k] > best_total:
-            if total + pool[k][1] <= target + TOLERANCE:
-                chosen.append(k)
-                total += pool[k][1]
-            k += 1
-            continue
-        if not chosen:
-            break
-        k = chosen.pop()
-        total -= pool[k][1]
-        k += 1
-    picked = {pool[k][0]["invoiceNumber"] for k in best_set}
-    return _apply([x for x in items if x[0]["invoiceNumber"] in picked], target)
+    # TDS: net credit can be up to 0.2% below the invoice / invoice-run total.
+    tds_high = target + int(round(target * TDS_RATE / (1 - TDS_RATE))) + TOLERANCE
+    tds_combos = _unique_combinations(items, target - TOLERANCE, tds_high, max_size=8)
+    if len(tds_combos) == 1:
+        return _apply(tds_combos[0], target)
+    return {}
 
 
 def suggest(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()) -> tuple[dict[str, float], str]:
     """Open invoices for a credit nobody has linked yet, only when something specific points at them. Never saved.
 
-    In order: invoice number in the narration, an invoice of that amount, an invoice less a small deduction (TDS, up to 0.2%),
-    the one and only pair adding up to it. Otherwise nothing: no guess is better than a wrong one.
+    In order: invoice numbers in the narration, one unique exact invoice run (up to eight invoices),
+    or one unique invoice run within the 0.2% TDS tolerance. Otherwise nothing: no guess is better than a wrong one.
     """
     target = _paise(amount)
     items = [(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0]
     if target <= 0 or not items:
         return {}, ""
-    wanted = {r.upper() for r in refs}
+    wanted = {str(r).strip().upper() for r in refs if str(r).strip()}
     named = [x for x in items if x[0]["invoiceNumber"].upper() in wanted]
-    if named:
-        return _apply(named, target), "Invoice number in narration"
-    for invoice, value in items:
-        if abs(value - target) <= TOLERANCE:
-            return _apply([(invoice, value)], target), "Same amount"
-    near = [x for x in items if x[1] > target and (x[1] - target) <= x[1] * TDS_RATE]
-    if near:
-        return _apply([min(near, key=lambda x: x[1] - target)], target), "Amount less TDS"
-    found = _subsets([v for _i, v in items], target - TOLERANCE, target + TOLERANCE, max_size=2, min_size=2)
-    if len(found) == 1:
-        return _apply([items[k] for k in found[0]], target), "Two invoices add up"
+    if wanted:
+        if len(named) != len(wanted):
+            return {}, ""
+        if len(named) == 1 or sum(v for _i, v in named) <= target + TOLERANCE:
+            return _apply(named, target), "Invoice number in narration"
+        return {}, ""
+    exact = _unique_combinations(items, target - TOLERANCE, target + TOLERANCE, max_size=8)
+    if len(exact) == 1:
+        return _apply(exact[0], target), "Same amount" if len(exact[0]) == 1 else "Invoices add up"
+    if len(exact) > 1:
+        return {}, ""
+    tds_high = target + int(round(target * TDS_RATE / (1 - TDS_RATE))) + TOLERANCE
+    near = _unique_combinations(items, target - TOLERANCE, tds_high, max_size=8)
+    if len(near) == 1:
+        basis = "Amount less TDS" if len(near[0]) == 1 else "Invoices add up less TDS"
+        return _apply(near[0], target), basis
     return {}, ""
 
 
@@ -242,9 +279,9 @@ def match_collected(credits: list[dict], rows: list[dict], before_days: int = 3,
     return result
 
 
-def propose(method: str, invoices: list[dict], amount) -> dict[str, float]:
+def propose(method: str, invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()) -> dict[str, float]:
     if method == "BEST":
-        return best_case(invoices, amount)
+        return best_case(invoices, amount, refs=refs)
     if method == "FIFO":
         return fifo(invoices, amount)
     return {}

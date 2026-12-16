@@ -67,14 +67,17 @@ def order_by_date(lines: list[dict]) -> tuple[dict, list[dict]]:
         dates = sorted(days[bank])
         first, last = days[bank][dates[0]], days[bank][dates[-1]]
         newest_first = len(dates) > 1 and min(r["seq"] for r in last) < min(r["seq"] for r in first)
-        previous, latest = None, None
+        previous, latest, opening = None, None, None
         for day in dates:
             run = _day_order(days[bank][day], previous, newest_first)
             ordered_days[(day, bank)] = run
             with_balance = [r for r in run if r["balance"] is not None]
             if with_balance:
+                if opening is None:
+                    first_line = with_balance[0]
+                    opening = _paise(first_line["balance"]) - _paise(first_line["deposit"]) + _paise(first_line["withdrawal"])
                 previous = _paise(with_balance[-1]["balance"])
-                latest = {"bank": bank, "date": day.isoformat(), "balance": previous / 100}
+                latest = {"bank": bank, "date": day.isoformat(), "balance": previous / 100, "opening": opening / 100}
         if latest:
             closing.append(latest)
     position, n = {}, 0

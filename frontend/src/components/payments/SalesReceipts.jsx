@@ -5,6 +5,7 @@ import InvoiceMenu from '@/components/reconciliation/InvoiceMenu';
 import { SelectedInvoicesModal } from '@/components/reconciliation/InvoiceModal';
 import AssignCustomer from '@/components/reconciliation/AssignCustomer';
 import VoucherModal from '@/components/payments/VoucherModal';
+import { voucherHtml, voucherText, emlDraft } from '@/components/payments/voucher';
 import { useSession } from 'next-auth/react';
 import { useEffectiveSession } from '@/lib/effective-session';
 import { dateLabel, inr, money, responseError } from '@/components/reconciliation/format';
@@ -101,6 +102,42 @@ export default function SalesReceipts() {
     return c;
   }, [rows, table.filters]);
 
+  // The consolidated Accounts email is a final batch action. Every active bank UTR
+  // must first be assigned to a customer and have at least one saved invoice mapping.
+  const mappingRows = rows.filter(r => r.status !== 'REJECTED' && r.salespersonStatus !== 'REJECTED');
+  const mappedRows = mappingRows.filter(r => r.customerId && (r.allocations || []).length > 0);
+  const allUtrsMapped = mappingRows.length > 0 && mappedRows.length === mappingRows.length;
+  async function emailAccountsBatch() {
+    if (!allUtrsMapped) return;
+    const readyForAccounts = mappedRows;
+    const to = window.prompt('Accounts team email address:');
+    if (!to || !to.trim()) return;
+    setBusy('accounts-email'); setError(''); setNotice('');
+    try {
+      const vouchers = await Promise.all(readyForAccounts.map(async r => {
+        const response = await apiFetch(`/api/reconciliation/sales/receipts/${r.id}/voucher`, { cache: 'no-store' });
+        if (!response.ok) throw await responseError(response, `Could not load voucher for ${r.customerName || r.id}`);
+        return response.json();
+      }));
+      const meta = { company: 'CHEMNINE LLP', preparedBy: me.name || me.username || 'Sales', message: '' };
+      const html = `<h1>Consolidated Receipt Vouchers</h1>${vouchers.map(v => voucherHtml(v, v.lines || [], meta)).join('<div style="page-break-after:always;margin:28px 0"></div>')}`;
+      const textBody = vouchers.map(v => voucherText(v, v.lines || [], meta)).join('\n\n========================================\n\n');
+      const subject = `Consolidated UTR Invoice Mappings - ${vouchers.length} receipts`;
+      const response = await apiFetch('/api/email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: to.trim(), subject, text: textBody, html, automationType: 'EMAIL_SENT' }) });
+      if (!response.ok) throw await responseError(response, 'Could not prepare the Accounts email');
+      const result = await response.json();
+      if (result.provider === 'smtp') setNotice(`All ${vouchers.length} receipt vouchers emailed to Accounts.`);
+      else {
+        const eml = emlDraft({ to: to.trim(), subject, html, text: textBody });
+        const href = URL.createObjectURL(new Blob([eml], { type: 'message/rfc822' }));
+        const a = Object.assign(document.createElement('a'), { href, download: 'Consolidated_Receipt_Vouchers.eml' });
+        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(href);
+        setNotice(`One email draft containing all ${vouchers.length} vouchers was downloaded.`);
+      }
+    } catch (err) { setError(err?.message || 'Could not email Accounts.'); }
+    finally { setBusy(''); }
+  }
+
   return <div className="flex flex-col gap-[11px]">
     <div className="recon-kpi-grid kpi-scroll-row">
       {[['To review', counts.REVIEW, '#8493a8'], ['Marked paid', counts.PAID, '#203b68'], ['Not paid', counts.NOTPAID, '#b56b65'], ['All receipts', counts.ALL, '#416b9f']].map(([label, c, color]) =>
@@ -111,6 +148,12 @@ export default function SalesReceipts() {
       <div className="recon-table-caption"><strong>Payments received and the invoices they settle</strong><span>Choose the invoices, then mark the payment Paid, or report it as not paid.</span></div>
       <div className="flex flex-wrap items-center gap-2">
         <ActiveFilters table={table} />
+        {mappingRows.length > 0 && <div className="flex flex-col items-end gap-1">
+          <span className="text-[9px] text-slate-500">UTRs mapped: {mappedRows.length} / {mappingRows.length}</span>
+          <button type="button" onClick={emailAccountsBatch} disabled={!allUtrsMapped || busy === 'accounts-email'} title={allUtrsMapped ? 'Send all mapped vouchers to Accounts in one email' : 'Map every active UTR to a customer and invoice first'} className="rounded-lg bg-[#1b4f99] px-3 py-2 text-[10px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
+            {busy === 'accounts-email' ? 'Preparing consolidated email…' : allUtrsMapped ? `✉ Create consolidated email for Accounts (${mappedRows.length})` : '✉ Accounts email available after all UTRs are mapped'}
+          </button>
+        </div>}
         <button type="button" onClick={() => load(true)} disabled={loading} className="forecast-control">↻ Refresh</button>
       </div>
     </div>
@@ -135,14 +178,13 @@ export default function SalesReceipts() {
                       <button type="button" onClick={() => notCustomer(row)} className="text-[10px] font-semibold text-slate-500 underline">Not a customer payment</button></div>}</div>}</td>
                 <td>{row.salesman || '—'}</td>
                 <td className="whitespace-nowrap text-right font-semibold">₹{money(row.amount)}</td>
-                <td><InvoiceMenu row={row} onPick={method => setPicker({ row, method })} onView={() => setViewing(row)} />
-                  {row.allocations?.length > 0 && row.customerId && <button type="button" onClick={() => setPicker({ row, method: null })} className="mt-1 block text-[10px] font-bold text-[#1b4f99] underline">✉ Mail voucher</button>}</td>
+                <td><InvoiceMenu row={row} onPick={method => setPicker({ row, method })} onView={() => setViewing(row)} /></td>
                 <td>{row.salespersonStatus === 'ACCEPTED' ? <><strong>{row.salespersonBy || row.salesman}</strong><small className="block text-slate-400">{dateLabel(row.salespersonAt)}</small></> : <span className="text-slate-400">—</span>}</td>
                 <td><span className={`recon-status ${st.cls}`}>{st.label}</span>
-                  {!locked && <div className="mt-1 flex items-center gap-2 whitespace-nowrap">
-                    {st.key !== 'PAID' && <button type="button" disabled={working || !row.allocations?.length} title={row.allocations?.length ? 'Mark as paid against the selected invoices' : 'Select the invoices first'} onClick={() => mark(row, 'accept')} className="text-[10px] font-bold text-[#1b4f99] underline disabled:text-slate-400 disabled:no-underline">Mark paid</button>}
-                    {st.key !== 'NOTPAID' && <button type="button" disabled={working} onClick={() => mark(row, 'reject')} className="text-[10px] font-semibold text-red-600 underline">Not paid</button>}
-                    {st.key !== 'REVIEW' && <button type="button" disabled={working} onClick={() => mark(row, 'reset')} className="text-[10px] font-semibold text-slate-500 underline">Undo</button>}
+                  {!locked && <div className="mt-1 flex items-center gap-1.5 whitespace-nowrap">
+                    <button type="button" disabled={working || !row.customerId} title="Edit invoice selection" aria-label="Edit invoice selection" onClick={() => setPicker({ row, method: row.matchMethod || 'MANUAL' })} className="rounded-md border border-slate-200 px-2 py-1 text-[13px] font-bold text-blue-700 disabled:opacity-40">✎</button>
+                    <button type="button" disabled={working || !row.allocations?.length || st.key === 'PAID'} title="Save selection and mark paid" aria-label="Save and mark paid" onClick={() => mark(row, 'accept')} className="rounded-md border border-green-200 bg-green-50 px-2 py-1 text-[13px] font-bold text-green-700 disabled:opacity-40">✓</button>
+                    <button type="button" disabled={working || !row.customerId} title="Change invoice selection" aria-label="Change invoice selection" onClick={() => setPicker({ row, method: 'MANUAL' })} className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[13px] font-bold text-red-600 disabled:opacity-40">×</button>
                   </div>}</td>
               </tr>;
             })}

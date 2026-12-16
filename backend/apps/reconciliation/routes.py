@@ -99,30 +99,18 @@ def _business_today() -> date:
 
 
 def _candidates(open_invoices: list[dict], refs: list[str], amount: float) -> list[dict]:
-    """Possible invoices for one receipt, most reliable reason first."""
-    picked, out = [], []
-    ref_set = {r.upper() for r in refs}
-
-    def add(inv, reason):
-        if inv["invoiceNumber"] in picked or len(out) >= MAX_CANDIDATES:
-            return
-        picked.append(inv["invoiceNumber"])
-        out.append({"invoiceNumber": inv["invoiceNumber"], "dueDate": inv["dueDate"], "outstanding": inv["outstanding"], "reason": reason})
-
-    for inv in open_invoices:
-        if inv["invoiceNumber"].upper() in ref_set:
-            add(inv, "Invoice number in narration")
-    for inv in open_invoices:
-        if abs(inv["outstanding"] - amount) <= 1:
-            add(inv, "Exact amount")
-    covered = sum(c["outstanding"] for c in out)
-    for inv in open_invoices:  # oldest due first until the receipt is covered
-        if covered >= amount or len(out) >= MAX_CANDIDATES:
-            break
-        if inv["invoiceNumber"] not in picked:
-            add(inv, "Oldest due first")
-            covered += out[-1]["outstanding"]
-    return out
+    """Show only evidence-backed invoice suggestions; never fill a receipt with FIFO guesses."""
+    picked, reason = matching.suggest(open_invoices, amount, refs)
+    if not picked:
+        return []
+    by_number = {str(i["invoiceNumber"]).upper(): i for i in open_invoices}
+    out = []
+    for number, value in picked.items():
+        invoice = by_number.get(str(number).upper())
+        if invoice:
+            out.append({"invoiceNumber": invoice["invoiceNumber"], "dueDate": invoice["dueDate"],
+                        "outstanding": invoice["outstanding"], "suggestedAmount": round(value, 2), "reason": reason})
+    return out[:MAX_CANDIDATES]
 
 
 def _customer_context(db):
@@ -192,8 +180,12 @@ def _rematch_unmatched(db) -> int:
             cache[found_by] = match_customer(r["company"], customers, index, aliases=aliases, narration=r["particulars"])
         hit = cache[found_by]
         customer_id = hit["id"] if hit else None
+        owners = {c for ref in (r["refs"] or "").split(",") if ref for c in by_number.get(ref.upper(), ())}
+        # A unique invoice owner that contradicts the remitter-name match is a conflict,
+        # not a reason to silently attach the receipt to either customer.
+        if customer_id and owners and (len(owners) != 1 or customer_id not in owners):
+            continue
         if not customer_id:
-            owners = {c for ref in (r["refs"] or "").split(",") if ref for c in by_number.get(ref.upper(), ())}
             customer_id = next(iter(owners)) if len(owners) == 1 else None
         if customer_id:
             updates.append({"id": r["id"], "ck": customer_id, "cname": names.get(customer_id), "sm": salesman_by_customer.get(customer_id)})
@@ -445,17 +437,22 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
                       "customerId": customer["id"] if customer else None})
 
     # No usable company name: an invoice number in the narration still identifies the customer.
-    need_refs = sorted({ref for it in items if not it["customerId"] and not it["excluded"] for ref in it["refs"]})
+    need_refs = sorted({ref for it in items if not it["excluded"] for ref in it["refs"]})
     if need_refs:
         by_number: dict[str, set] = {}
         for r in _rows(db, 'SELECT "invoiceNumber" AS n, "customerId" AS ck FROM public."Invoice" WHERE upper("invoiceNumber") = ANY(:nums)',
                        {"nums": [x.upper() for x in need_refs]}):
             by_number.setdefault(str(r["n"]).upper(), set()).add(str(r["ck"]))
         for it in items:
-            if it["customerId"] or it["excluded"]:
+            if it["excluded"]:
                 continue
             owners = {c for ref in it["refs"] for c in by_number.get(ref.upper(), ())}
-            if len(owners) == 1:
+            if it["customerId"] and owners and (len(owners) != 1 or it["customerId"] not in owners):
+                # Do not let a plausible remitter name override explicit invoice
+                # references owned by another / multiple customers. Leave it for admin resolution.
+                it["customerId"] = None
+                it["customerMatchConflict"] = True
+            elif not it["customerId"] and len(owners) == 1:
                 it["customerId"] = owners.pop()
     for it in items:
         it["customerName"] = names.get(it["customerId"]) if it["customerId"] else None
@@ -502,7 +499,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
         if not i["customerId"]:
             continue
         top = _candidates(open_by_customer.get(str(i["customerId"]), []), i["refs"], float(i["amount"]))
-        if top and top[0]["reason"] in ("Invoice number in narration", "Exact amount"):
+        if top:
             to_invoice += 1
         else:
             customer_only += 1
@@ -514,6 +511,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
         "salesCredits": len(sales), "salesAmount": money(sales),
         "imported": len(new_items), "alreadyPresent": len(items) - len(new_items),
         "matchedToCustomer": sum(1 for i in sales if i["customerId"]), "unmatchedToCustomer": sum(1 for i in sales if not i["customerId"]),
+        "customerInvoiceConflicts": sum(1 for i in sales if i.get("customerMatchConflict")),
         "regular": sum(1 for i in sales if i["type"] == "REGULAR"), "discounting": sum(1 for i in sales if i["type"] == "DISCOUNTING"),
         "rulesConfigured": bool(rules["exclude"]), "invoicesAvailable": have_invoices > 0,
     }
@@ -902,7 +900,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
 
 def _receipt_for_mapping(db, user, receipt_id):
     _require_sales_side(user)
-    row = _one(db, f'''SELECT id, salesman, status, amount, "customerKey" AS ck, "allocatedInvoiceId" AS inv, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    row = _one(db, f'''SELECT id, salesman, status, amount, "customerKey" AS ck, "allocatedInvoiceId" AS inv, "invoiceRefs" AS refs, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
         raise HTTPException(404, "Receipt not found")
     if row["excluded"]:
@@ -940,7 +938,7 @@ def invoice_proposal(receipt_id: str, method: str = "MANUAL", db: Session = Depe
     if method == "MANUAL":
         picked = {a["number"]: _num(a["amount"]) for a in _allocations_of(db, [receipt_id]).get(receipt_id, [])}
     else:
-        picked = matching.propose(method, invoices, amount)
+        picked = matching.propose(method, invoices, amount, refs=[x for x in (row.get("refs") or "").split(",") if x])
     return {"id": receipt_id, "method": method, "amount": amount, "selected": round(sum(picked.values()), 2),
             "invoices": [{**i, "amount": picked.get(i["invoiceNumber"])} for i in invoices]}
 
@@ -954,7 +952,8 @@ def map_invoices(receipt_id: str, body: dict, db: Session = Depends(get_db), use
     if method and method not in matching.METHODS:
         raise HTTPException(400, "method must be BEST, FIFO or MANUAL")
     # The proposal is worked out before saving, so an edited selection can be told apart from an accepted one.
-    proposal = matching.propose(method, _mappable_invoices(db, row["ck"], receipt_id), _num(row["amount"])) if method in ("BEST", "FIFO") else None
+    proposal = matching.propose(method, _mappable_invoices(db, row["ck"], receipt_id), _num(row["amount"]),
+                                 refs=[x for x in (row.get("refs") or "").split(",") if x]) if method in ("BEST", "FIFO") else None
     saved = _write_allocations(db, user, receipt_id, Decimal(str(row["amount"])), row["ck"], body.get("allocations") or [])
     edited = proposal is not None and {k.upper(): round(v, 2) for k, v in proposal.items()} != {a["invoiceNumber"].upper(): round(a["amount"], 2) for a in saved}
     db.execute(text(f'UPDATE {TABLE} SET "matchMethod"=:m, "matchEdited"=:e WHERE id=:id'),

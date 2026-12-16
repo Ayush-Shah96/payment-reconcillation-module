@@ -152,7 +152,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
           <div className="flex flex-wrap gap-2">
             <button className={btnGhost} onClick={() => setShowIntro(true)}>Instructions</button>
             <button className={btnGhost} onClick={() => setShowTemplate(true)}>Offer template</button>
-            <button className={btnGhost} onClick={() => setShowReview(true)}>Save and review the day</button>
+            <button className={btnGhost} onClick={() => setShowReview(true)}>Review the Day</button>
             <button className={btnGhost} disabled title="Coming soon">Edit past data (coming soon)</button>
           </div>
         </div>

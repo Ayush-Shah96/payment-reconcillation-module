@@ -99,6 +99,10 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
         future_count = max(1, min(24, int(request.query_params.get("future", "12"))))
     except (TypeError, ValueError):
         raise HTTPException(400, "past and future must be valid integers")
+    collection_source = str(request.query_params.get("collectionSource", "OS")).upper().replace("-", "_")
+    if collection_source not in ("OS", "BANK", "BANK_STATEMENT", "BANK_STATEMENTS", "STATEMENTS"):
+        raise HTTPException(400, "collectionSource must be OS or BANK_STATEMENTS")
+    collection_source = "BANK_STATEMENTS" if collection_source != "OS" else "OS"
 
     months = []
     for offset in range(-past_count, future_count + 1):
@@ -107,7 +111,7 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
         months.append({"label": first.strftime("%b %y"), "start": first,
                        "end": next_start - timedelta(days=1), "isFuture": first > date(today.year, today.month, 1)})
 
-    series = daily_series(db, user, months[0]["start"], months[-1]["end"], today)
+    series = daily_series(db, user, months[0]["start"], months[-1]["end"], today, collection_source)
     totals = monthly_totals(series, months)
 
     setting_rows = _rows(db, 'SELECT key,value FROM public."AppSetting" WHERE key=\'analytics_projections\'')
@@ -165,7 +169,8 @@ def analytics_forecast(request: Request, db: Session = Depends(get_db), user=Dep
                      "amountWithUnverifiedDelay": round(summary["amountWithUnverifiedDelay"]),
                      "defaultDelayDays": summary["defaultDelayDays"],
                      "paymentPatternSource": "Customer Average Payment Days Excel, resolved to Customer IDs; missing or ambiguous matches use the 15-day default.",
-                     "historicalDataMethod": "Each month is the sum of its daily values. Due and Collected come from the daily outstanding uploads. Each day's forecast comes from the latest upload before that day, so past forecasts are not recalculated."}}
+                     "historicalDataMethod": "Each month is the sum of its daily values. Due and Forecast always use Outstanding (OS) uploads. Collected uses the selected source: outstanding reductions / manual payments from OS, or eligible bank-statement customer credits.",
+                     "collectionSource": collection_source}}
 
 
 @router.post("/analytics/forecast")
@@ -644,7 +649,11 @@ def forecast_daily(request: Request, db: Session = Depends(get_db), user=Depends
     settings = {"prepayTreatment": _setting(db, "forecast_prepay_treatment", "zero"),
                 "displayUnit": _setting(db, "forecast_display_unit", "lakh"),
                 "weekStartDay": _setting(db, "forecast_week_start_day", "sunday")}
-    return daily_calendar(db, user, year, month, settings, _business_today())
+    collection_source = str(request.query_params.get("collectionSource", "OS")).upper().replace("-", "_")
+    if collection_source not in ("OS", "BANK", "BANK_STATEMENT", "BANK_STATEMENTS", "STATEMENTS"):
+        raise HTTPException(400, "collectionSource must be OS or BANK_STATEMENTS")
+    collection_source = "BANK_STATEMENTS" if collection_source != "OS" else "OS"
+    return daily_calendar(db, user, year, month, settings, _business_today(), collection_source)
 
 
 @router.get("/forecast/day")
@@ -656,7 +665,11 @@ def forecast_day(request: Request, db: Session = Depends(get_db), user=Depends(_
         day = date.fromisoformat(raw or "")
     except ValueError:
         raise HTTPException(400, "date must be YYYY-MM-DD")
-    return forecast_detail_for_day(db, user, day, _business_today())
+    collection_source = str(request.query_params.get("collectionSource", "OS")).upper().replace("-", "_")
+    if collection_source not in ("OS", "BANK", "BANK_STATEMENT", "BANK_STATEMENTS", "STATEMENTS"):
+        raise HTTPException(400, "collectionSource must be OS or BANK_STATEMENTS")
+    collection_source = "BANK_STATEMENTS" if collection_source != "OS" else "OS"
+    return forecast_detail_for_day(db, user, day, _business_today(), collection_source)
 
 
 @router.post("/forecast/daily")

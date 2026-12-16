@@ -35,12 +35,13 @@ export default function InvoiceMenu({ row, onPick, onView }) {
     const below = rect.bottom + 150 <= window.innerHeight;
     setPos({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 228)), ...(below ? { top: rect.bottom + 4 } : { bottom: window.innerHeight - rect.top + 4 }) });
   }
-  return <div className="flex flex-col items-start gap-0.5">
-    <button ref={button} type="button" aria-haspopup="menu" aria-expanded={!!pos} onClick={toggle} className={`recon-invoice-select ${mapped.length ? 'is-mapped' : ''}`}>
-      {summary || 'Select invoices'}<span aria-hidden="true" className="ml-2 text-[9px] text-slate-400">▾</span></button>
-    {mapped.length > 0 && <small className="text-slate-400">{methodText(row)}</small>}
-    {pos && <div ref={menu} role="menu" className="recon-invoice-panel recon-method-menu" style={pos}>
-      {Object.entries(METHOD_LABELS).map(([key, label]) => <button key={key} type="button" role="menuitem" onClick={() => { setPos(null); onPick(key); }}>{label}</button>)}
-    </div>}
+  const selected = String(row.matchMethod || 'MANUAL').toUpperCase();
+  return <div className="flex min-w-[250px] flex-col items-start gap-1">
+    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="tablist" aria-label={`Invoice matching for ${row.customerName}`}>
+      {Object.entries(METHOD_LABELS).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={selected === key} onClick={() => onPick(key)}
+        className={`whitespace-nowrap rounded-md px-2 py-1 text-[9px] font-bold transition ${selected === key ? 'bg-[#1b4f99] text-white shadow-sm' : 'text-slate-600 hover:bg-white'}`}>{label}</button>)}
+    </div>
+    {mapped.length > 0 && <small className="text-slate-500">Saved: {summary} · {methodText(row)}</small>}
+    {!mapped.length && <small className="text-slate-400">Choose a method to review invoices</small>}
   </div>;
 }

@@ -104,6 +104,7 @@ function ComparisonChart({ data, emptyLabel = 'No forecast data available for th
 
 export default function ForecastWorkspace() {
   const [month, setMonth] = useState(localMonth);
+  const [collectionSource, setCollectionSource] = useState('OS');
   const [view, setView] = useState('calendar');
   const [days, setDays] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -199,7 +200,7 @@ export default function ForecastWorkspace() {
     setLoading(true);
     setError('');
     try {
-      const response = await apiFetch(`/api/forecast/daily?month=${month}`, { cache: 'no-store' });
+      const response = await apiFetch(`/api/forecast/daily?month=${month}&collectionSource=${collectionSource}`, { cache: 'no-store' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || payload.error || `Forecast could not be loaded (${response.status})`);
       if (!Array.isArray(payload.days)) throw new Error('The forecast API returned an invalid calendar response.');
@@ -212,14 +213,14 @@ export default function ForecastWorkspace() {
     } finally {
       setLoading(false);
     }
-  }, [month, refreshKey]);
+  }, [month, refreshKey, collectionSource]);
   useEffect(() => { load(); }, [load]);
 
   const loadMonthly = useCallback(async () => {
     setMonthlyLoading(true);
     setMonthlyError('');
     try {
-      const response = await apiFetch('/api/analytics/forecast', { cache: 'no-store' });
+      const response = await apiFetch(`/api/analytics/forecast?collectionSource=${collectionSource}`, { cache: 'no-store' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || payload.error || `Monthly forecast could not be loaded (${response.status})`);
       if (!Array.isArray(payload.rows)) throw new Error('The monthly forecast API returned an invalid response.');
@@ -235,7 +236,7 @@ export default function ForecastWorkspace() {
       setMonthlyError(err?.message || 'Unable to load monthly forecast.');
       setMonthlyRows([]);
     } finally { setMonthlyLoading(false); }
-  }, [refreshKey]);
+  }, [refreshKey, collectionSource]);
   useEffect(() => { if (view === 'monthly') loadMonthly(); }, [view, loadMonthly]);
 
   const dayMap = useMemo(() => new Map(days.map(row => [row.date, row])), [days]);
@@ -322,7 +323,7 @@ export default function ForecastWorkspace() {
     setDetailError('');
     setDetailLoading(true);
     try {
-      const response = await apiFetch(`/api/forecast/day?date=${date}`, { cache: 'no-store' });
+      const response = await apiFetch(`/api/forecast/day?date=${date}&collectionSource=${collectionSource}`, { cache: 'no-store' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.detail || `Could not load invoice detail (${response.status})`);
       setDetail(payload);
@@ -343,6 +344,13 @@ export default function ForecastWorkspace() {
         {modes.map(mode => <button type="button" role="tab" aria-selected={view === mode.key} className={view === mode.key ? 'is-active' : ''} key={mode.key} onClick={() => setView(mode.key)}>{mode.label}</button>)}
       </div>
       <div className="forecast-calendar-controls">
+        <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
+          <span>Collected from</span>
+          <select aria-label="Collection source" value={collectionSource} onChange={event => setCollectionSource(event.target.value)} className="forecast-control bg-white">
+            <option value="OS">Outstanding (OS)</option>
+            <option value="BANK_STATEMENTS">Bank Statements</option>
+          </select>
+        </label>
         <button type="button" className="forecast-calendar-icon-button" onClick={() => setRefreshKey(value => value + 1)} disabled={loading || monthlyLoading} aria-label="Refresh forecast" title="Refresh">↻</button>
         {view !== 'monthly' ? <>
           <button type="button" className="forecast-calendar-today" onClick={() => setMonth(localMonth())}>Today</button>
@@ -372,7 +380,7 @@ export default function ForecastWorkspace() {
         <span><i className="meta-dot forecast-dot"/> Forecast</span>
         <span><i className="meta-dot collected-dot"/> Collected</span>
         <span><i className="meta-dot variance-dot"/> Variance</span>
-        <span className="meta-source">{meta?.latestRunDate ? `Latest upload: ${meta.latestRunDate}` : 'No outstanding upload recorded'}</span>
+        <span className="meta-source">Collected: {collectionSource === 'OS' ? 'Outstanding (OS)' : 'Bank Statements'} · {meta?.latestRunDate ? `Latest OS upload: ${meta.latestRunDate}` : 'No outstanding upload recorded'}</span>
         {Number(meta?.customersUsingDefault || 0) > 0 && <span className="meta-default">15-day fallback: {meta.customersUsingDefault}</span>}
       </div>
       <section className="forecast-calendar-shell" aria-label="Monthly collections calendar">

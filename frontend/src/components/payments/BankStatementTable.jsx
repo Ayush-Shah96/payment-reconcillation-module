@@ -6,6 +6,7 @@ import { ActiveFilters, ColumnHeader, filterRows, useColumnTable } from '@/compo
 import { dateLabel, inr, money } from '@/components/reconciliation/format';
 
 const PAGE = 300;
+const BANKS = ['YES BANK', 'KOTAK', 'RBL', 'ICICI', 'HSBC'];
 const COLUMNS = [
     { key: 'bank', label: 'Bank', type: 'text', value: r => r.bank },
     { key: 'txnId', label: 'Transaction ID', type: 'text', value: r => r.txnId },
@@ -30,6 +31,7 @@ export default function BankStatementTable() {
     const [error, setError] = useState('');
     const [exporting, setExporting] = useState(false);
     const [limit, setLimit] = useState(PAGE);
+    const [showOpening, setShowOpening] = useState({});
 
     const all = useMemo(() => data?.rows || [], [data]);
     const table = useColumnTable(all, COLUMNS);
@@ -55,7 +57,7 @@ export default function BankStatementTable() {
     const rows = table.rows;
     const totals = useMemo(() => rows.reduce((t, r) => ({ deposit: t.deposit + (r.deposit || 0), withdrawal: t.withdrawal + (r.withdrawal || 0) }), { deposit: 0, withdrawal: 0 }), [rows]);
     // Closing depends on the Date and Bank columns only: searching or filtering amounts does not change what a bank held.
-    const closing = useMemo(() => closingBalances(filterRows(all, COLUMNS, { date: filters.date, bank: filters.bank })), [all, filters.date, filters.bank]);
+    const closing = useMemo(() => data?.closing || [], [data]);
 
     async function exportExcel() {
         setExporting(true); setError('');
@@ -79,9 +81,21 @@ export default function BankStatementTable() {
         </div>)}
       </div>
 
-      {closing.length > 0 && <div className="flex flex-wrap gap-2 text-[11px]" aria-label="Closing balance by bank">
-        {closing.map(c => <span key={c.bank} className="bg-white border border-[#e0ddd4] rounded-full px-3 py-1 text-gray-600">{c.bank} closing balance <strong className={c.balance < 0 ? 'text-red-700' : 'text-gray-900'}>₹{money(c.balance)}</strong> <span className="text-gray-400">· {dateLabel(c.date)}</span></span>)}
-      </div>}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2" aria-label="Opening and closing balances for five banks">
+        {BANKS.map(bank => {
+          const item = closing.find(c => String(c.bank || '').toUpperCase() === bank || (bank === 'YES BANK' && String(c.bank || '').toUpperCase() === 'YES'));
+          const opening = !!showOpening[bank];
+          const amount = item ? (opening ? item.opening : item.balance) : null;
+          return <button key={bank} type="button" onClick={() => setShowOpening(v => ({ ...v, [bank]: !v[bank] }))}
+            aria-pressed={opening} title="Click to switch between closing and opening balance"
+            className={`min-h-[82px] rounded-xl border px-3 py-2.5 text-left transition ${opening ? 'border-blue-300 bg-blue-50' : 'border-[#e0ddd4] bg-white hover:border-blue-200'}`}>
+            <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">{bank}</span>
+            <span className="mt-1 block text-[9px] font-semibold text-slate-400">{opening ? 'Opening balance' : 'Closing balance'}</span>
+            <strong className={`mt-0.5 block text-[15px] tabular-nums ${amount != null && amount < 0 ? 'text-red-700' : 'text-slate-900'}`}>{amount == null ? '—' : inr(amount)}</strong>
+            <span className="mt-1 block text-[9px] text-slate-400">{item?.date ? dateLabel(item.date) : 'No statement data'} · click to switch</span>
+          </button>;
+        })}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ActiveFilters table={table} />
         <div className="ml-auto flex items-center gap-2">

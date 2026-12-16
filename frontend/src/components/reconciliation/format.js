@@ -16,5 +16,5 @@ export async function responseError(response, fallback) {
   const payload = await response.json().catch(() => ({}));
   return new Error(payload.detail || payload.message || `${fallback} (${response.status})`);
 }
-export const METHOD_LABELS = { BEST: 'Best Case Matching', FIFO: 'FIFO', MANUAL: 'Manual' };
+export const METHOD_LABELS = { BEST: 'Best Case', FIFO: 'FIFO', MANUAL: 'Manual' };
 export const methodText = row => (row.matchMethod ? `${METHOD_LABELS[row.matchMethod] || row.matchMethod}${row.matchEdited ? ' · changed by hand' : ''}` : '');

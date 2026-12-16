@@ -468,18 +468,57 @@ def _entries_exist(db) -> bool:
     return bool(_one(db, "SELECT to_regclass('public.\"CollectionsCollectedEntry\"') IS NOT NULL AS ok")["ok"])
 
 
-def _ledger_series(db, user, start: date, end: date, today: date) -> dict[date, dict]:
-    """Due, Collected and Forecast for every day from start to end (inclusive)."""
+def _collection_source(value: str | None) -> str:
+    normalized = str(value or "OS").strip().upper().replace("-", "_").replace(" ", "_")
+    return "BANK_STATEMENTS" if normalized in {"BANK", "BANK_STATEMENT", "BANK_STATEMENTS", "STATEMENT", "STATEMENTS"} else "OS"
+
+
+def _bank_statement_collections(db, user, start: date, end: date) -> tuple[dict[date, float], set[date]]:
+    """Actual customer credits from eligible bank-statement receipts plus statement-covered days."""
+    receipt_exists = bool(_one(db, "SELECT to_regclass('recon.receipt') IS NOT NULL AS ok")["ok"])
+    line_exists = bool(_one(db, "SELECT to_regclass('recon.statement_line') IS NOT NULL AS ok")["ok"])
+    totals: dict[date, float] = {}
+    statement_days: set[date] = set()
+    if line_exists:
+        statement_days = {r["day"] for r in _rows(db, '''SELECT DISTINCT "lineDate" AS day
+            FROM recon.statement_line WHERE "lineDate" BETWEEN :start AND :end''', {"start": start, "end": end}) if r.get("day")}
+    if receipt_exists:
+        scope_r, params_r = _scope(db, user, "r")
+        rows = _rows(db, f'''SELECT r."receiptDate" AS day, COALESCE(SUM(r.amount),0) AS amount
+            FROM recon.receipt r
+            WHERE r."receiptDate" BETWEEN :start AND :end
+              AND r.excluded=false
+              AND r.status <> 'REJECTED'
+              AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED'
+              AND r."customerKey" IS NOT NULL
+              AND {scope_r}
+            GROUP BY r."receiptDate"''', {**params_r, "start": start, "end": end})
+        totals = {r["day"]: _num(r["amount"]) for r in rows if r.get("day")}
+    if not statement_days:
+        statement_days = set(totals)
+    return totals, statement_days
+
+
+def _ledger_series(db, user, start: date, end: date, today: date, collection_source: str = "OS") -> dict[date, dict]:
+    """Due, Collected and Forecast for every day; collected may come from OS history or bank statements."""
     days = [start + timedelta(n) for n in range((end - start).days + 1)]
     empty = {d: {"due": None, "dueFrom": None, "collected": None, "forecast": None, "forecastFrom": None} for d in days}
-    if not table_exists(db):
+    source = _collection_source(collection_source)
+    has_ledger = table_exists(db)
+    if source == "BANK_STATEMENTS":
+        bank_totals, statement_days = _bank_statement_collections(db, user, start, end)
+        for d in days:
+            if d in statement_days:
+                empty[d]["collected"] = bank_totals.get(d, 0.0)
+        if not has_ledger:
+            return empty
+    elif not has_ledger:
         return empty
 
     uploads = upload_days(db)
     upload_set = set(uploads)
     latest_known = max((u for u in uploads if u <= today), default=None)
 
-    # Due source: the upload dated d, or the latest upload for future days.
     due_source = {}
     for d in days:
         if d in upload_set:
@@ -487,7 +526,6 @@ def _ledger_series(db, user, start: date, end: date, today: date) -> dict[date, 
         elif d > today and latest_known:
             due_source[d] = latest_known
 
-    # Forecast source: the latest upload strictly before d.
     forecast_source = {}
     for d in days:
         index = bisect.bisect_left(uploads, d)
@@ -503,10 +541,9 @@ def _ledger_series(db, user, start: date, end: date, today: date) -> dict[date, 
                 GROUP BY 1,2''', {**params_l, "srcs": sources, "start": start, "end": end}):
             due_totals[(r["src"], r["due_on"])] = _num(r["amount"])
 
-    # Collected is read from frozen entries only (never recomputed from later uploads).
     scope_e, params_e = _scope(db, user, "e")
     collected_totals, manual_days = {}, set()
-    if _entries_exist(db):
+    if source == "OS" and _entries_exist(db):
         for r in _rows(db, f'''SELECT e."asOn" AS day, SUM(e.amount) AS amount,
                     COUNT(*) FILTER (WHERE e.kind='MANUAL') AS manual_n
                 FROM {ENTRIES} e WHERE e.kind IN ('UPLOAD','MANUAL') AND e."asOn" BETWEEN :start AND :end AND {scope_e}
@@ -519,9 +556,6 @@ def _ledger_series(db, user, start: date, end: date, today: date) -> dict[date, 
     fc_sources = sorted({s for s in forecast_source.values() if s})
     forecast_totals = {}
     if fc_sources:
-        # Each invoice is forecast once. Predicted on its due date plus delay; if that is already past on the
-        # upload date, it is predicted for the day after that upload, but only on the first upload where it is
-        # late. Later uploads do not forecast it again, so one balance is not counted every day.
         for r in _rows(db, f'''
                 WITH dd AS (SELECT DISTINCT "asOn" AS a FROM {LEDGER}), ud AS (SELECT a, LAG(a) OVER (ORDER BY a) AS prev FROM dd)
                 SELECT x.src, x.pdate, SUM(x.amount) AS amount FROM (
@@ -544,32 +578,29 @@ def _ledger_series(db, user, start: date, end: date, today: date) -> dict[date, 
                 GROUP BY 1,2''', {**params_l, "srcs": fc_sources, "start": start, "end": end, "baseline": include_baseline}):
             forecast_totals[(r["src"], r["pdate"])] = _num(r["amount"])
 
-    # An upload day with a previous upload has a (possibly zero) booked Collected; other days only if a
-    # manual payment was entered. Everything else is "no data" (None), not zero.
     collect_days = {u for i, u in enumerate(uploads) if i > 0 and start <= u <= end}
     result = {}
     for d in days:
         due_src = due_source.get(d)
         fc_src = forecast_source.get(d)
+        collected = empty[d]["collected"] if source == "BANK_STATEMENTS" else (
+            collected_totals.get(d, 0.0) if (d in collect_days or d in manual_days) else None)
         result[d] = {
             "due": due_totals.get((due_src, d), 0.0) if due_src else None,
             "dueFrom": due_src.isoformat() if due_src else None,
-            "collected": (collected_totals.get(d, 0.0) if (d in collect_days or d in manual_days) else None),
+            "collected": collected,
             "forecast": forecast_totals.get((fc_src, d), 0.0) if fc_src else None,
             "forecastFrom": fc_src.isoformat() if fc_src else None,
         }
     return result
 
-
-def daily_series(db, user, start: date, end: date, today: date) -> dict[date, dict]:
-    """Due, Collected and Forecast per day, all from frozen upload history.
-
-    Days with no upload / no booked collection are None (no data). Nothing is estimated or rebuilt.
-    """
-    series = _ledger_series(db, user, start, end, today)
+def daily_series(db, user, start: date, end: date, today: date, collection_source: str = "OS") -> dict[date, dict]:
+    """Daily due / forecast from OS uploads, with collections sourced from OS or bank credits."""
+    source = _collection_source(collection_source)
+    series = _ledger_series(db, user, start, end, today, source)
     for v in series.values():
         v["dueEstimated"] = False
-        v["collectedFrom"] = "uploads" if v["collected"] is not None else None
+        v["collectedFrom"] = ("bank_statements" if source == "BANK_STATEMENTS" else "uploads") if v["collected"] is not None else None
         v["collected"] = round(v["collected"], 2) if v["collected"] is not None else None
         v["savedForecast"] = None
         v["savedRunDate"] = None
@@ -650,11 +681,11 @@ def latest_upload_summary(db, user, today: date) -> dict:
     }
 
 
-def daily_calendar(db, user, year: int, month: int, settings: dict, today: date) -> dict:
+def daily_calendar(db, user, year: int, month: int, settings: dict, today: date, collection_source: str = "OS") -> dict:
     """Shape used by the Daily tab. Field names are unchanged from the previous engine."""
     start = date(year, month, 1)
     end = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
-    series = daily_series(db, user, start, end, today)
+    series = daily_series(db, user, start, end, today, collection_source)
     summary = latest_upload_summary(db, user, today)
     excel_row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1', {"key": EXCEL_SETTING})
     excel_payload = _json(excel_row.get("value") if excel_row else None, {}) or {}
@@ -700,12 +731,13 @@ def daily_calendar(db, user, year: int, month: int, settings: dict, today: date)
         "amountWithUnverifiedDelay": round(summary["amountWithUnverifiedDelay"]),
         "defaultDelayDays": summary["defaultDelayDays"],
         "paymentPatternSource": f"Customer Average Payment Days Excel matched to a unique database customer by normalized full name (no fuzzy matching); conflicting Excel duplicates or ambiguous database names use the {DEFAULT_DELAY_DAYS}-day fallback. Each upload freezes the delay used for that upload.",
-        "historicalFallback": "Due uses the matching outstanding upload (latest upload for future dates), with invoice/payment estimates for historical dates without uploads. Collected uses outstanding reductions on upload dates; recorded snapshot-inferred payments and approved bank receipts may fill historical gaps. Forecast uses the latest upload before each day, so stamped delay assumptions remain fixed.",
+        "historicalFallback": "Due and Forecast always use Outstanding (OS) upload history. Collected uses the selected source: frozen upload reductions / manual payments from OS, or eligible customer credits from bank statements.",
+        "collectionSource": _collection_source(collection_source),
     }
     return {"days": days, "settings": settings, "meta": meta}
 
 
-def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
+def forecast_detail_for_day(db, user, day: date, today: date, collection_source: str = "OS") -> dict:
     """Invoice-wise forecast behind one calendar day, with the same source the calendar uses."""
     lines: list[dict] = []
     source = None
@@ -778,26 +810,42 @@ def forecast_detail_for_day(db, user, day: date, today: date) -> dict:
                               "outstanding": round(_num(r["amount"])),
                               "basis": "Outstanding at the daily upload"})
 
-    # Collected: frozen entries booked for this day (upload reductions and manual payments).
-    if _entries_exist(db):
-        scope_e, params_e = _scope(db, user, "e")
-        for r in _rows(db, f'''SELECT e.kind, e."customerName" AS cname, e."invoiceNumber" AS num, e."dueDate" AS due,
-                    e.amount, e.note
-                FROM {ENTRIES} e WHERE e."asOn"=:day AND e.kind IN ('UPLOAD','MANUAL') AND {scope_e}
-                ORDER BY e.amount DESC, e."customerName", e."invoiceNumber"''', {**params_e, "day": day}):
-            collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
-                                    "dueDate": r["due"].isoformat() if r["due"] else None,
-                                    "outstanding": round(_num(r["amount"])),
-                                    "basis": "Manual payment entry" if r["kind"] == "MANUAL" else "Reduction between outstanding uploads"})
-        if collected_lines:
-            kinds = {l["basis"] for l in collected_lines}
-            collected_source = "Frozen upload reductions" + (" + manual payments" if "Manual payment entry" in kinds else "") \
-                if "Reduction between outstanding uploads" in kinds else "Manual payments"
-        quarantined = [r for r in quarantined_entries(db, user, 500) if r["asOn"] == day.isoformat()]
-    else:
+    selected_collection_source = _collection_source(collection_source)
+    if selected_collection_source == "BANK_STATEMENTS":
+        receipt_exists = bool(_one(db, "SELECT to_regclass('recon.receipt') IS NOT NULL AS ok")["ok"])
+        if receipt_exists:
+            scope_r, params_r = _scope(db, user, "r")
+            for r in _rows(db, f'''SELECT r."customerName" AS cname, r.amount, r.utr, r.bank, r.particulars
+                    FROM recon.receipt r WHERE r."receiptDate"=:day AND r.excluded=false
+                      AND r.status <> 'REJECTED' AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED'
+                      AND r."customerKey" IS NOT NULL AND {scope_r}
+                    ORDER BY r.amount DESC, r."customerName"''', {**params_r, "day": day}):
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": None, "dueDate": None,
+                                        "outstanding": round(_num(r["amount"])), "utr": r["utr"], "bank": r["bank"],
+                                        "basis": "Customer credit in bank statement", "narration": r["particulars"]})
+            if collected_lines:
+                collected_source = "Bank statement credits"
         quarantined = []
+    else:
+        if _entries_exist(db):
+            scope_e, params_e = _scope(db, user, "e")
+            for r in _rows(db, f'''SELECT e.kind, e."customerName" AS cname, e."invoiceNumber" AS num, e."dueDate" AS due,
+                        e.amount, e.note
+                    FROM {ENTRIES} e WHERE e."asOn"=:day AND e.kind IN ('UPLOAD','MANUAL') AND {scope_e}
+                    ORDER BY e.amount DESC, e."customerName", e."invoiceNumber"''', {**params_e, "day": day}):
+                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
+                                        "dueDate": r["due"].isoformat() if r["due"] else None,
+                                        "outstanding": round(_num(r["amount"])),
+                                        "basis": "Manual payment entry" if r["kind"] == "MANUAL" else "Reduction between outstanding uploads"})
+            if collected_lines:
+                kinds = {l["basis"] for l in collected_lines}
+                collected_source = "Frozen upload reductions" + (" + manual payments" if "Manual payment entry" in kinds else "") \
+                    if "Reduction between outstanding uploads" in kinds else "Manual payments"
+            quarantined = [r for r in quarantined_entries(db, user, 500) if r["asOn"] == day.isoformat()]
+        else:
+            quarantined = []
 
-    daily_value = daily_series(db, user, day, day, today).get(day, {})
+    daily_value = daily_series(db, user, day, day, today, selected_collection_source).get(day, {})
     due_total = round(daily_value["due"]) if daily_value.get("due") is not None else 0
     collected_total = round(daily_value["collected"]) if daily_value.get("collected") is not None else 0
     forecast_total = round(sum(x["outstanding"] for x in lines))

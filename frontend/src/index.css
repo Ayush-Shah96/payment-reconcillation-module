@@ -2463,3 +2463,8 @@ th.is-num .col-head { justify-content: flex-end; }
 .col-active button { padding: 3px 9px; border: 1px solid #C9D6EC; border-radius: 999px; background: #EDF3FB; color: #203B68; cursor: pointer; }
 .col-active .col-active-clear { background: #fff; border-color: #c5c2ae; color: #374151; font-weight: 700; }
 @media (min-width: 900px) { .recon-kpi-grid.recon-kpi-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
+/* Payments invoice mapper is now an invoice-only dialog; the consolidated Accounts email is a final inbox action. */
+.recon-invoice-only-modal { width: min(980px, 96vw); height: auto; max-height: 92vh; }
+.recon-invoice-only-modal > .recon-voucher-pane { min-height: 0; max-height: calc(92vh - 92px); overflow-y: auto; }
+.recon-invoice-only-modal .recon-voucher-scroll { max-height: min(58vh, 620px); }

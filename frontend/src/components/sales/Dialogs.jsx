@@ -1,6 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { salesApi } from './api';
+import { apiFetch } from '@/lib/apiFetch';
+import { emlDraft } from '@/components/payments/voucher';
 import { PLACES, shortName, lineValue } from './util';
 
 export const DEFAULT_TEMPLATE = {
@@ -110,14 +112,34 @@ export function ReviewDialog({ offers, onConfirmed, onClose, onError }) {
   const sold = offers.filter((o) => o.sold);
   const offeredOnly = offers.filter((o) => !o.sold);
   const [busy, setBusy] = useState(false);
+  const [teamLeadEmail, setTeamLeadEmail] = useState('');
   const blanks = sold.flatMap((o) => o.lines.map((l, i) => ({ who: shortName(o.customer), i, missing: ['product', 'qty', 'rate', 'deliver', 'pay', 'freight'].filter((k) => l[k] === null || l[k] === '' || l[k] === undefined) }))).filter((x) => x.missing.length);
   const totalValue = sold.reduce((s, o) => s + o.value_crore, 0);
-  async function confirm() {
+  async function confirm(sendToLead = false) {
+    if (sendToLead && !teamLeadEmail.trim()) { onError('Enter the team lead email address first.'); return; }
     setBusy(true);
-    try { await salesApi('/day/confirm', { method: 'POST' }); onConfirmed(); } catch (e) { onError(e.message); } finally { setBusy(false); }
+    try {
+      await salesApi('/day/confirm', { method: 'POST' });
+      if (sendToLead) {
+        const report = sold.map((o, i) => `${i + 1}. ${o.customer}\n${o.lines.map(l => `  ${l.product} | ${l.qty} MT | ₹${l.rate}/kg | Dispatch: ${l.deliver} | Freight: ${l.freight || '—'} | Payment: ${l.pay || '—'} | Value: ${lineValue(l.qty, l.rate).toFixed(3)} Cr`).join('\n')}`).join('\n\n');
+        const body = `Dear Team Lead,\n\nI have reviewed and confirmed today's sales entries.\n\nDate: ${new Date().toLocaleDateString('en-IN')}\nSold customers: ${sold.length}\nTotal value: ${totalValue.toFixed(2)} Cr\n\n${report}\n\nRegards`;
+        const subject = `Sales day review - ${new Date().toLocaleDateString('en-IN')}`;
+        const html = `<h2>${subject}</h2><p>Dear Team Lead,</p><p>Date: ${new Date().toLocaleDateString('en-IN')} · Sold customers: ${sold.length} · Total value: ${totalValue.toFixed(2)} Cr</p>${sold.map(o => `<h3>${String(o.customer).replace(/[&<>]/g, '')}</h3><table border="1" cellpadding="6" cellspacing="0"><tr><th>Product</th><th>MT</th><th>Rate/kg</th><th>Dispatch</th><th>Freight</th><th>Payment</th><th>Value Cr</th></tr>${o.lines.map(l => `<tr><td>${String(l.product || '').replace(/[&<>]/g, '')}</td><td>${l.qty ?? ''}</td><td>${l.rate ?? ''}</td><td>${String(l.deliver || '').replace(/[&<>]/g, '')}</td><td>${String(l.freight || '').replace(/[&<>]/g, '')}</td><td>${String(l.pay || '').replace(/[&<>]/g, '')}</td><td>${lineValue(l.qty, l.rate).toFixed(3)}</td></tr>`).join('')}</table>`).join('<hr/>')}`;
+        const response = await apiFetch('/api/email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: teamLeadEmail.trim(), subject, text: body, html, automationType: 'EMAIL_SENT' }) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || 'Could not prepare the team lead email.');
+        if (result.provider !== 'smtp') {
+          const eml = emlDraft({ to: teamLeadEmail.trim(), subject, html, text: body });
+          const href = URL.createObjectURL(new Blob([eml], { type: 'message/rfc822' }));
+          const a = Object.assign(document.createElement('a'), { href, download: 'Sales_Day_Review.eml' });
+          document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(href);
+        }
+      }
+      onConfirmed();
+    } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
   return (
-    <Modal title="Save and review the day" onClose={onClose} width="max-w-4xl">
+    <Modal title="Review the Day" onClose={onClose} width="max-w-4xl">
       <p className="mb-3 text-sm text-[#4c5a71]">
         <b>{offers.length}</b> offered today, <b>{sold.length}</b> sold, value <b>{totalValue.toFixed(2)} Cr</b>.
       </p>
@@ -129,29 +151,36 @@ export function ReviewDialog({ offers, onConfirmed, onClose, onError }) {
       <div className="max-h-[55vh] overflow-auto rounded-[10px] border border-[#e4e9f1]">
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
-            <tr><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Status</th><th className="px-3 py-2 !text-left">Product</th><th className="px-3 py-2 text-right">MT</th><th className="px-3 py-2 text-right">₹/kg</th><th className="px-3 py-2 !text-left">Dispatch</th><th className="px-3 py-2 text-right">Value</th></tr>
+            <tr><th className="px-3 py-2 !text-left">Date</th><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Status</th><th className="px-3 py-2 !text-left">Product</th><th className="px-3 py-2 text-right">MT</th><th className="px-3 py-2 text-right">₹/kg</th><th className="px-3 py-2 !text-left">Dispatch</th><th className="px-3 py-2 !text-left">Freight</th><th className="px-3 py-2 !text-left">Payment</th><th className="px-3 py-2 !text-left">Notes</th><th className="px-3 py-2 text-right">Value</th></tr>
           </thead>
           <tbody className="divide-y divide-[#f0f2f6]">
             {[...sold, ...offeredOnly].map((o) => (
               o.lines.length ? o.lines.map((l, i) => (
                 <tr key={`${o.id}-${i}`}>
-                  {i === 0 && <><td rowSpan={o.lines.length} className="px-3 py-2">{shortName(o.customer)}</td><td rowSpan={o.lines.length} className="px-3 py-2 text-[#1f8a5b]">Sold</td></>}
+                  {i === 0 && <><td rowSpan={o.lines.length} className="px-3 py-2 whitespace-nowrap">{new Date().toLocaleDateString('en-IN')}</td><td rowSpan={o.lines.length} className="px-3 py-2">{shortName(o.customer)}</td><td rowSpan={o.lines.length} className="px-3 py-2 text-[#1f8a5b]">Sold</td></>}
                   <td className="px-3 py-2">{l.product || <span className="text-[#c0392b]">blank</span>}</td>
                   <td className="px-3 py-2 text-right">{l.qty ?? <span className="text-[#c0392b]">blank</span>}</td>
                   <td className="px-3 py-2 text-right">{l.rate ?? <span className="text-[#c0392b]">blank</span>}</td>
                   <td className="px-3 py-2">{l.deliver || <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2">{l.freight || <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2">{l.pay || <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2">{l.notes || '—'}</td>
                   <td className="px-3 py-2 text-right">{lineValue(l.qty, l.rate).toFixed(3)}</td>
                 </tr>
               )) : (
-                <tr key={o.id}><td className="px-3 py-2">{shortName(o.customer)}</td><td className="px-3 py-2 text-[#77839a]">Offered</td><td colSpan={5} /></tr>
+                <tr key={o.id}><td className="px-3 py-2">{new Date().toLocaleDateString('en-IN')}</td><td className="px-3 py-2">{shortName(o.customer)}</td><td className="px-3 py-2 text-[#77839a]">Offered</td><td colSpan={8} /></tr>
               )
             ))}
           </tbody>
         </table>
       </div>
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
+      <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+        <label className={labelCls}>Team lead email<input className={inputCls} type="email" value={teamLeadEmail} onChange={e => setTeamLeadEmail(e.target.value)} placeholder="teamlead@company.com" /></label>
         <button className={btnGhost} onClick={onClose}>Back to my list</button>
-        <button className={btnPrimary} disabled={busy || offers.length === 0} onClick={confirm}>{busy ? 'Saving…' : 'Confirm and save'}</button>
+        <div className="flex flex-wrap gap-2">
+          <button className={btnGhost} disabled={busy || offers.length === 0} onClick={() => confirm(false)}>{busy ? 'Saving…' : 'Save review'}</button>
+          <button className={btnPrimary} disabled={busy || !sold.length} onClick={() => confirm(true)}>{busy ? 'Saving…' : 'Confirm & send to team lead'}</button>
+        </div>
       </div>
     </Modal>
   );
