@@ -14,7 +14,7 @@ TAB_ACCESS_ITEMS = (
     {"key": "credit-limit", "label": "Credit Limit", "path": "/credit-limit"},
     {"key": "upload", "label": "Master Data", "path": "/upload"},
     {"key": "settings", "label": "Settings", "path": "/settings"},
-    {"key": "sales", "label": "Sales Tracker", "path": "/sales"},
+    {"key": "sales", "label": "Offers", "path": "/sales"},
 )
 TAB_ACCESS_KEYS = tuple(item["key"] for item in TAB_ACCESS_ITEMS)
 TAB_ACCESS_SETTING_PREFIX = "user_tab_access:"

@@ -10,14 +10,18 @@ records an allocation there and never changes the system's Invoice, Payment or C
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
+import threading
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -26,11 +30,12 @@ from config.settings import settings as app_settings
 # Only the login (who is calling) and the database connection come from the shared application.
 from apps.legacy_api.common import _require_user, get_db
 from apps.reconciliation import banks as bankparse, matching, balances, collected, ledger
+from apps.reconciliation import parties as party_rules
 from apps.reconciliation.namematch import loose_key
 from apps.reconciliation.parser import parse_statement_rows, name_key, match_customer, extract_company, invoice_refs, dedupe_key
 from apps.reconciliation.consolidated import build_consolidated_workbook, build_statement_workbook, utr_or_remark
 from apps.reconciliation.cache import bump_version, cached_read
-from apps.reconciliation.store import (TABLE, ALLOCATION, LINE, table_exists, load_rules, save_rules, remember_own_names, audit as _audit,
+from apps.reconciliation.store import (TABLE, ALLOCATION, LINE, CHEQUE, table_exists, load_rules, save_rules, remember_own_names, audit as _audit,
                                        new_id as _id, load_aliases, save_alias, load_statement_range, save_statement_range, one_of as _one, rows_of as _rows, num as _num)
 
 router = APIRouter(tags=['Reconciliation'])
@@ -115,8 +120,9 @@ def _candidates(open_invoices: list[dict], refs: list[str], amount: float) -> li
 
 def _customer_context(db):
     """Customers and their salesman, read (read-only) from the system's Customer / Invoice data."""
-    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"]), "_open": bool(r["has_open"])} for r in _rows(db, '''SELECT c.id, c.name,
-            EXISTS (SELECT 1 FROM public."Invoice" i WHERE i."customerId"=c.id AND i."isPaid"=false) AS has_open FROM public."Customer" c''')]
+    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"]), "_open": bool(r["open_n"]), "_count": int(r["open_n"])} for r in _rows(db, '''SELECT c.id, c.name,
+            COALESCE(o.n, 0) AS open_n FROM public."Customer" c
+            LEFT JOIN (SELECT "customerId", COUNT(*) AS n FROM public."Invoice" WHERE "isPaid"=false GROUP BY "customerId") o ON o."customerId" = c.id''')]
     index: dict = {}
     for c in customers:
         index.setdefault(c["_key"], []).append(c)
@@ -156,7 +162,80 @@ def _insert_receipts(db, user, batch, items):
 # ---------------------------------------------------------------------------------------------
 # Matching helpers (invoices are the system's, read-only)
 # ---------------------------------------------------------------------------------------------
-def _rematch_unmatched(db) -> int:
+# Name matching costs about 0.1 s per credit, and credits nobody can match stay unmatched, so without a memory every page load
+# would redo it for all of them. The answer only changes when the customers, their open-invoice counts, the saved aliases or the
+# party rules change, so it is remembered per worker until one of those does.
+_IDENTIFY_MEMO: dict = {"sig": None, "hits": {}}
+_IDENTIFY_MEMO_MAX = 20000
+
+
+def _identify_signature(customers, aliases, parties) -> str:
+    raw = json.dumps([[(c["id"], c["name"], c.get("_count", 0)) for c in customers], sorted((str(k), str(v)) for k, v in (aliases or {}).items()), parties],
+                     sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _identify_remembered(company, particulars, customers, index, aliases, parties, signature=None) -> dict | None:
+    signature = signature or _identify_signature(customers, aliases, parties)
+    if _IDENTIFY_MEMO["sig"] != signature or len(_IDENTIFY_MEMO["hits"]) > _IDENTIFY_MEMO_MAX:
+        _IDENTIFY_MEMO["sig"], _IDENTIFY_MEMO["hits"] = signature, {}
+    key = (company, particulars)
+    if key not in _IDENTIFY_MEMO["hits"]:
+        _IDENTIFY_MEMO["hits"][key] = _identify(company, particulars, customers, index, aliases, parties)
+    return _IDENTIFY_MEMO["hits"][key]
+
+
+def _identify(company, particulars, customers, index, aliases, parties) -> dict | None:
+    """The customer of one credit: finance programme code, then the name rules, then a second pass over the customer list.
+
+    A name that differs from the matched customer in its leading initials ("B S Innovative" against "R R Innovative") is two
+    businesses, so it is not matched, unless a person linked that name to the customer by hand."""
+    programme = party_rules.programme_of(particulars, parties)
+    if programme and programme["assign"]:
+        owner = next((c for c in customers if c["name"].casefold() == programme["customer"].casefold()), None)
+        if owner:
+            return {**owner, "_matchMethod": "finance_code"}
+    hit = match_customer(company, customers, index, aliases=aliases, narration=particulars)
+    if not hit:
+        hit, _names = party_rules.match_by_list(particulars, company, customers)
+        hit = {**hit, "_matchMethod": "customer_list"} if hit else None
+    if hit and hit.get("_matchMethod") != "assigned_before":
+        theirs, ours = party_rules.initials(company or ""), party_rules.initials(hit.get("name") or "")
+        if theirs and ours and theirs != ours:
+            return None
+    return hit
+
+
+_log = logging.getLogger(__name__)
+_REMATCH_RUNNING = threading.Lock()
+
+
+def _rematch_in_background() -> bool:
+    """Start the re-match of unmatched credits on its own thread (one at a time) and return at once.
+
+    Matching names against every customer takes ~0.1 s per credit that nobody can match, so for thousands of such credits it ran for
+    minutes inside the page request and the page sat on "Loading". The page now answers with what is already matched; credits
+    matched by the pass are saved in batches and show on the next refresh."""
+    if not _REMATCH_RUNNING.acquire(blocking=False):
+        return False
+
+    def work():
+        try:
+            from infrastructure.database.session import SessionLocal
+            with SessionLocal() as session:
+                party_rules.sweep(session)          # loans / promoters / own transfers among credits already stored
+                session.commit()
+                _rematch_unmatched(session, commit_every=100)
+                session.commit()
+        except Exception:                                   # a failed pass must never affect a page; it is tried again later
+            _log.exception("Background re-match of unmatched credits failed")
+        finally:
+            _REMATCH_RUNNING.release()
+    threading.Thread(target=work, name="rematch-unmatched", daemon=True).start()
+    return True
+
+
+def _rematch_unmatched(db, commit_every: int | None = None) -> int:
     """Give receipts with no customer yet another go against the current invoice list (name match, then invoice number)."""
     pending = _rows(db, f'''SELECT id, "companyName" AS company, "invoiceRefs" AS refs, particulars FROM {TABLE}
             WHERE "customerKey" IS NULL AND excluded=false AND status='PENDING' ''')
@@ -172,12 +251,25 @@ def _rematch_unmatched(db) -> int:
             by_number.setdefault(str(r["n"]).upper(), set()).add(str(r["ck"]))
     names = {c["id"]: c["name"] for c in customers}
     aliases = load_aliases(db)
+    parties = party_rules.load_parties(db)
+    signature = _identify_signature(customers, aliases, parties)
     cache: dict[str, dict | None] = {}
     updates = []
+    saved = 0
+
+    def flush():
+        nonlocal updates, saved
+        if updates:
+            db.execute(text(f'''UPDATE {TABLE} SET "customerKey"=:ck, "customerName"=:cname, salesman=:sm WHERE id=:id AND "customerKey" IS NULL'''), updates)
+            saved += len(updates)
+            updates = []
+            if commit_every:
+                db.commit()
+
     for r in pending:
         found_by = (r["company"], r["particulars"])
         if found_by not in cache:
-            cache[found_by] = match_customer(r["company"], customers, index, aliases=aliases, narration=r["particulars"])
+            cache[found_by] = _identify_remembered(r["company"], r["particulars"], customers, index, aliases, parties, signature)
         hit = cache[found_by]
         customer_id = hit["id"] if hit else None
         owners = {c for ref in (r["refs"] or "").split(",") if ref for c in by_number.get(ref.upper(), ())}
@@ -189,9 +281,10 @@ def _rematch_unmatched(db) -> int:
             customer_id = next(iter(owners)) if len(owners) == 1 else None
         if customer_id:
             updates.append({"id": r["id"], "ck": customer_id, "cname": names.get(customer_id), "sm": salesman_by_customer.get(customer_id)})
-    if updates:
-        db.execute(text(f'''UPDATE {TABLE} SET "customerKey"=:ck, "customerName"=:cname, salesman=:sm WHERE id=:id AND "customerKey" IS NULL'''), updates)
-    return len(updates)
+            if commit_every and len(updates) >= commit_every:
+                flush()
+    flush()
+    return saved
 
 
 # ---------------------------------------------------------------------------------------------
@@ -272,12 +365,12 @@ def _mark_internal_by_utr(db, items) -> int:
     utrs = sorted({i["utr"].upper() for i in items if i.get("utr") and len(i["utr"]) >= INTERNAL_MIN_UTR and not i["excluded"]})
     if not utrs:
         return 0
-    debit_bank: dict[str, str] = {}
-    for r in _rows(db, f"SELECT upper(utr) AS u, bank FROM {LINE} WHERE direction='DR' AND upper(utr) = ANY(:u) ORDER BY seq", {"u": utrs}):
-        debit_bank.setdefault(r["u"], r["bank"])
+    debit_bank: dict[tuple, str] = {}     # (reference, amount): banks reuse short internal references on unrelated lines
+    for r in _rows(db, f"SELECT upper(utr) AS u, withdrawal AS w, bank FROM {LINE} WHERE direction='DR' AND upper(utr) = ANY(:u) ORDER BY seq", {"u": utrs}):
+        debit_bank.setdefault((r["u"], r["w"]), r["bank"])
     marked = 0
     for i in items:
-        bank = None if i["excluded"] or not i.get("utr") else debit_bank.get(i["utr"].upper())
+        bank = None if i["excluded"] or not i.get("utr") else debit_bank.get((i["utr"].upper(), i["amount"]))
         if bank:
             i["excluded"], i["excludeReason"] = True, f"{INTERNAL_PREFIX} - UTR {i['utr']} also debited in {bank}"
             marked += 1
@@ -286,16 +379,15 @@ def _mark_internal_by_utr(db, items) -> int:
 
 def _mark_internal_by_outside_debits(items, debits, own_names) -> int:
     """The same two internal-transfer checks against debits that the chosen dates left out of the stored statement lines."""
-    by_utr = {d["utr"].upper(): d["bank"] for d in debits if d.get("utr") and len(d["utr"]) >= INTERNAL_MIN_UTR}
-    own = [" ".join(n.upper().split()) for n in own_names if n]
+    by_utr = {(d["utr"].upper(), d["withdrawal"]): d["bank"] for d in debits if d.get("utr") and len(d["utr"]) >= INTERNAL_MIN_UTR}
     marked = 0
     for i in items:
         if i["excluded"]:
             continue
-        bank = by_utr.get((i.get("utr") or "").upper())
+        bank = by_utr.get(((i.get("utr") or "").upper(), i["amount"]))
         if bank:
             i["excluded"], i["excludeReason"] = True, f"{INTERNAL_PREFIX} - UTR {i['utr']} also debited in {bank}"
-        elif any(n in " ".join(i["particulars"].upper().split()) for n in own):
+        elif party_rules.sent_by_us(i["particulars"], list(own_names) + party_rules.DEFAULTS["ownNames"]):
             twin = next((d for d in debits if d["bank"] != i["bank"] and d["withdrawal"] == i["amount"] and abs((d["date"] - i["date"]).days) <= 1), None)
             if not twin:
                 continue
@@ -309,27 +401,26 @@ def _mark_internal_by_outside_debits(items, debits, own_names) -> int:
 def _flag_older_receipts_by_utr(db) -> int:
     """Debits uploaded AFTER a credit (another bank's statement came later) still catch that credit. Hand-made decisions are left alone."""
     result = db.execute(text(f'''UPDATE {TABLE} r SET excluded=true, "excludeReason"=:prefix || ' - UTR ' || r.utr || ' also debited in ' || d.bank
-            FROM (SELECT DISTINCT ON (upper(utr)) upper(utr) AS u, bank FROM {LINE}
-                  WHERE direction='DR' AND utr IS NOT NULL AND length(utr) >= :n ORDER BY upper(utr), seq) d
-            WHERE upper(r.utr) = d.u AND length(r.utr) >= :n AND r.excluded=false AND r.overridden=false
+            FROM (SELECT DISTINCT ON (upper(utr), withdrawal) upper(utr) AS u, withdrawal AS w, bank FROM {LINE}
+                  WHERE direction='DR' AND utr IS NOT NULL AND length(utr) >= :n ORDER BY upper(utr), withdrawal, seq) d
+            WHERE upper(r.utr) = d.u AND r.amount = d.w AND length(r.utr) >= :n AND r.excluded=false AND r.overridden=false
               AND r.status='PENDING' AND r."allocatedInvoiceId" IS NULL'''), {"prefix": INTERNAL_PREFIX, "n": INTERNAL_MIN_UTR})
     return int(result.rowcount or 0)
 
 
 def _flag_internal_by_amount(db, own_names) -> int:
-    """A credit that names our own company as the sender, and whose exact amount left ANOTHER of our bank accounts the same day
-    (or the day before / after), is money moved between our own accounts. Needed when the two legs print different references
-    (e.g. RBL "RATNH26341853819" debit vs YES "RATNR52026120700853819" credit). Hand-made decisions are left alone."""
-    patterns = sorted({"%" + " ".join(n.lower().split()).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for n in own_names if n})
-    if not patterns:
-        return 0
+    """A credit that WE sent, and whose exact amount left ANOTHER of our bank accounts the same day (or the day before /
+    after), is money moved between our own accounts. Used to give the matching debit in the reason. Our name appearing as
+    the receiver does not count: every customer credit names us. Hand-made decisions are left alone."""
     match = f'''SELECT d.bank || ' debit on ' || to_char(d."lineDate", 'DD Mon') FROM {LINE} d
             WHERE d.direction='DR' AND d.withdrawal = r.amount AND d.bank <> r.bank AND abs(d."lineDate" - r."receiptDate") <= 1 LIMIT 1'''
-    result = db.execute(text(f'''UPDATE {TABLE} r SET excluded=true, "excludeReason"=:prefix || ' - same amount, ' || ({match})
-            WHERE r.excluded=false AND r.overridden=false AND r.status='PENDING' AND r."allocatedInvoiceId" IS NULL
-              AND regexp_replace(lower(r.particulars), '\\s+', ' ', 'g') LIKE ANY(:pats) AND EXISTS ({match})'''),
-                       {"prefix": INTERNAL_PREFIX, "pats": patterns})
-    return int(result.rowcount or 0)
+    rows = _rows(db, f'''SELECT r.id, r.particulars, ({match}) AS twin FROM {TABLE} r
+            WHERE r.excluded=false AND r.overridden=false AND r.status='PENDING' AND r."allocatedInvoiceId" IS NULL AND EXISTS ({match})''')
+    names = list(own_names) + party_rules.load_parties(db)["ownNames"]
+    updates = [{"id": r["id"], "reason": f"{INTERNAL_PREFIX} - same amount, {r['twin']}"} for r in rows if party_rules.sent_by_us(r["particulars"], names)]
+    if updates:
+        db.execute(text(f'UPDATE {TABLE} SET excluded=true, "excludeReason"=:reason WHERE id=:id'), updates)
+    return len(updates)
 
 
 @router.post("/reconciliation/upload/statements")
@@ -418,6 +509,8 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     occurrence: dict[str, int] = {}
     match_cache: dict[str, dict | None] = {}
     aliases = load_aliases(db)
+    parties = party_rules.load_parties(db)
+    signature = _identify_signature(customers, aliases, parties)
     items = []
     for credit in credits:
         particulars = credit["particulars"]
@@ -430,8 +523,14 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
         if not reason:
             found_by = (company, particulars)
             if found_by not in match_cache:
-                match_cache[found_by] = match_customer(company, customers, index, aliases=aliases, narration=particulars)
+                match_cache[found_by] = _identify_remembered(company, particulars, customers, index, aliases, parties, signature)
             customer = match_cache[found_by]
+            # Loans, promoters' own money (Shaurya, Aashil, Apurva) and money we sent ourselves are not collections - unless an
+            # administrator assigned that name to a customer by hand, which outranks the automatic rules.
+            if not (customer and customer.get("_matchMethod") == "assigned_before"):
+                reason = party_rules.not_a_collection(particulars, parties)
+                if reason:
+                    customer = None
         items.append({**credit, "excluded": bool(reason), "excludeReason": reason, "type": kind, "company": company, "refs": refs,
                       "key": hashlib.sha1(f"{base}#{occurrence[base]}".encode()).hexdigest(),
                       "customerId": customer["id"] if customer else None})
@@ -464,6 +563,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     if outside:
         internal_now += _mark_internal_by_outside_debits(items, every_debit, remember_own_names(db, holders))
     save_statement_range(db, start, end)
+    party_rules.sweep(db)
     existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {TABLE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [i["key"] for i in items]})} if items else set()
     new_items = [i for i in items if i["key"] not in existing]
     if new_items:
@@ -750,8 +850,13 @@ def _open_invoices(db, customer_ids, marked_numbers):
 @router.get("/reconciliation/daily")
 @cached_read("daily")
 def reconciliation_daily(request_date: str | None = None, start: str | None = None, end: str | None = None,
+                         suggestions: bool = False, page: int = Query(1, ge=1), page_size: int | None = Query(None, ge=1, le=2000, alias="pageSize"), offset: int | None = Query(None, ge=0),
                          db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Credits for ONE day (request_date), a date range (start / end), or - with none of them - every uploaded date."""
+    """Credits for ONE day (request_date), a date range (start / end), or - with none of them - every uploaded date.
+
+    With pageSize the credits come a page at a time, newest first (response: totalRows, page, totalPages) so a screen can show the first
+    page at once and fetch the rest in the background. Without it, every credit is returned as before."""
+    clock = {"start": time.perf_counter()}
     names = _visible_salesman_names(user)
     scope_sql, scope_params = _scope(names)
     if not table_exists(db):
@@ -776,19 +881,22 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             r."statementType" AS statement_type, r."decidedByName" AS decided_by, r."decidedAt" AS decided_at, r."sourceFile" AS source_file,
             r."allocatedInvoiceNumber" AS alloc_no, r."allocatedAmount" AS alloc_amount, r."allocatedInvoiceId" AS alloc_id,
             r.utr, r."receiptType" AS rtype, r."salespersonStatus" AS sp_status, r."salespersonByName" AS sp_by, r."salespersonAt" AS sp_at,
-            r."matchMethod" AS match_method, r."matchEdited" AS match_edited
+            r."matchMethod" AS match_method, r."matchEdited" AS match_edited,
+            (SELECT c."chequeNo" FROM {CHEQUE} c WHERE c."receiptId" = r.id LIMIT 1) AS cheque_no
         FROM {TABLE} r
-        WHERE r."receiptDate" BETWEEN :s AND :e AND r.excluded=false AND {scope_sql} ORDER BY r."receiptDate" DESC, r.amount DESC''',
-               {**scope_params, "s": d_start, "e": d_end})
+        WHERE r."receiptDate" BETWEEN :s AND :e AND r.excluded=false AND {scope_sql} ORDER BY r."receiptDate" DESC, r.amount DESC, r.id
+        {"LIMIT :lim OFFSET :off" if page_size else ""}''',
+               {**scope_params, "s": d_start, "e": d_end, **({"lim": page_size, "off": offset if offset is not None else (page - 1) * page_size} if page_size else {})})
+    if page_size:
+        total_rows = int(_one(db, f'''SELECT COUNT(*) AS n FROM {TABLE} r WHERE r."receiptDate" BETWEEN :s AND :e AND r.excluded=false AND {scope_sql}''',
+                              {**scope_params, "s": d_start, "e": d_end})["n"] or 0)
+    else:
+        total_rows = len(receipts)
 
-    # Receipts still without a customer get another go against the current invoice list.
-    if any(not r["customer_id"] for r in receipts) and _rematch_unmatched(db):
-        db.commit()
-        for r in _rows(db, f'SELECT id, "customerKey" AS ck, "customerName" AS cn, salesman FROM {TABLE} WHERE id = ANY(:ids)',
-                       {"ids": [x["id"] for x in receipts if not x["customer_id"]]}):
-            for x in receipts:
-                if x["id"] == r["id"] and r["ck"]:
-                    x["customer_id"], x["customer_name"], x["salesman"] = r["ck"], r["cn"], r["salesman"]
+    clock["credits"] = time.perf_counter()
+    # Receipts still without a customer get another go against the current invoice list - in the background, so the page is not held up.
+    if any(not r["customer_id"] for r in receipts):
+        _rematch_in_background()
 
     customer_ids = sorted({str(r["customer_id"]) for r in receipts if r["customer_id"]})
     alloc_by_receipt = _allocations_of(db, [r["id"] for r in receipts])
@@ -798,12 +906,24 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
     rows, totals = [], {"receipts": 0, "amount": 0.0, "approved": 0, "approvedAmount": 0.0,
                         "pending": 0, "pendingAmount": 0.0, "rejected": 0, "rejectedAmount": 0.0,
                         "spPending": 0, "spAccepted": 0, "spRejected": 0}
+    clock["invoices"] = time.perf_counter()
+    suggestion_memo: dict = {}
     for r in receipts:
         amount = _num(r["amount"])
         refs = [x for x in (r["refs"] or "").split(",") if x]
         cid = str(r["customer_id"]) if r["customer_id"] else None
         open_invoices = [i for i in open_by_customer.get(cid, []) if not i["isPaid"]] if cid else []
-        candidates = _candidates(open_invoices, refs, amount)
+        # The invoice suggestion is a search over combinations of the customer's open invoices (up to ~0.2 s for a customer with
+        # many), so thousands of pending receipts took minutes. No screen reads it from this list (the invoice popup asks for its own
+        # proposal), so it is only worked out when asked for with ?suggestions=true, and then only for receipts nobody has worked on;
+        # equal credits of one customer (same amount, same references) share one search.
+        if not suggestions or r["alloc_no"] or r["status"] != "PENDING":
+            candidates = []
+        else:
+            memo_key = (cid, round(amount, 2), tuple(refs))
+            if memo_key not in suggestion_memo:
+                suggestion_memo[memo_key] = _candidates(open_invoices, refs, amount)
+            candidates = suggestion_memo[memo_key]
         open_numbers = {i["invoiceNumber"].upper() for i in open_invoices}
         closed_refs = [x for x in refs if x.upper() not in open_numbers]
         status = r["status"]
@@ -850,11 +970,13 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             "allocationId": r["alloc_id"], "canDecide": can_edit, "canEdit": can_approve, "canApprove": can_approve,
             "decidedBy": r["decided_by"], "decidedAt": r["decided_at"].isoformat() if r["decided_at"] else None,
             "utr": r["utr"], "type": r["rtype"],
+            "chequeNo": r["cheque_no"], "isCheque": bool(r["cheque_no"]) or bool(matching.CHEQUE_NARRATION.search(r["particulars"] or "")),
             "salespersonStatus": sp, "salespersonBy": r["sp_by"], "salespersonAt": r["sp_at"].isoformat() if r["sp_at"] else None,
             "suggestedInvoice": ({"invoiceNumber": candidates[0]["invoiceNumber"], "reason": candidates[0]["reason"],
                                   "outstanding": candidates[0]["outstanding"]} if candidates and not r["alloc_no"] else None),
         })
 
+    clock["rows"] = time.perf_counter()
     # One group per customer (unmatched receipts group by company name), with that customer's invoices.
     groups: dict[str, dict] = {}
     for row in rows:
@@ -891,7 +1013,14 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
     group_list = sorted(groups.values(), key=lambda g: -g["amount"])
     for k in ("amount", "approvedAmount", "pendingAmount", "rejectedAmount"):
         totals[k] = round(totals[k], 2)
-    return {"date": target.isoformat(), "mode": "day" if single else "range", "start": None if d_start.year == 2000 else d_start.isoformat(),
+    clock["end"] = time.perf_counter()
+    if clock["end"] - clock["start"] > 2:      # leaves a trail in the log for the next "why is it slow"
+        _log.warning("Payments list took %.1fs: dates+credits %.1fs (%d credits), invoices %.1fs (%d customers), rows %.1fs, groups %.1fs",
+                     clock["end"] - clock["start"], clock["credits"] - clock["start"], len(receipts), clock["invoices"] - clock["credits"],
+                     len(customer_ids), clock["rows"] - clock["invoices"], clock["end"] - clock["rows"])
+    return {"totalRows": total_rows, "page": page if page_size else 1, "pageSize": page_size,
+            "totalPages": max(1, -(-total_rows // page_size)) if page_size else 1,
+            "date": target.isoformat(), "mode": "day" if single else "range", "start": None if d_start.year == 2000 else d_start.isoformat(),
             "end": None if d_end.year == 2100 else d_end.isoformat(), "dates": dates,
             "prevDate": nav["prev_d"].isoformat() if nav["prev_d"] else None,
             "nextDate": nav["next_d"].isoformat() if nav["next_d"] else None,
@@ -900,7 +1029,9 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
 
 def _receipt_for_mapping(db, user, receipt_id):
     _require_sales_side(user)
-    row = _one(db, f'''SELECT id, salesman, status, amount, "customerKey" AS ck, "allocatedInvoiceId" AS inv, "invoiceRefs" AS refs, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    row = _one(db, f'''SELECT id, salesman, status, amount, "customerKey" AS ck, "allocatedInvoiceId" AS inv, "invoiceRefs" AS refs, excluded,
+            particulars, "matchMethod" AS saved_method,
+            EXISTS (SELECT 1 FROM {CHEQUE} c WHERE c."receiptId" = {TABLE}.id) AS in_cheque_register FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row:
         raise HTTPException(404, "Receipt not found")
     if row["excluded"]:
@@ -915,6 +1046,11 @@ def _receipt_for_mapping(db, user, receipt_id):
     return row
 
 
+def _is_cheque(row) -> bool:
+    """A credit paid in by cheque: paired with a cheque register entry, or its narration says cheque / clearing."""
+    return bool(row.get("in_cheque_register")) or bool(matching.CHEQUE_NARRATION.search(str(row.get("particulars") or "")))
+
+
 def _mappable_invoices(db, customer_id, receipt_id) -> list[dict]:
     """The customer's open invoices as this receipt sees them (its own saved mapping is not deducted), oldest first."""
     sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex', where='i."customerId" = :cid AND i."isPaid"=false') + ' WHERE t.outstanding > 0.004'
@@ -925,21 +1061,73 @@ def _mappable_invoices(db, customer_id, receipt_id) -> list[dict]:
                                   for r in _rows(db, sql, {"cid": customer_id, "ex": receipt_id})])
 
 
+@router.post("/reconciliation/sales/receipts/auto")
+def automatic_choices(body: dict = Body(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The automatic Best Case / FIFO / Manual choice for the receipts shown on screen (the table asks for a screenful at a time).
+
+    Only receipts nobody has worked on get one: matched to a customer, pending, no invoices saved. Nothing is written. The search is
+    cut off after a few seconds; receipts it did not reach come back in ``later`` for the screen to ask again."""
+    if str(user.get("role") or "").upper() == "ACCOUNTS":
+        return {"results": {}, "later": []}
+    ids = [str(i) for i in (body.get("ids") or [])][:60]
+    if not ids:
+        return {"results": {}, "later": []}
+    rows = _rows(db, f'''SELECT r.id, r.salesman, r.amount, r."customerKey" AS ck, r."invoiceRefs" AS refs, r.particulars,
+            EXISTS (SELECT 1 FROM {CHEQUE} c WHERE c."receiptId" = r.id) AS in_cheque_register
+        FROM {TABLE} r WHERE r.id = ANY(:ids) AND r.excluded=false AND r.status='PENDING' AND r."customerKey" IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM {ALLOCATION} a WHERE a."receiptId" = r.id)''', {"ids": ids})
+    deadline = time.perf_counter() + 6
+    by_customer: dict[str, list[dict]] = {}
+    results, later = {}, []
+    for row in rows:
+        try:
+            _assert_scope(user, row["salesman"])
+        except HTTPException:
+            continue
+        if time.perf_counter() > deadline:
+            later.append(row["id"])
+            continue
+        ck = str(row["ck"])
+        if ck not in by_customer:
+            by_customer[ck] = _mappable_invoices(db, ck, "")
+        invoices = by_customer[ck]
+        choice = matching.auto_choose(invoices, _num(row["amount"]), refs=[x for x in (row.get("refs") or "").split(",") if x], cheque=_is_cheque(row))
+        picks = [{"invoiceNumber": number, "amount": round(value, 2)} for number, value in choice["picks"].items()]
+        results[row["id"]] = {"method": choice["method"], "decided": choice["decided"], "basis": choice["basis"], "count": len(picks),
+                              "total": round(sum(p["amount"] for p in picks), 2), "settled": choice["best"]["invoices"] if choice["method"] == "BEST" else choice["fifo"]["invoices"],
+                              "invoices": picks, "hasInvoices": bool(invoices)}
+    return {"results": results, "later": later}
+
+
 @router.get("/reconciliation/sales/receipts/{receipt_id}/proposal")
-def invoice_proposal(receipt_id: str, method: str = "MANUAL", db: Session = Depends(get_db), user=Depends(_require_user)):
+def invoice_proposal(receipt_id: str, method: str = "MANUAL", fresh: bool = False, db: Session = Depends(get_db), user=Depends(_require_user)):
     """What the invoice popup shows: the customer's open invoices with the amounts pre-filled by the chosen method.
-    BEST and FIFO propose afresh; MANUAL shows what is saved now. Nothing is written."""
+    BEST and FIFO propose afresh; MANUAL shows what is saved now. AUTO shows what is saved if anything is, and otherwise
+    chooses between Best Case and FIFO (whichever pays off more invoices) and says which it chose; when it cannot decide it
+    answers MANUAL with nothing selected. fresh=true makes AUTO ignore a saved selection. Nothing is written."""
     method = method.upper()
-    if method not in matching.METHODS:
-        raise HTTPException(400, "method must be BEST, FIFO or MANUAL")
+    if method not in matching.METHODS + ("AUTO",):
+        raise HTTPException(400, "method must be AUTO, BEST, FIFO or MANUAL")
     row = _receipt_for_mapping(db, user, receipt_id)
     invoices = _mappable_invoices(db, row["ck"], receipt_id)
     amount = _num(row["amount"])
-    if method == "MANUAL":
-        picked = {a["number"]: _num(a["amount"]) for a in _allocations_of(db, [receipt_id]).get(receipt_id, [])}
+    refs = [x for x in (row.get("refs") or "").split(",") if x]
+    cheque = _is_cheque(row)
+    saved = {a["number"]: _num(a["amount"]) for a in _allocations_of(db, [receipt_id]).get(receipt_id, [])}
+    extra: dict = {"cheque": cheque}
+    if method == "AUTO":
+        if saved and not fresh:      # fresh=true is the Auto-select button: choose again whatever is saved
+            method, picked = (row.get("saved_method") or "MANUAL"), saved
+            extra.update(saved=True, decided=True, basis="Saved invoice selection.")
+        else:
+            choice = matching.auto_choose(invoices, amount, refs=refs, cheque=cheque)
+            method, picked = choice["method"], choice["picks"]
+            extra.update(saved=False, decided=choice["decided"], basis=choice["basis"], best=choice["best"], fifo=choice["fifo"])
+    elif method == "MANUAL":
+        picked = saved
     else:
-        picked = matching.propose(method, invoices, amount, refs=[x for x in (row.get("refs") or "").split(",") if x])
-    return {"id": receipt_id, "method": method, "amount": amount, "selected": round(sum(picked.values()), 2),
+        picked = matching.propose(method, invoices, amount, refs=refs, cheque=cheque)
+    return {"id": receipt_id, "method": method, "amount": amount, "selected": round(sum(picked.values()), 2), **extra,
             "invoices": [{**i, "amount": picked.get(i["invoiceNumber"])} for i in invoices]}
 
 
@@ -953,7 +1141,7 @@ def map_invoices(receipt_id: str, body: dict, db: Session = Depends(get_db), use
         raise HTTPException(400, "method must be BEST, FIFO or MANUAL")
     # The proposal is worked out before saving, so an edited selection can be told apart from an accepted one.
     proposal = matching.propose(method, _mappable_invoices(db, row["ck"], receipt_id), _num(row["amount"]),
-                                 refs=[x for x in (row.get("refs") or "").split(",") if x]) if method in ("BEST", "FIFO") else None
+                                 refs=[x for x in (row.get("refs") or "").split(",") if x], cheque=_is_cheque(row)) if method in ("BEST", "FIFO") else None
     saved = _write_allocations(db, user, receipt_id, Decimal(str(row["amount"])), row["ck"], body.get("allocations") or [])
     edited = proposal is not None and {k.upper(): round(v, 2) for k, v in proposal.items()} != {a["invoiceNumber"].upper(): round(a["amount"], 2) for a in saved}
     db.execute(text(f'UPDATE {TABLE} SET "matchMethod"=:m, "matchEdited"=:e WHERE id=:id'),
@@ -1540,7 +1728,7 @@ def customer_collections(db: Session = Depends(get_db), user=Depends(_require_us
     """Date, UTR, customer, invoices, due, collected, bank and salesman from go-live, plus bank credits not yet matched (accounts)."""
     _require_accounts(user)
     if table_exists(db) and _rows(db, f'SELECT 1 AS x FROM {TABLE} WHERE "customerKey" IS NULL AND excluded=false AND status=\'PENDING\' LIMIT 1'):
-        _rematch_unmatched(db)
+        _rematch_in_background()
     return _collected(db, None)
 
 

@@ -306,6 +306,33 @@ def _recalc_customer_paid(db, customer_id: str):
                    {"paid": int(row["open"] or 0) == 0, "id": customer_id})
 
 
+@router.get("/upload/history")
+def upload_history(limit: int = 200, db=Depends(get_db), user=Depends(_require_user)):
+    """Every outstanding-invoice file uploaded: when, by whom, what was in it, and how the balance moved."""
+    limit = max(1, min(1000, limit))
+    rows = _rows(db, '''
+        SELECT s.id, s.filename, s."asOn" AS "asOn", s."uploadedAt" AS "uploadedAt", s."rowCount" AS "rowCount",
+               s."isActive" AS "isActive", u.name AS "uploadedBy",
+               COUNT(i.id) AS "invoices",
+               COUNT(i.id) FILTER (WHERE i."isPaid"=false) AS "openInvoices",
+               COUNT(DISTINCT i."customerId") AS "customers",
+               COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false), 0) AS "outstanding",
+               COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false AND i."dueDate"::date < s."asOn"::date), 0) AS "overdue"
+        FROM public."Snapshot" s
+        LEFT JOIN public."User" u ON u.id = s."uploadedById"
+        LEFT JOIN public."Invoice" i ON i."snapshotId" = s.id
+        GROUP BY s.id, u.name
+        ORDER BY s."uploadedAt" DESC
+        LIMIT :limit''', {"limit": limit})
+    # Change = this file's outstanding minus the previous file's (rows are newest first).
+    for r in rows:
+        r["outstanding"] = _num(r["outstanding"])
+        r["overdue"] = _num(r["overdue"])
+    for n, r in enumerate(rows):
+        r["change"] = round(r["outstanding"] - rows[n + 1]["outstanding"], 2) if n + 1 < len(rows) and rows[n + 1].get("outstanding") is not None else None
+    return {"uploads": rows}
+
+
 @router.post("/upload")
 def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
     # This endpoint performs synchronous SQLAlchemy work. Declaring it as a sync

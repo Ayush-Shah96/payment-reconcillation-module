@@ -6,6 +6,7 @@ Access model (enforced here, not only in the browser):
   super_admin  as admin, and also sees the real company average
 """
 import json
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Optional
 
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from infrastructure.database.session import get_db
 from apps.legacy_api.common import _require_user, _audit
 from . import rules as R
+from . import formats as F
 
 router = APIRouter(tags=["Sales tracker"])
 
@@ -136,6 +138,29 @@ def write_lines(db, oid, lines):
                     "d": l["deliver"], "pay": l["pay"], "f": l["freight"], "n": l["notes"]})
 
 
+def directory_contacts(db):
+    """To/CC/phone from Master data > Customer Directory, by customer name. Offers uses them when it has none of its own."""
+    try:
+        rows = db.execute(text('SELECT name, email1, phone, emails, "toMails" AS to_mails, "ccMails" AS cc_mails FROM public."Customer"')).mappings().all()
+    except Exception:
+        db.rollback()
+        return {}
+
+    def as_list(v):
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                v = [x for x in v.replace(";", ",").split(",")]
+        return [str(x).strip() for x in (v or []) if str(x).strip()]
+
+    out = {}
+    for x in rows:
+        to = as_list(x["to_mails"]) or as_list(x["emails"]) or as_list(x["email1"])
+        out[str(x["name"] or "").strip().lower()] = {"to": ", ".join(to), "cc": ", ".join(as_list(x["cc_mails"])), "phone": x["phone"]}
+    return out
+
+
 def customer_rows(db, r, uid, t, s):
     """Customers the viewer may see, with overdue flags already worked out on the server."""
     adm = is_admin(r["role"])
@@ -147,6 +172,7 @@ def customer_rows(db, r, uid, t, s):
                COALESCE((SELECT jsonb_agg(cp.product ORDER BY cp.product)
                          FROM sales_customer_product cp WHERE cp.customer_id=c.id), '[]'::jsonb) AS bought,
                (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id) AS last_offer,
+               (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id AND o.entry_date<:t) AS prev_offer,
                (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id
                   AND EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id)) AS last_sale,
                (SELECT max(m.meeting_date) FROM sales_meeting m WHERE m.customer_id=c.id) AS last_meeting,
@@ -155,9 +181,16 @@ def customer_rows(db, r, uid, t, s):
         WHERE c.active AND (:adm OR c.salesperson_id=:uid)
         ORDER BY c.name'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
     out = []
+    directory = directory_contacts(db)
     for x in rows:
         c = dict(x)
+        d = directory.get(str(c["name"] or "").strip().lower())
+        if d:
+            c["email_to"] = c.get("email_to") or d["to"]
+            c["email_cc"] = c.get("email_cc") or d["cc"]
         c.update(R.customer_status(c, s, t))
+        # Screen order uses the last offer BEFORE today, so ticking a customer does not move the row.
+        c["days_prev"] = (t - c["prev_offer"]).days if c.get("prev_offer") else None
         out.append(c)
     return out
 
@@ -214,10 +247,16 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
     # Individual/team scorecards are an admin-only view. The salesperson boot
     # response deliberately contains no scorecard data.
     scorecard = None
+    if r["role"] == "salesperson" and confirmed:
+        # After the day is sent to the team lead the salesperson sees own numbers and the company
+        # average, never other people's numbers or the ranking.
+        scorecard = R.person_scorecard(ctx, user["id"])
+        scorecard.pop("rank", None)
+        scorecard.pop("of", None)
     return {
         "today": t.isoformat(),
         "now": datetime.now(R.TZ).strftime("%H:%M"),
-        "me": {"id": user["id"], "name": r["display_name"], "role": r["role"]},
+        "me": {"id": user["id"], "name": r["display_name"], "role": r["role"], "email": user.get("email")},
         "is_admin": is_admin(r["role"]),
         "is_super_admin": is_super,
         "rules": {
@@ -229,15 +268,17 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
         "target": {"offers": ctx["target_offers"], "sales": ctx["target_sales"]},
         # Company averages are an admin-only reporting metric. Salesperson targets
         # are still calculated server-side, but the underlying average is not exposed.
+        "my_target": (_target_row(db, {"id": user["id"], "name": r["display_name"]}, t)["target"] if r["role"] == "salesperson" else None),
         "company_average": ({"offers": ctx["average_offers"], "sales": ctx["average_sales"]}
-                            if is_admin(r["role"]) else None),
+                            if (is_admin(r["role"]) or confirmed) else None),
         "scorecard": scorecard,
         "customers": customers,
-        "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]],
+        "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]] if is_admin(r["role"]) else [],
         "products": products,
         "offers_today": today_offers(db, r, user["id"], t),
         "day_confirmed": confirmed.isoformat() if confirmed else None,
         "template": template_for(db, user["id"]),
+        "format_rows": format_rows(db, user["id"]),
         "prefs": {"hide_intro": bool(prefs["hide_intro"]) if prefs else False,
                   "photo": prefs["photo"] if prefs else None},
         "draft": draft,
@@ -258,9 +299,20 @@ def leaderboard(period: str = Query("day", pattern="^(day|week|month|quarter|yea
 def series(period: str = Query("week", pattern="^(week|month|quarter|year|since)$"),
            db: Session = Depends(get_db), user=Depends(_require_user)):
     r = role_for(db, user)
-    need_admin(r)
     ctx = R.context(db, R.settings(db), R.today(), r["role"] == "super_admin")
-    return R.series(db, ctx, period)
+    if is_admin(r["role"]):
+        return R.series(db, ctx, period)
+    need_salesperson(r)
+    if not db.execute(text("SELECT 1 FROM sales_day WHERE salesperson_id=:u AND entry_date=:t AND confirmed_at IS NOT NULL"),
+                      {"u": user["id"], "t": R.today()}).scalar():
+        raise HTTPException(403, "Your trend charts open after you review and send the day.")
+    out = R.series(db, ctx, period)
+    me = user["id"]
+    # Own line and the company average only: other people's lines are removed.
+    for k in ("offered", "sold"):
+        out[k] = {me: out[k].get(me, [])}
+    out["names"] = {me: out["names"].get(me, "")}
+    return out
 
 
 # ---------- salesperson actions ----------
@@ -293,8 +345,217 @@ def mark_offered_by_email(cid: str, body: dict, db: Session = Depends(get_db), u
     need_salesperson(r)
     t = R.today()
     may_touch_customer(db, r, user, cid)
-    quote = {k: body.get(k) for k in ("items", "to", "cc", "subject", "validity", "channel")}
+    quote = {k: body.get(k) for k in ("items", "to", "cc", "subject", "validity", "channel", "deal_type")}
     upsert_offer(db, user["id"], cid, t, quote=quote)
+    unconfirm_day(db, user["id"], t)
+    db.commit()
+    return {"success": True}
+
+
+# ---------- offer formats (admin editable, like the Dashboard templates) ----------
+# The built-in wording is in the frontend; the database holds edits, hidden flags and added formats.
+def _has_formats(db):
+    return bool(db.execute(text("SELECT to_regclass('public.sales_offer_format')")).scalar())
+
+
+def _has_new_columns(db):
+    n = db.execute(text("""SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
+        AND table_name='sales_offer_format' AND column_name IN ('caption','payment')""")).scalar()
+    return n == 2
+
+
+def format_rows(db, uid=None):
+    """Formats everyone sees (owner empty), plus the personal formats of uid when given."""
+    if not _has_formats(db):
+        return []
+    rows = db.execute(text("SELECT * FROM sales_offer_format ORDER BY sort NULLS LAST, name")).mappings().all()
+    out = []
+    for x in rows:
+        d = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(x).items()}
+        owner = d.get("owner_id")
+        if owner in (None, "") or (uid is not None and str(owner) == str(uid)):
+            out.append(d)
+    return out
+
+
+def _has_owner_column(db):
+    return bool(db.execute(text("""SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+        AND table_name='sales_offer_format' AND column_name='owner_id'""")).first())
+
+
+@router.get("/sales/formats")
+def list_formats(db: Session = Depends(get_db), user=Depends(_require_user)):
+    r = role_for(db, user)
+    return {"rows": format_rows(db), "columns": F.COLUMNS, "can_edit": is_admin(r["role"]), "stored": _has_formats(db) and _has_new_columns(db)}
+
+
+def _need_formats_table(db):
+    if not _has_formats(db) or not _has_new_columns(db):
+        raise HTTPException(503, "Run backend/migrations/20261219_sales_offer_formats.sql and 20261220_sales_offer_format_caption.sql to save formats.")
+
+
+def _store_format(db, key, f, uid, active=True, sort=None):
+    db.execute(text("""INSERT INTO sales_offer_format(key, name, kind, hint, subject, body, columns, delivery, payment, caption, sort, active, updated_by, updated_at)
+        VALUES (:k, :n, :kind, :h, :s, :b, CAST(:c AS jsonb), :d, :p, :cap, :sort, :a, :u, now())
+        ON CONFLICT (key) DO UPDATE SET name=excluded.name, kind=excluded.kind, hint=excluded.hint, subject=excluded.subject,
+          body=excluded.body, columns=excluded.columns, delivery=excluded.delivery, payment=excluded.payment, caption=excluded.caption,
+          sort=excluded.sort, active=excluded.active, updated_by=excluded.updated_by, updated_at=now()"""),
+               {"k": key, "n": f["name"], "kind": f["kind"], "h": f["hint"], "s": f["subject"], "b": f["body"],
+                "c": json.dumps(f["columns"]), "d": f["delivery"], "p": f["payment"], "cap": f["caption"],
+                "sort": sort, "a": active, "u": uid})
+
+
+@router.post("/sales/formats")
+def create_format(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_admin(role_for(db, user))
+    _need_formats_table(db)
+    try:
+        f = F.clean(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    key = "fmt_" + uuid.uuid4().hex[:8]
+    _store_format(db, key, f, user["id"], sort=60)
+    db.commit()
+    return {"success": True, "key": key}
+
+
+@router.put("/sales/formats/{key}")
+def update_format(key: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Saves a built-in (as an edit; the full format is sent) or a format an admin added. active=false hides it."""
+    need_admin(role_for(db, user))
+    _need_formats_table(db)
+    existing = next((x for x in format_rows(db) if x["key"] == key), None)
+    if key not in F.BUILTIN_KEYS and not existing:
+        raise HTTPException(404, "No such format")
+    try:
+        f = F.clean(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _store_format(db, key, f, user["id"], active=bool(body.get("active", True)), sort=(existing or {}).get("sort") or body.get("sort"))
+    db.commit()
+    return {"success": True}
+
+
+@router.delete("/sales/formats/{key}")
+def delete_format(key: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Deletes a format an admin added. A built-in is hidden with PUT active=false, and Reset brings it back."""
+    need_admin(role_for(db, user))
+    _need_formats_table(db)
+    if key in F.BUILTIN_KEYS:
+        raise HTTPException(400, "A built-in format is hidden, not deleted.")
+    db.execute(text("DELETE FROM sales_offer_format WHERE key=:k"), {"k": key})
+    db.commit()
+    return {"success": True}
+
+
+@router.post("/sales/formats/{key}/reset")
+def reset_format(key: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_admin(role_for(db, user))
+    _need_formats_table(db)
+    if key not in F.BUILTIN_KEYS:
+        raise HTTPException(400, "Only built-in formats can be reset.")
+    db.execute(text("DELETE FROM sales_offer_format WHERE key=:k"), {"k": key})
+    db.commit()
+    return {"success": True}
+
+
+# ---------- a salesperson's own formats (visible only to that person) ----------
+def _need_owner_column(db):
+    _need_formats_table(db)
+    if not _has_owner_column(db):
+        raise HTTPException(503, "Run backend/migrations/20261221_sales_offer_format_owner.sql to save your own formats.")
+
+
+def _own_format(db, key, uid):
+    row = db.execute(text("SELECT key FROM sales_offer_format WHERE key=:k AND owner_id=:u"), {"k": key, "u": str(uid)}).first()
+    if not row:
+        raise HTTPException(404, "No such format of yours")
+
+
+def _store_own(db, key, f, uid, active=True):
+    _store_format(db, key, f, str(uid), active=active, sort=70)
+    db.execute(text("UPDATE sales_offer_format SET owner_id=:u WHERE key=:k"), {"u": str(uid), "k": key})
+
+
+@router.post("/sales/my-formats")
+def create_my_format(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_salesperson(role_for(db, user))
+    _need_owner_column(db)
+    try:
+        f = F.clean(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    key = "my_" + uuid.uuid4().hex[:8]
+    _store_own(db, key, f, user["id"])
+    db.commit()
+    return {"success": True, "key": key}
+
+
+@router.put("/sales/my-formats/{key}")
+def update_my_format(key: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_salesperson(role_for(db, user))
+    _need_owner_column(db)
+    _own_format(db, key, user["id"])
+    try:
+        f = F.clean(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _store_own(db, key, f, user["id"], active=bool(body.get("active", True)))
+    db.commit()
+    return {"success": True}
+
+
+@router.delete("/sales/my-formats/{key}")
+def delete_my_format(key: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_salesperson(role_for(db, user))
+    _need_owner_column(db)
+    _own_format(db, key, user["id"])
+    db.execute(text("DELETE FROM sales_offer_format WHERE key=:k AND owner_id=:u"), {"k": key, "u": str(user["id"])})
+    db.commit()
+    return {"success": True}
+
+
+DEAL_TYPES = ("bt", "delivered", "exworks", "cipla")
+
+
+@router.post("/sales/customers/{cid}/deal-type")
+def set_deal_type(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The kind of deal offered today (BT order, Delivered, Ex Works, Cipla). Keeps the row where it is."""
+    r = role_for(db, user)
+    need_salesperson(r)
+    may_touch_customer(db, r, user, cid)
+    dt = body.get("deal_type")
+    custom = {x["key"] for x in format_rows(db, user["id"]) if x.get("kind") == "offer" and x.get("active", True)}
+    if dt not in (set(F.BUILTIN_KEYS) - {"withdraw"}) | custom:
+        raise HTTPException(400, "Choose one of the offer formats.")
+    row = db.execute(text("SELECT id FROM sales_offer WHERE entry_date=:d AND customer_id=:c"), {"d": R.today(), "c": cid}).first()
+    if not row:
+        raise HTTPException(409, "Tick Offered first.")
+    db.execute(text("UPDATE sales_offer SET quote = COALESCE(quote,'{}'::jsonb) || CAST(:q AS jsonb) WHERE id=:id"),
+               {"q": json.dumps({"deal_type": dt}), "id": row[0]})
+    db.commit()
+    return {"success": True}
+
+
+@router.post("/sales/customers/{cid}/offer-withdraw")
+def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Withdraws today's offer: removes it from today's count and records the withdrawal email."""
+    r = role_for(db, user)
+    need_salesperson(r)
+    t = R.today()
+    may_touch_customer(db, r, user, cid)
+    row = db.execute(text("""SELECT o.id, o.quote, EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id) AS sold
+        FROM sales_offer o WHERE o.entry_date=:d AND o.customer_id=:c"""), {"d": t, "c": cid}).mappings().first()
+    if not row:
+        raise HTTPException(409, "There is no offer today to withdraw.")
+    if row["sold"]:
+        raise HTTPException(409, "This offer already has a sale. Remove the sold lines first.")
+    if db.execute(text("SELECT to_regclass('public.sales_offer_withdrawal')")).scalar():
+        db.execute(text("""INSERT INTO sales_offer_withdrawal(entry_date, customer_id, salesperson_id, quote, subject, to_addr, reason)
+            VALUES (:d, :c, :u, CAST(:q AS jsonb), :s, :to, :why)"""),
+                   {"d": t, "c": cid, "u": user["id"], "q": json.dumps(row["quote"]) if row["quote"] else None,
+                    "s": body.get("subject"), "to": body.get("to"), "why": body.get("reason")})
+    db.execute(text("DELETE FROM sales_offer WHERE id=:id"), {"id": row["id"]})
     unconfirm_day(db, user["id"], t)
     db.commit()
     return {"success": True}
@@ -552,6 +813,110 @@ def admin_offers(frm: Optional[date] = Query(None, alias="from"), to: Optional[d
         ORDER BY o.entry_date DESC, sr.display_name, c.name
         LIMIT 5000'''), {"a": a, "b": b}).mappings().all()
     return {"from": a.isoformat(), "to": b.isoformat(), "rows": [offer_payload(x) for x in rows]}
+
+
+# ---------- targets (set by the super admin) ----------
+TARGET_PERIODS = {"day": "today", "week": "this week (Mon-Sat)", "month": "this month"}
+TARGET_METRICS = {"qty": "Quantity sold (MT)", "value": "Value sold (Rs crore)"}
+
+
+def _window(period, t):
+    return {"day": t, "week": R.monday_of(t), "month": R.month_start(t)}[period], t
+
+
+def _progress(db, pid, metric, period, amount, t):
+    a, b = _window(period, t)
+    row = db.execute(text('''SELECT COALESCE(SUM(l.qty_mt),0) AS qty,
+            COALESCE(SUM(l.qty_mt * 1000 * COALESCE(l.rate_per_kg,0) / 10000000.0),0) AS value
+        FROM sales_offer o JOIN sales_offer_line l ON l.offer_id=o.id
+        WHERE o.salesperson_id=:p AND o.entry_date BETWEEN :a AND :b'''), {"p": pid, "a": a, "b": b}).mappings().one()
+    done = float(row["qty"] if metric == "qty" else row["value"])
+    amount = float(amount)
+    return {"done": round(done, 2), "target": amount, "pct": round(100 * done / amount) if amount else 0,
+            "from": a.isoformat(), "to": b.isoformat()}
+
+
+def _has_targets(db):
+    """The targets table comes from migration 20261217_sales_targets.sql; until it is run, targets simply do not exist."""
+    return bool(db.execute(text("SELECT to_regclass('public.sales_target')")).scalar())
+
+
+def _target_row(db, person, t):
+    if not _has_targets(db):
+        return {"salesperson_id": person["id"], "name": person["name"], "target": None}
+    x = db.execute(text("SELECT metric, period, amount FROM sales_target WHERE salesperson_id=:p"), {"p": person["id"]}).mappings().first()
+    out = {"salesperson_id": person["id"], "name": person["name"], "target": None}
+    if x:
+        out["target"] = {"metric": x["metric"], "period": x["period"], "amount": float(x["amount"]),
+                         "metric_label": TARGET_METRICS[x["metric"]], "period_label": TARGET_PERIODS[x["period"]],
+                         **_progress(db, person["id"], x["metric"], x["period"], x["amount"], t)}
+    return out
+
+
+def _people(db):
+    return [{"id": x["user_id"], "name": x["display_name"]} for x in db.execute(
+        text("SELECT user_id, display_name FROM sales_roles WHERE role='salesperson' ORDER BY display_name")).mappings()]
+
+
+@router.get("/sales/targets")
+def get_targets(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admins see everyone's target and progress; a salesperson sees only their own."""
+    r = role_for(db, user)
+    t = R.today()
+    if is_admin(r["role"]):
+        return {"can_edit": r["role"] == "super_admin", "metrics": TARGET_METRICS, "periods": TARGET_PERIODS,
+                "rows": [_target_row(db, p, t) for p in _people(db)]}
+    return {"can_edit": False, "metrics": TARGET_METRICS, "periods": TARGET_PERIODS,
+            "rows": [_target_row(db, {"id": user["id"], "name": r["display_name"]}, t)]}
+
+
+@router.put("/sales/targets/{pid}")
+def set_target(pid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Super admin only: set (metric, period, amount) for a salesperson, or {"clear": true} to go back to the automatic targets."""
+    r = role_for(db, user)
+    if r["role"] != "super_admin":
+        raise HTTPException(403, "Only the super admin can set targets")
+    if not _has_targets(db):
+        raise HTTPException(503, "Run backend/migrations/20261217_sales_targets.sql first")
+    if pid not in {p["id"] for p in _people(db)}:
+        raise HTTPException(404, "Not a salesperson")
+    if body.get("clear"):
+        db.execute(text("DELETE FROM sales_target WHERE salesperson_id=:p"), {"p": pid})
+        db.commit()
+        return {"success": True, "target": None}
+    metric, period = str(body.get("metric") or ""), str(body.get("period") or "month")
+    try:
+        amount = round(float(body.get("amount")), 2)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Enter the target as a number")
+    if metric not in TARGET_METRICS or period not in TARGET_PERIODS:
+        raise HTTPException(400, "Pick Quantity or Value, and a period")
+    if not (0 < amount <= 1_000_000):
+        raise HTTPException(400, "The target must be more than 0")
+    db.execute(text('''INSERT INTO sales_target(salesperson_id, metric, period, amount, set_by, updated_at)
+        VALUES (:p,:m,:pe,:a,:u,now()) ON CONFLICT (salesperson_id)
+        DO UPDATE SET metric=excluded.metric, period=excluded.period, amount=excluded.amount, set_by=excluded.set_by, updated_at=now()'''),
+        {"p": pid, "m": metric, "pe": period, "a": amount, "u": user["id"]})
+    db.commit()
+    return {"success": True, "target": _target_row(db, {"id": pid, "name": ""}, R.today())["target"]}
+
+
+@router.get("/sales/admin/pulse")
+def pulse(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """A cheap fingerprint of everything the admin screens show. The screen asks every few seconds and reloads only when it changes."""
+    r = role_for(db, user)
+    need_admin(r)
+    v = db.execute(text('''SELECT md5(concat_ws('|',
+        (SELECT count(*) || ':' || COALESCE(max(saved_at)::text,'') FROM sales_offer),
+        (SELECT count(*) || ':' || COALESCE(sum(COALESCE(qty_mt,0)*100 + COALESCE(rate_per_kg,0))::text,'') FROM sales_offer_line),
+        (SELECT count(*) || ':' || COALESCE(max(saved_at)::text,'') FROM sales_meeting),
+        (SELECT count(*) || ':' || COALESCE(max(confirmed_at)::text,'') FROM sales_day),
+        (SELECT count(*) || ':' || COALESCE(max(updated_at)::text,'') FROM sales_target))) AS v''' if _has_targets(db) else '''SELECT md5(concat_ws('|',
+        (SELECT count(*) || ':' || COALESCE(max(saved_at)::text,'') FROM sales_offer),
+        (SELECT count(*) || ':' || COALESCE(sum(COALESCE(qty_mt,0)*100 + COALESCE(rate_per_kg,0))::text,'') FROM sales_offer_line),
+        (SELECT count(*) || ':' || COALESCE(max(saved_at)::text,'') FROM sales_meeting),
+        (SELECT count(*) || ':' || COALESCE(max(confirmed_at)::text,'') FROM sales_day))) AS v''')).scalar()
+    return {"version": v, "now": datetime.now(R.TZ).strftime("%H:%M:%S")}
 
 
 @router.get("/sales/admin/by-salesperson")

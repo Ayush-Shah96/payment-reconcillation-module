@@ -25,6 +25,7 @@ SETTING = "recon.setting"
 AUDIT = "recon.audit"
 ALLOCATION = "recon.allocation"
 COLLECTED = "recon.collected"
+CHEQUE = "recon.cheque"
 LINE = "recon.statement_line"
 TABLE = RECEIPT                                   # kept for the routes' f-strings
 
@@ -165,6 +166,25 @@ _CREATE = [
         "updatedAt" timestamp NOT NULL DEFAULT now())""",
     'CREATE INDEX IF NOT EXISTS collected_date_idx ON recon.collected ("collectedOn")',
     'CREATE INDEX IF NOT EXISTS collected_customer_idx ON recon.collected ("customerId")',
+    # Cheques entered through Master Data; each is paired with at most one statement credit (apps/reconciliation/cheques.py).
+    """CREATE TABLE IF NOT EXISTS recon.cheque (
+        id text PRIMARY KEY,
+        "chequeNo" text NOT NULL,
+        "chequeKey" text NOT NULL,
+        "customerKey" text,
+        "customerName" text NOT NULL,
+        amount numeric(16,2) NOT NULL,
+        "chequeDate" date,
+        bank text,
+        invoices text,
+        "receiptId" text,
+        "sourceFile" text,
+        "uploadedByName" text,
+        "createdAt" timestamp NOT NULL DEFAULT now())""",
+    'CREATE INDEX IF NOT EXISTS cheque_key_idx ON recon.cheque ("chequeKey")',
+    # Where a receipt's customer came from (CHEQUE = the cheque register) and the bank's own reference, besides the UTR.
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "customerSource" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "bankRef" text',
     """CREATE TABLE IF NOT EXISTS recon.audit (
         id text PRIMARY KEY,
         "userId" text,

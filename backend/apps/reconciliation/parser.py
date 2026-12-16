@@ -61,6 +61,8 @@ def extract_company(particulars: str) -> tuple[str | None, str | None]:
             name = clean_name(match.group(group))
             if name:
                 name = strip_leading_code(name) or name
+            if name and re.match(r"(?:CHQ|CHEQUE|CLG|CLEARING|DEP)\b", name, re.I):
+                continue                    # "CHQ DEP CLG 008539" is a cheque deposit, not a company name
             if name and len(name) >= 3:
                 return name, rule
     return None, None

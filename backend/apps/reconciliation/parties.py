@@ -107,15 +107,25 @@ def sent_by_us(particulars: str, own_names=None) -> bool:
     return True
 
 
-def promoter_in(particulars: str, promoters: list[str]) -> str | None:
+def promoter_in(particulars: str, promoters: list[str], own_names=None) -> str | None:
     """The promoter who sent this credit: a part of the narration that is a person's name containing a promoter's name."""
     wanted = [set(re.findall(r"[A-Z]+", p.upper())) for p in promoters if p.strip()]
     filler = {"SHAH", "MR", "MRS", "MS", "SHRI", "HUF", "KUMAR", "BHAI"} | {w for s in wanted for w in s}
-    for part in re.split(r"[-/|]+", str(particulars or "").upper()):
+    upper = str(particulars or "").upper()
+    for part in re.split(r"[-/|]+", upper):
         words = re.findall(r"[A-Z]+", part)
         long_words = {w for w in words if len(w) > 1}
         if long_words and long_words <= filler and any(s <= long_words for s in wanted):
             return " ".join(words)
+    # Narrations whose parts are not separated by dashes ("RTGS Cr KKBK0000958 AASHIL SHAH CHEMNINE LLP KKBKR2202..."): once our
+    # own name, references and bank words are taken out, nothing but a promoter's name may be left.
+    own = _own_pattern(tuple(sorted({str(n) for n in (own_names or DEFAULTS["ownNames"])})))
+    if own.search(upper):
+        left = [t for t in re.findall(r"[A-Z0-9]+", own.sub(" ", upper)) if len(t) >= 4 and t.isalpha() and t not in _BANK_WORDS]
+        if left and set(left) <= filler:
+            for s in wanted:
+                if s <= set(left):
+                    return " ".join(left)
     return None
 
 
@@ -123,7 +133,7 @@ def not_a_collection(particulars: str, parties: dict) -> str | None:
     """The reason a credit is not a sales collection, or None."""
     if LOAN.search(str(particulars or "")):
         return LOAN_REASON
-    who = promoter_in(particulars, parties["promoters"])
+    who = promoter_in(particulars, parties["promoters"], parties["ownNames"])
     if who:
         return f"{PROMOTER_PREFIX} - {who}"
     if sent_by_us(particulars, parties["ownNames"]):

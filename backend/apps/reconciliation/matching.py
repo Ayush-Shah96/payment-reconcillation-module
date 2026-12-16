@@ -6,7 +6,11 @@ whole paise so that rupee amounts add up exactly.
 """
 from __future__ import annotations
 
+import re
+
 METHODS = ("BEST", "FIFO", "MANUAL")
+CHEQUE_NARRATION = re.compile(r"\bCHQ\b|CHEQUE|\bCLG\b|CLEARING", re.I)   # a bank credit that is a cheque deposit
+CHEQUE_SHORT = 0.03        # a cheque may pay the invoices its register entry names up to 3% short (tax or discount taken off)
 TOLERANCE = 100            # paise: totals within one rupee of the receipt count as an exact match
 TDS_RATE = 0.002           # a receipt may be short of the invoice by this much (tax deducted by the customer)
 SEARCH_LIMIT = 300_000     # bounded search; if exhausted without proving uniqueness, fail closed
@@ -78,7 +82,7 @@ def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max
     return found
 
 
-def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()) -> dict[str, float]:
+def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = (), cheque: bool = False) -> dict[str, float]:
     """Return only high-confidence, unambiguous invoice proposals.
 
     A proposal is made only when the narration explicitly names invoice(s), one invoice
@@ -107,6 +111,10 @@ def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = 
         # referenced invoices cannot be split safely when their combined balance
         # is greater than the credit, so that case stays for manual mapping.
         if len(named) == 1 or named_total <= target + TOLERANCE:
+            return _apply(named, target)
+        # A cheque's invoices come from the accounts team's own bank book, so they are the invoices that cheque paid. When the
+        # cheque is a little short of their total (tax or discount taken off), pay them oldest first; the last one is part-paid.
+        if cheque and named_total - target <= named_total * CHEQUE_SHORT:
             return _apply(named, target)
         return {}
 
@@ -279,9 +287,55 @@ def match_collected(credits: list[dict], rows: list[dict], before_days: int = 3,
     return result
 
 
-def propose(method: str, invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()) -> dict[str, float]:
+def propose(method: str, invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = (), cheque: bool = False) -> dict[str, float]:
     if method == "BEST":
-        return best_case(invoices, amount, refs=refs)
+        return best_case(invoices, amount, refs=refs, cheque=cheque)
     if method == "FIFO":
         return fifo(invoices, amount)
     return {}
+
+
+def settled_count(invoices: list[dict], picks: dict[str, float]) -> int:
+    """How many invoices a proposal pays off completely (a shortfall of up to the TDS allowance still counts as paid off)."""
+    open_by_number = {str(i["invoiceNumber"]).upper(): _paise(i.get("outstanding")) for i in invoices}
+    done = 0
+    for number, value in picks.items():
+        due = open_by_number.get(str(number).upper())
+        if due and due - _paise(value) <= TOLERANCE + int(due * TDS_RATE):
+            done += 1
+    return done
+
+
+def auto_choose(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = (), cheque: bool = False) -> dict:
+    """Pick between Best Case and FIFO the way a person would: the one that pays off the most invoices.
+
+    * Invoice numbers named by the payer (the bank narration, or the cheque register) are the payer's own instruction, so a
+      Best Case built on them is kept.
+    * Otherwise the proposal that settles more invoices wins; on a tie Best Case wins, because it rests on evidence (a unique
+      amount or invoice run) whereas FIFO only follows the age of the invoices.
+    * When neither pays off a single invoice (for example a part payment with nothing to point at the invoice), the system does
+      not decide: ``method`` is MANUAL and nothing is selected.
+
+    Returns {method, picks, basis, decided, best: {...}, fifo: {...}} - the figures of both are returned so the screen can show why.
+    """
+    best = best_case(invoices, amount, refs=refs, cheque=cheque)
+    first = fifo(invoices, amount)
+    n_best, n_fifo = settled_count(invoices, best), settled_count(invoices, first)
+    named = bool([r for r in refs if str(r).strip()]) and bool(best)
+    if best and (named or n_best >= n_fifo):
+        method, picks = "BEST", best
+    elif first and n_fifo > n_best:
+        method, picks = "FIFO", first
+    elif best:
+        method, picks = "BEST", best
+    else:
+        method, picks = "MANUAL", {}
+    if method == "BEST":
+        reason = (("Invoices named on the cheque" if cheque else "Invoice number in narration") if named else suggest(invoices, amount, refs)[1] or "Unique match")
+        basis = f"Best Case: {reason}. Pays off {n_best} invoice{'' if n_best == 1 else 's'}" + (f" (FIFO would pay off {n_fifo})" if first else "")
+    elif method == "FIFO":
+        basis = f"FIFO: pays off {n_fifo} invoice{'' if n_fifo == 1 else 's'}" + (f" (Best Case would pay off {n_best})" if best else " (Best Case found no unique match)")
+    else:
+        basis = "No unique match and no invoice can be paid off in full - select the invoices manually."
+    return {"method": method, "picks": picks, "basis": basis, "decided": method != "MANUAL",
+            "best": {"invoices": n_best, "selected": len(best)}, "fifo": {"invoices": n_fifo, "selected": len(first)}}
