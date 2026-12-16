@@ -113,9 +113,13 @@ for b in ["day","week","month","quarter","year","since"]:
     exp = {"day":12,"week":12,"month":12,"quarter":8,"year":5,"since":1}[b]
     check(f"team-table {b} has {exp} columns", ok and len(cols) == exp, (r.status_code, len(cols)))
 for p in ["day","week","month","quarter","year","since"]:
-    r = c.get(f"/api/sales/leaderboard?period={p}", headers=H("hiten")); check(f"leaderboard {p} for salesperson", r.status_code == 200 and "rows" in r.json(), r.text[:150])
+    r = c.get(f"/api/sales/leaderboard?period={p}", headers=H("hiten")); check(f"leaderboard {p} blocked for salesperson", r.status_code == 403, r.text[:150])
+    r = c.get(f"/api/sales/leaderboard?period={p}", headers=H("dharmesh")); check(f"leaderboard {p} for admin", r.status_code == 200 and "rows" in r.json(), r.text[:150])
 for p in ["week","month","quarter","year","since"]:
     r = c.get(f"/api/sales/series?period={p}", headers=H("hiten")); check(f"series {p}", r.status_code == 200 and len(r.json()["labels"]) > 0, r.text[:150])
+body = c.get("/api/sales/series?period=week", headers=H("hiten")).json()
+check("series shows a salesperson only their own line", list(body["offered"]) == [U["hiten"]] and list(body["sold"]) == [U["hiten"]] and list(body["names"]) == [U["hiten"]], list(body["names"]))
+check("salesperson scorecard has no rank", "rank" not in c.get("/api/sales/boot", headers=H("hiten")).json()["scorecard"])
 r = c.get("/api/sales/admin/person/" + U["umang"], headers=H("dharmesh")); check("admin person scorecard", r.status_code == 200 and "streak" in r.json()["scorecard"], r.text[:200])
 r = c.get("/api/sales/admin/person/" + U["dharmesh"], headers=H("dharmesh")); check("admin person of non-salesperson 404", r.status_code == 404)
 
