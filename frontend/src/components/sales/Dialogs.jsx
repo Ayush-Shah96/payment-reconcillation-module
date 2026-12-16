@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { salesApi } from './api';
-import { PLACES, shortName } from './util';
+import { PLACES, shortName, lineValue } from './util';
 
 export const DEFAULT_TEMPLATE = {
   subject: 'Offer: {product} – Chem Nine',
@@ -96,7 +96,7 @@ export function InstructionsDialog({ onClose, onPermanent }) {
         <li><b>Offered</b>: tick every customer you offered to today. Overdue rows turn red until you do.</li>
         <li><b>Sold</b>: tick it for a sale, then enter product, quantity (MT), rate (₹/kg), dispatch point, payment and freight. Blank boxes are allowed; the review flags them.</li>
         <li><b>✉ Email offer</b>: fill the offer, check the email, then download the draft (computer) or open it in Outlook (phone). This also ticks Offered.</li>
-        <li><b>Review day</b>: check today's list and press <b>Confirm and save</b>. Use <b>Send to team lead</b> for a draft email of the day. Any later change needs confirming again.</li>
+        <li><b>Save and review the day</b>: check today's list, then press <b>Confirm and save</b>. Any later change needs confirming again.</li>
       </ol>
       <div className="mt-5 flex justify-end gap-2">
         <button className={btnGhost} onClick={onPermanent}>Permanently close</button>
@@ -105,3 +105,55 @@ export function InstructionsDialog({ onClose, onPermanent }) {
     </Modal>
   );
 }
+
+export function ReviewDialog({ offers, onConfirmed, onClose, onError }) {
+  const sold = offers.filter((o) => o.sold);
+  const offeredOnly = offers.filter((o) => !o.sold);
+  const [busy, setBusy] = useState(false);
+  const blanks = sold.flatMap((o) => o.lines.map((l, i) => ({ who: shortName(o.customer), i, missing: ['product', 'qty', 'rate', 'deliver', 'pay', 'freight'].filter((k) => l[k] === null || l[k] === '' || l[k] === undefined) }))).filter((x) => x.missing.length);
+  const totalValue = sold.reduce((s, o) => s + o.value_crore, 0);
+  async function confirm() {
+    setBusy(true);
+    try { await salesApi('/day/confirm', { method: 'POST' }); onConfirmed(); } catch (e) { onError(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal title="Save and review the day" onClose={onClose} width="max-w-4xl">
+      <p className="mb-3 text-sm text-[#4c5a71]">
+        <b>{offers.length}</b> offered today, <b>{sold.length}</b> sold, value <b>{totalValue.toFixed(2)} Cr</b>.
+      </p>
+      {blanks.length > 0 && (
+        <p role="alert" className="mb-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">
+          Blank boxes on {blanks.length} sold line{blanks.length === 1 ? '' : 's'}: {blanks.slice(0, 6).map((b) => `${b.who} (${b.missing.join(', ')})`).join('; ')}{blanks.length > 6 ? '…' : ''}
+        </p>
+      )}
+      <div className="max-h-[55vh] overflow-auto rounded-[10px] border border-[#e4e9f1]">
+        <table className="w-full text-left text-sm">
+          <thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
+            <tr><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Status</th><th className="px-3 py-2 !text-left">Product</th><th className="px-3 py-2 text-right">MT</th><th className="px-3 py-2 text-right">₹/kg</th><th className="px-3 py-2 !text-left">Dispatch</th><th className="px-3 py-2 text-right">Value</th></tr>
+          </thead>
+          <tbody className="divide-y divide-[#f0f2f6]">
+            {[...sold, ...offeredOnly].map((o) => (
+              o.lines.length ? o.lines.map((l, i) => (
+                <tr key={`${o.id}-${i}`}>
+                  {i === 0 && <><td rowSpan={o.lines.length} className="px-3 py-2">{shortName(o.customer)}</td><td rowSpan={o.lines.length} className="px-3 py-2 text-[#1f8a5b]">Sold</td></>}
+                  <td className="px-3 py-2">{l.product || <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2 text-right">{l.qty ?? <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2 text-right">{l.rate ?? <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2">{l.deliver || <span className="text-[#c0392b]">blank</span>}</td>
+                  <td className="px-3 py-2 text-right">{lineValue(l.qty, l.rate).toFixed(3)}</td>
+                </tr>
+              )) : (
+                <tr key={o.id}><td className="px-3 py-2">{shortName(o.customer)}</td><td className="px-3 py-2 text-[#77839a]">Offered</td><td colSpan={5} /></tr>
+              )
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <button className={btnGhost} onClick={onClose}>Back to my list</button>
+        <button className={btnPrimary} disabled={busy || offers.length === 0} onClick={confirm}>{busy ? 'Saving…' : 'Confirm and save'}</button>
+      </div>
+    </Modal>
+  );
+}
+

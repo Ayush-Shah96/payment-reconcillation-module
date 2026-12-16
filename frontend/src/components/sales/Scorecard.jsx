@@ -18,6 +18,7 @@ function Tile({ label, value, sub, tone }) {
 
 export function ScoreTiles({ sc, target, companyAverage, isSuperNote, compact }) {
   if (!sc) return null;
+  const ordinal = (n) => (n === 1 ? '1st' : n === 2 ? '2nd' : n === 3 ? '3rd' : `${n}th`);
   return (
     <div className="space-y-3">
       <div className={`grid grid-cols-2 gap-3 ${compact ? "" : "md:grid-cols-4"}`}>
@@ -28,6 +29,7 @@ export function ScoreTiles({ sc, target, companyAverage, isSuperNote, compact })
         <Tile label="Best day" value={sc.best_day.offered} sub={sc.best_day.date ? fmtDate(sc.best_day.date) : 'No offers yet'} />
       </div>
       <div className="grid grid-cols-2 gap-3">
+        <Tile label="This week" value={sc.rank ? `${ordinal(sc.rank)} of ${sc.of}` : '—'} sub="Offered this week, by rank" />
         <Tile label="★ Star customers" value={`${sc.stars.done} of ${sc.stars.total}`} sub={`got an offer in the last ${sc.stars.limit_days} days`} />
         <Tile label="Company average" value={`${companyAverage.offers} a day`} sub={isSuperNote ? 'Real average (super admin)' : 'Shown to everyone'} />
       </div>
@@ -144,7 +146,7 @@ export function Charts({ meId, compact }) {
   );
 }
 
-/* Corner button that opens the scorecard as a popup: tiles and charts. */
+/* Corner button that opens the scorecard as a popup: tiles, leaderboard and charts. */
 export function ScorecardPopup({ data, meId }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -176,6 +178,7 @@ export function ScorecardPopup({ data, meId }) {
           </div>
           <div className="flex flex-col gap-4 overflow-y-auto p-4">
             <ScoreTiles sc={sc} target={data.target} companyAverage={data.company_average} isSuperNote={data.is_super_admin} compact />
+            <Leaderboard meId={meId} />
             <Charts meId={meId} compact />
           </div>
         </div>

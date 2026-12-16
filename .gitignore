@@ -26,5 +26,7 @@ dist/
 *.log
 
 
-*.sqlite3
-*.sql
+# *.sqlite3
+# *.sql
+
+tests/

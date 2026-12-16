@@ -113,7 +113,7 @@ function encodedHeader(s) {
 }
 
 /** An .eml file that opens in Outlook as a new message (X-Unsent) with To, CC, subject and both body parts. */
-export function buildEml({ to, cc, subject, text, marked, html: readyHtml }) {
+export function buildEml({ to, cc, subject, text, marked }) {
   const boundary = `c9_${Math.random().toString(36).slice(2)}`;
   const headers = [
     'MIME-Version: 1.0',
@@ -123,7 +123,7 @@ export function buildEml({ to, cc, subject, text, marked, html: readyHtml }) {
     'X-Unsent: 1',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ].filter(Boolean).join('\r\n');
-  const html = readyHtml || `<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${markedToHtml(marked)}</body></html>`;
+  const html = `<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${markedToHtml(marked)}</body></html>`;
   return [
     headers, '',
     `--${boundary}`,

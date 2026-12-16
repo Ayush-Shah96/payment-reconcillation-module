@@ -2,10 +2,10 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from './Dialogs';
-import { LineChart, Leaderboard } from './Scorecard';
+import { LineChart } from './Scorecard';
 import { shortDate, crore, PLACES, daysAgoText } from './util';
 
-const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['leaderboard', 'Leaderboard'], ['customers', 'Customers']];
+const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['customers', 'Customers']];
 
 export default function AdminView({ data, reload, onError, notify }) {
   const [tab, setTab] = useState('offered');
@@ -20,7 +20,6 @@ export default function AdminView({ data, reload, onError, notify }) {
       {tab === 'offered' && <AdminOffered data={data} onError={onError} />}
       {tab === 'overdue' && <AdminOverdue data={data} reload={reload} onError={onError} notify={notify} />}
       {tab === 'people' && <AdminPeople data={data} onError={onError} />}
-      {tab === 'leaderboard' && <Leaderboard />}
       {tab === 'customers' && <AdminCustomers data={data} reload={reload} onError={onError} notify={notify} />}
     </div>
   );

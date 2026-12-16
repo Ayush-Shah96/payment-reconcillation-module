@@ -214,8 +214,6 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
     scorecard = None
     if r["role"] == "salesperson":
         scorecard = R.person_scorecard(ctx, user["id"])
-        scorecard.pop("rank")  # ranking is for admins only
-        scorecard.pop("of")
         stars = [c for c in customers if c["is_star"] and not c["is_ignored"]]
         scorecard["stars"] = {
             "total": len(stars),
@@ -253,9 +251,8 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
 @router.get("/sales/leaderboard")
 def leaderboard(period: str = Query("day", pattern="^(day|week|month|quarter|year|since)$"),
                 db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Team ranking. Admins and the super admin only."""
+    """Counts only for every salesperson (no customer detail), so the team can see the ranking."""
     r = role_for(db, user)
-    need_admin(r)
     ctx = R.context(db, R.settings(db), R.today(), r["role"] == "super_admin")
     return R.leaderboard(db, ctx, period)
 
@@ -265,12 +262,7 @@ def series(period: str = Query("week", pattern="^(week|month|quarter|year|since)
            db: Session = Depends(get_db), user=Depends(_require_user)):
     r = role_for(db, user)
     ctx = R.context(db, R.settings(db), R.today(), r["role"] == "super_admin")
-    out = R.series(db, ctx, period)
-    if not is_admin(r["role"]):
-        # A salesperson gets their own line and the company average, never a colleague's figures.
-        for key in ("names", "offered", "sold"):
-            out[key] = {k: v for k, v in out[key].items() if k == user["id"]}
-    return out
+    return R.series(db, ctx, period)
 
 
 # ---------- salesperson actions ----------

@@ -3,8 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { salesApi } from './api';
 import EntryEditor, { emptyLine } from './EntryEditor';
 import EmailOffer from './EmailOffer';
-import { TemplateDialog, DetailsDialog, InstructionsDialog, btnGhost } from './Dialogs';
-import ReviewDay from './ReviewDay';
+import { TemplateDialog, DetailsDialog, InstructionsDialog, ReviewDialog, btnGhost } from './Dialogs';
 import { ScorecardPopup } from './Scorecard';
 import { shortName, daysAgoText, shortDate } from './util';
 
@@ -155,7 +154,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
           <div className="flex flex-wrap gap-2">
             <button className={btnGhost} onClick={() => setShowIntro(true)}>Instructions</button>
             <button className={btnGhost} onClick={() => setShowTemplate(true)}>Offer template</button>
-            <button className={btnGhost} onClick={() => setShowReview(true)}>Review day</button>
+            <button className={btnGhost} onClick={() => setShowReview(true)}>Save and review the day</button>
             <button className={btnGhost} disabled title="Coming soon">Edit past data (coming soon)</button>
           </div>
         </div>
@@ -221,7 +220,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       {showIntro && <InstructionsDialog onClose={() => dismissIntro(false)} onPermanent={() => dismissIntro(true)} />}
       {showTemplate && <TemplateDialog template={data.template} onClose={() => setShowTemplate(false)} onError={onError}
         onSaved={() => { setShowTemplate(false); notify('Template saved.'); reload(); }} />}
-      {showReview && <ReviewDay offers={todayOffers} me={data.me} today={data.today} onClose={() => setShowReview(false)} onError={onError}
+      {showReview && <ReviewDialog offers={todayOffers} onClose={() => setShowReview(false)} onError={onError}
         onConfirmed={() => { setShowReview(false); notify('Today is saved. Thank you.'); reload(); }} />}
       {mailCustomer && (
         <EmailOffer customer={mailCustomer} offer={offerOf[mailCustomer.id]} tpl={data.template} user={data.me} products={data.products}

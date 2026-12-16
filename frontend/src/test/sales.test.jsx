@@ -29,7 +29,6 @@ import SalesPage from '@/components/sales/SalesPage';
 import { buildEmail, buildEml, OPEN, CLOSE, plain } from '@/components/sales/email';
 import { shortName, lineValue, freightFrom, payFrom, validityText } from '@/components/sales/util';
 import { DEFAULT_TEMPLATE } from '@/components/sales/Dialogs';
-import { reportRows, buildDayReport, DEFAULT_REPORT_TEMPLATE } from '@/components/sales/dayReport';
 
 beforeEach(() => {
   calls.length = 0;
@@ -101,8 +100,7 @@ describe('salesperson screen', () => {
     fireEvent.click(screen.getByRole('button', { name: /My scorecard/ }));
     expect(await screen.findByRole('dialog', { name: 'My scorecard' })).toBeTruthy();
     expect(screen.getByText(/Streak/)).toBeTruthy();
-    expect(screen.queryByText('Leaderboard', { exact: false })).toBeNull();
-    expect(screen.queryByText('This week')).toBeNull();
+    expect(screen.getByText('Leaderboard', { exact: false })).toBeTruthy();
   });
 
   it('ticking Offered saves the entry for that customer', async () => {
@@ -126,36 +124,12 @@ describe('salesperson screen', () => {
     expect(await screen.findByText(/Email offer ·/)).toBeTruthy();
   });
 
-  it('Review day shows the new columns and a draft step for the team lead', async () => {
+  it('Save and review opens the review with a Confirm button', async () => {
     who = 'hiten';
     render(<SalesPage />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Review day' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Review day' });
-    expect(within(dialog).getByRole('button', { name: 'Confirm and save' })).toBeTruthy();
-    for (const h of ['Date', 'Freight']) expect(within(dialog).getByRole('columnheader', { name: h })).toBeTruthy();
-  });
-});
-
-describe('day report', () => {
-  const offers = [
-    { id: 2, customer: 'NEW <CO> LTD', entry_date: '2026-12-16', sold: false, lines: [] },
-    { id: 1, customer: 'ALKYL AMINES CHEMICALS LTD', entry_date: '2026-12-16', sold: true,
-      lines: [{ product: 'VINYL ACETATE MONOMER', qty: 90, rate: 89, deliver: 'Mumbai', freight: '1500' }] },
-  ];
-  it('lists sold lines first, with date, freight and value in crore', () => {
-    const rows = reportRows(offers);
-    expect(rows[0]).toMatchObject({ date: '16 Dec 2026', customer: 'ALKYL CHEMICALS', status: 'Sold', freight: '₹1,500', value: '0.801' });
-    expect(rows[1]).toMatchObject({ status: 'Offered', value: '' });
-  });
-  it('fills the template, escapes the HTML and makes an unsent draft', () => {
-    const r = buildDayReport({ template: DEFAULT_REPORT_TEMPLATE, lead: 'Dharmesh', name: 'Hiten', offers, todayIso: '2026-12-16' });
-    expect(r.subject).toBe('Day report: Hiten – 16 Dec 2026');
-    expect(r.text).toContain('Dear Dharmesh');
-    expect(r.text).toContain('Freight: ₹1,500');
-    expect(r.html).toContain('<table');
-    expect(r.html).toContain('&lt;CO&gt;');
-    expect(r.html).not.toContain('{');
-    expect(buildEml({ to: 'lead@x.com', cc: '', subject: r.subject, text: r.text, html: r.html })).toContain('X-Unsent: 1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and review the day' }));
+    expect(await screen.findByRole('dialog', { name: 'Save and review the day' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Confirm and save' })).toBeTruthy();
   });
 });
 
@@ -169,8 +143,6 @@ describe('admin screens', () => {
     expect(await screen.findByText(/Overdue by salesperson/)).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Salespeople' }));
     expect((await screen.findAllByText(/Company average/)).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
-    expect(await screen.findByRole('group', { name: 'Leaderboard period' })).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Customers' }));
     expect(await screen.findByText('Upload or paste a list')).toBeTruthy();
     expect(screen.getByText('Add customer')).toBeTruthy();
