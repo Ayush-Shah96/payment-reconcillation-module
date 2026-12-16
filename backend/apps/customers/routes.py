@@ -28,10 +28,23 @@ def customer_directory(db: Session = Depends(get_db), user=Depends(_require_user
 @router.get("/customers/credit-limits")
 def customer_credit_limits(db: Session = Depends(get_db), user=Depends(_require_user)):
     rows = _rows(db, '''SELECT c.id,c.name,c."creditLimit" AS "creditLimit",c."originalCreditLimit" AS "originalCreditLimit",
-        COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false),0) AS outstanding
+        COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false),0) AS "totalOutstanding"
         FROM public."Customer" c LEFT JOIN public."Invoice" i ON i."customerId"=c.id
         GROUP BY c.id ORDER BY c.name''')
-    return [{**r,"creditLimit":_num(r["creditLimit"]),"originalCreditLimit":_num(r["originalCreditLimit"]),"outstanding":_num(r["outstanding"])} for r in rows]
+    result = []
+    for row in rows:
+        # Keep missing limits as NULL: the UI uses this to distinguish an
+        # unset limit from a genuine zero limit and to count unset customers.
+        total_outstanding = _num(row.get("totalOutstanding"))
+        result.append({
+            **row,
+            "creditLimit": None if row.get("creditLimit") is None else _num(row["creditLimit"]),
+            "originalCreditLimit": None if row.get("originalCreditLimit") is None else _num(row["originalCreditLimit"]),
+            # `outstanding` remains as a backwards-compatible alias for older clients.
+            "totalOutstanding": total_outstanding,
+            "outstanding": total_outstanding,
+        })
+    return result
 
 @router.get("/customers/staff")
 def customer_staff_links(db: Session = Depends(get_db), user=Depends(_require_user)):

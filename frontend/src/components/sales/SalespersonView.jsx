@@ -4,7 +4,6 @@ import { salesApi } from './api';
 import EntryEditor, { emptyLine } from './EntryEditor';
 import EmailOffer from './EmailOffer';
 import { TemplateDialog, DetailsDialog, InstructionsDialog, ReviewDialog, btnGhost } from './Dialogs';
-import { ScorecardPopup } from './Scorecard';
 import { shortName, daysAgoText, shortDate } from './util';
 
 const FILTERS = [
@@ -84,7 +83,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
 
   const offeredCount = data.customers.filter((c) => c.offered_today).length;
   const confirmed = !!data.day_confirmed;
-  const star = data.scorecard?.stars;
 
   async function saveEntry(c, lines, offered = true) {
     setBusyId(c.id);
@@ -214,8 +212,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         </div>
         <p className="text-xs text-[#77839a]">Rows in light red have no offer within the limit ({rules.offer_days} days; stars {rules.offer_days_star} days). Offering today clears the red.</p>
 
-
-      <ScorecardPopup data={data} meId={data.me.id} />
 
       {showIntro && <InstructionsDialog onClose={() => dismissIntro(false)} onPermanent={() => dismissIntro(true)} />}
       {showTemplate && <TemplateDialog template={data.template} onClose={() => setShowTemplate(false)} onError={onError}

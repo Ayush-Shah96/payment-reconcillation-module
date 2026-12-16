@@ -90,17 +90,14 @@ describe('offer email', () => {
 });
 
 describe('salesperson screen', () => {
-  it('lists own customers with the Offered today panel and scorecard', async () => {
+  it('lists own customers without exposing the admin-only scorecard', async () => {
     who = 'hiten';
     render(<SalesPage />);
-    expect(await screen.findByRole('button', { name: /My scorecard/ })).toBeTruthy();
-    expect(screen.getByRole('group', { name: 'Filter' })).toBeTruthy();
+    expect(await screen.findByRole('group', { name: 'Filter' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /My scorecard/ })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'My scorecard' })).toBeNull();
     const first = fixtures['/api/sales/boot|hiten'].customers[0].name;
     expect(screen.getAllByText(first, { exact: false }).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('button', { name: /My scorecard/ }));
-    expect(await screen.findByRole('dialog', { name: 'My scorecard' })).toBeTruthy();
-    expect(screen.getByText(/Streak/)).toBeTruthy();
-    expect(screen.getByText('Leaderboard', { exact: false })).toBeTruthy();
   });
 
   it('ticking Offered saves the entry for that customer', async () => {

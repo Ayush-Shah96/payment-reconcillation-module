@@ -6,9 +6,14 @@ function toFiniteNumber(value) {
     const parsed = Number(String(value).replace(/[^0-9.-]/g, ''));
     return Number.isFinite(parsed) ? parsed : 0;
 }
-function formatCrores(value) {
+function formatAmount(value) {
     const amount = toFiniteNumber(value);
-    return `₹${Math.round(amount / 10000000).toLocaleString('en-IN')} Cr`;
+    // Show sub-crore balances in full rupees; whole-crore rounding made every
+    // amount below ₹50 lakh appear as ₹0 Cr.
+    if (Math.abs(amount) < 10000000) {
+        return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+    }
+    return `₹${(amount / 10000000).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Cr`;
 }
 function determineDefaultBasis(customers) {
     const hasAnyOriginal = customers.some(c => c.originalCreditLimit !== null && c.originalCreditLimit > 0);
@@ -65,7 +70,7 @@ export default function CreditLimitPage() {
             const raw = await res.json();
             const data = Array.isArray(raw) ? raw.map(c => ({
                 ...c,
-                totalOutstanding: toFiniteNumber(c.totalOutstanding),
+                totalOutstanding: toFiniteNumber(c.totalOutstanding ?? c.outstanding ?? c.total_outstanding),
                 creditLimit: c.creditLimit == null || c.creditLimit === '' ? null : toFiniteNumber(c.creditLimit),
                 originalCreditLimit: c.originalCreditLimit == null || c.originalCreditLimit === '' ? null : toFiniteNumber(c.originalCreditLimit),
             })) : [];
@@ -262,7 +267,7 @@ export default function CreditLimitPage() {
             const isEditing = editing[c.id] !== undefined;
             return (<tr key={c.id} className={`hover:bg-[#fafaf7] transition-colors ${exceeded ? 'bg-red-50/30' : nearing ? 'bg-amber-50/30' : ''}`}>
                     <td className="px-4 py-2.5 font-semibold text-gray-900">{c.name}</td>
-                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums">{formatCrores(c.totalOutstanding)}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums">{formatAmount(c.totalOutstanding)}</td>
                     {/* Credit Limit – editable */}
                     <td className="px-4 py-2.5 text-right">
                       {isEditing ? (<div className="flex items-center justify-end gap-1">
@@ -273,12 +278,12 @@ export default function CreditLimitPage() {
                             {saving === c.id ? '…' : '✓'}
                           </button>
                         </div>) : (<button onClick={() => setEditing(prev => ({ ...prev, [c.id]: c.creditLimit?.toString() || '' }))} className="tabular-nums hover:text-[#1b4f99] hover:underline text-right w-full">
-                          {c.creditLimit ? formatCrores(c.creditLimit) : <span className="text-gray-300 text-[12px]">— set</span>}
+                          {c.creditLimit ? formatAmount(c.creditLimit) : <span className="text-gray-300 text-[12px]">— set</span>}
                         </button>)}
                     </td>
                     {/* Original Credit Limit – read-only (flows from ERP upload) */}
                     <td className="px-4 py-2.5 text-right tabular-nums text-gray-600">
-                      {c.originalCreditLimit ? formatCrores(c.originalCreditLimit) : <span className="text-gray-300 text-[12px]">—</span>}
+                      {c.originalCreditLimit ? formatAmount(c.originalCreditLimit) : <span className="text-gray-300 text-[12px]">—</span>}
                     </td>
                     {/* Usage */}
                     <td className="px-4 py-2.5 text-center">

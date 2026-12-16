@@ -211,15 +211,9 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
                            {"u": user["id"], "t": t}).scalar()
     products = [dict(x) for x in db.execute(text("SELECT name, code FROM sales_product ORDER BY name")).mappings()]
 
+    # Individual/team scorecards are an admin-only view. The salesperson boot
+    # response deliberately contains no scorecard data.
     scorecard = None
-    if r["role"] == "salesperson":
-        scorecard = R.person_scorecard(ctx, user["id"])
-        stars = [c for c in customers if c["is_star"] and not c["is_ignored"]]
-        scorecard["stars"] = {
-            "total": len(stars),
-            "done": sum(1 for c in stars if c["days_offer"] is not None and c["days_offer"] < s["offer_days_star"]),
-            "limit_days": s["offer_days_star"],
-        }
     return {
         "today": t.isoformat(),
         "now": datetime.now(R.TZ).strftime("%H:%M"),
@@ -233,8 +227,10 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
             "history_start": s["history_start"].isoformat(),
         },
         "target": {"offers": ctx["target_offers"], "sales": ctx["target_sales"]},
-        # Super admin: the real average. Everyone else: the average raised by the boost.
-        "company_average": {"offers": ctx["average_offers"], "sales": ctx["average_sales"]},
+        # Company averages are an admin-only reporting metric. Salesperson targets
+        # are still calculated server-side, but the underlying average is not exposed.
+        "company_average": ({"offers": ctx["average_offers"], "sales": ctx["average_sales"]}
+                            if is_admin(r["role"]) else None),
         "scorecard": scorecard,
         "customers": customers,
         "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]],
@@ -251,8 +247,9 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
 @router.get("/sales/leaderboard")
 def leaderboard(period: str = Query("day", pattern="^(day|week|month|quarter|year|since)$"),
                 db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Counts only for every salesperson (no customer detail), so the team can see the ranking."""
+    """Team rankings are visible to administrators and super administrators only."""
     r = role_for(db, user)
+    need_admin(r)
     ctx = R.context(db, R.settings(db), R.today(), r["role"] == "super_admin")
     return R.leaderboard(db, ctx, period)
 
@@ -261,6 +258,7 @@ def leaderboard(period: str = Query("day", pattern="^(day|week|month|quarter|yea
 def series(period: str = Query("week", pattern="^(week|month|quarter|year|since)$"),
            db: Session = Depends(get_db), user=Depends(_require_user)):
     r = role_for(db, user)
+    need_admin(r)
     ctx = R.context(db, R.settings(db), R.today(), r["role"] == "super_admin")
     return R.series(db, ctx, period)
 
