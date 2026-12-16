@@ -3,11 +3,13 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from './Dialogs';
 import { LineChart } from './Scorecard';
-import { shortDate, crore, PLACES, daysAgoText } from './util';
+import { shortDate, crore, PLACES, daysAgoText, lineValue } from './util';
+import FormatsAdmin from './FormatsAdmin';
+import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
 
-const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['customers', 'Customers']];
+const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['targets', 'Targets'], ['customers', 'Customers'], ['formats', 'Offer formats']];
 
-export default function AdminView({ data, reload, onError, notify }) {
+export default function AdminView({ data, reload, onError, notify, tick = 0 }) {
   const [tab, setTab] = useState('offered');
   return (
     <div className="space-y-4">
@@ -17,149 +19,249 @@ export default function AdminView({ data, reload, onError, notify }) {
             className={`-mb-px border-b-2 px-4 py-2 text-sm ${tab === k ? 'border-[#315bd6] font-semibold text-[#2448b6]' : 'border-transparent text-[#77839a]'}`}>{l}</button>
         ))}
       </div>
-      {tab === 'offered' && <AdminOffered data={data} onError={onError} />}
+      {tab === 'offered' && <AdminOffered data={data} tick={tick} onError={onError} />}
       {tab === 'overdue' && <AdminOverdue data={data} reload={reload} onError={onError} notify={notify} />}
-      {tab === 'people' && <AdminPeople data={data} onError={onError} />}
+      {tab === 'people' && <AdminPeople data={data} tick={tick} onError={onError} />}
+      {tab === 'targets' && <AdminTargets data={data} tick={tick} onError={onError} notify={notify} />}
+      {tab === 'formats' && <FormatsAdmin onError={onError} notify={notify} reload={reload} />}
       {tab === 'customers' && <AdminCustomers data={data} reload={reload} onError={onError} notify={notify} />}
     </div>
   );
 }
 
 /* ---------- Offered ---------- */
-const GROUPS = [['none', 'No grouping'], ['sp', 'Salesperson'], ['day', 'Day'], ['product', 'Product'], ['customer', 'Customer'], ['status', 'Status']];
+const GROUPS = [['none', 'No subtotals'], ['sp', 'Salesperson'], ['date', 'Day'], ['product', 'Product'], ['customer', 'Customer'], ['status', 'Status']];
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return iso(d); };
+const n2 = (v, d = 2) => Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
+const FREIGHT = (f) => (!f ? '' : f === 'Ex' ? 'Ex' : `₹${Number(f).toLocaleString('en-IN')}`);
 
-function AdminOffered({ data, onError }) {
+// One row per sold line; an offer that was not sold is one "Offered" row (with the quote, if it was made by the email button).
+function flatten(rows) {
+  const out = [];
+  for (const r of rows) {
+    const base = { id: r.id, date: r.entry_date, sp: r.sp, spId: r.salesperson_id, customer: r.customer, note: r.note || '' };
+    if (r.lines.length) r.lines.forEach((l, i) => out.push({ ...base, key: `${r.id}-${i}`, status: 'Sold', product: l.product || '', qty: l.qty == null ? null : Number(l.qty), rate: l.rate == null ? null : Number(l.rate),
+      value: lineValue(l.qty, l.rate), deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: [r.note, l.notes].filter(Boolean).join(' · ') }));
+    else {
+      const q = (r.quote?.items || [])[0] || {};
+      out.push({ ...base, key: `${r.id}-q`, status: 'Offered', product: q.product || '', qty: q.qty ? Number(q.qty) : null, rate: q.rate ? Number(q.rate) : null, value: 0, deliver: '', pay: '', freight: '', notes: r.note || '' });
+    }
+  }
+  return out;
+}
+
+const OFFER_COLS = [
+  { key: 'date', label: 'Date', type: 'date', value: (r) => r.date },
+  { key: 'sp', label: 'Salesperson', type: 'text', value: (r) => r.sp },
+  { key: 'customer', label: 'Customer', type: 'text', value: (r) => r.customer },
+  { key: 'status', label: 'Status', type: 'text', value: (r) => r.status },
+  { key: 'product', label: 'Product', type: 'text', value: (r) => r.product },
+  { key: 'qty', label: 'Qty (MT)', type: 'number', value: (r) => r.qty },
+  { key: 'rate', label: 'Rate (₹/kg)', type: 'number', value: (r) => r.rate },
+  { key: 'value', label: 'Value (₹ Cr)', type: 'number', value: (r) => (r.status === 'Sold' ? r.value : null) },
+  { key: 'deliver', label: 'Deliver from', type: 'text', value: (r) => r.deliver },
+  { key: 'pay', label: 'Payment', type: 'text', value: (r) => r.pay },
+  { key: 'freight', label: 'Freight', type: 'text', value: (r) => FREIGHT(r.freight) },
+  { key: 'notes', label: 'Notes', type: 'text', value: (r) => r.notes },
+];
+const ALL_KEYS = OFFER_COLS.map((c) => c.key);
+
+function AdminOffered({ data, tick, onError }) {
   const today = data.today;
-  const monthAgo = new Date(new Date(today).getTime() - 30 * 86400000).toISOString().slice(0, 10);
-  const [from, setFrom] = useState(monthAgo);
+  const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
-  const [soldOnly, setSoldOnly] = useState(false);
-  const [sp, setSp] = useState('');
-  const [q, setQ] = useState('');
-  const [group, setGroup] = useState('sp');
+  const [mode, setMode] = useState('all');         // all offers | sold only
+  const [custQ, setCustQ] = useState('');
+  const [group, setGroup] = useState('none');
   const [rows, setRows] = useState([]);
   const [period, setPeriod] = useState('day');
   const [byPerson, setByPerson] = useState(null);
+  const [hidden, setHidden] = useState(['date']);
+  const [showCols, setShowCols] = useState(false);
 
   useEffect(() => {
     salesApi(`/admin/offers?from=${from}&to=${to}`).then((d) => setRows(d.rows)).catch((e) => onError(e.message));
-  }, [from, to, onError]);
+  }, [from, to, tick, onError]);
   useEffect(() => {
     salesApi(`/admin/by-salesperson?period=${period}`).then(setByPerson).catch((e) => onError(e.message));
-  }, [period, onError]);
+  }, [period, tick, onError]);
 
-  const filtered = useMemo(() => rows.filter((r) => (!soldOnly || r.sold)
-    && (!sp || r.salesperson_id === sp)
-    && (!q || r.customer.toLowerCase().includes(q.toLowerCase()))), [rows, soldOnly, sp, q]);
+  const flat = useMemo(() => flatten(rows).filter((r) => (mode === 'all' || r.status === 'Sold')
+    && (!custQ || r.customer.toLowerCase().includes(custQ.toLowerCase()))), [rows, mode, custQ]);
+  const columns = useMemo(() => OFFER_COLS.filter((c) => (mode === 'all' || c.key !== 'status')), [mode]);
+  const table = useColumnTable(flat, columns, { sort: { key: 'sp', dir: 'asc' } });
+  const bpCols = useMemo(() => [
+    { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
+    { key: 'offered', label: 'Offered', type: 'number', value: (r) => r.offered },
+    { key: 'sold', label: 'Sold', type: 'number', value: (r) => r.sold },
+    { key: 'pct', label: 'Sold %', type: 'number', value: (r) => (r.offered ? Math.round((100 * r.sold) / r.offered) : null) },
+    { key: 'opd', label: 'Offers a day', type: 'number', value: (r) => r.offered_per_day },
+    { key: 'spd', label: 'Sold a day', type: 'number', value: (r) => r.sold_per_day },
+    { key: 'value', label: 'Value (Cr)', type: 'number', value: (r) => r.value_crore },
+  ], []);
+  const bpTable = useColumnTable(byPerson?.rows || [], bpCols, { sort: { key: 'name', dir: 'asc' } });
+  const shownCols = columns.filter((c) => !hidden.includes(c.key));
+  const list = table.rows;
 
-  const keyOf = (r) => ({
-    sp: r.sp, day: r.entry_date, customer: r.customer, status: r.sold ? 'Sold' : 'Offered',
-    product: r.lines.map((l) => l.product).filter(Boolean)[0] || '—',
-  }[group] || 'All');
+  const offerCount = (rs) => new Set(rs.map((r) => r.id)).size;
+  const soldRows = list.filter((r) => r.status === 'Sold');
+  const totals = {
+    offered: offerCount(list), sold: offerCount(soldRows), lines: soldRows.length,
+    mt: soldRows.reduce((s, r) => s + (r.qty || 0), 0), value: soldRows.reduce((s, r) => s + r.value, 0),
+  };
+  const days = Math.max(1, Math.round((new Date(`${to}T00:00:00`) - new Date(`${from}T00:00:00`)) / 86400000) + 1);
+  const quiet = from === to ? data.people.filter((p) => !rows.some((r) => r.salesperson_id === p.id)) : [];
 
-  const groups = useMemo(() => {
-    if (group === 'none') return [{ key: 'All', items: filtered }];
-    const map = new Map();
-    for (const r of filtered) {
-      const k = keyOf(r);
-      if (!map.has(k)) map.set(k, []);
-      map.get(k).push(r);
+  const keyOf = (r) => ({ sp: r.sp, date: r.date, product: r.product || '—', customer: r.customer, status: r.status }[group]);
+  const blocks = useMemo(() => {
+    if (group === 'none') return [{ key: null, items: list }];
+    const m = new Map();
+    for (const r of list) { const k = keyOf(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
+    return [...m.entries()].map(([key, items]) => ({ key, items }));
+  }, [list, group]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sumCells = (rs, label, cls) => {
+    const sold = rs.filter((r) => r.status === 'Sold');
+    const first = shownCols.findIndex((c) => c.key === 'qty' || c.key === 'value');
+    const span = first < 0 ? shownCols.length : Math.max(1, first);
+    return (
+      <tr className={`${cls} text-center font-semibold text-white`}>
+        <td colSpan={span} className="px-3 py-1.5">{label}: {mode === 'all' ? `${offerCount(rs)} offered, ` : ''}{offerCount(sold)} sold</td>
+        {shownCols.slice(span).map((c) => <td key={c.key} className="px-3 py-1.5">{c.key === 'qty' ? `${n2(sold.reduce((s, r) => s + (r.qty || 0), 0), 1)} MT` : c.key === 'value' ? `₹${n2(sold.reduce((s, r) => s + r.value, 0))} Cr` : ''}</td>)}
+      </tr>
+    );
+  };
+
+  const cell = (r, k) => {
+    const dim = r.status === 'Offered' ? 'text-[#9aa5b5]' : '';
+    const blank = r.status === 'Sold' && ['product', 'qty', 'rate', 'deliver', 'pay', 'freight'].includes(k) && (r[k] === null || r[k] === '');
+    if (blank) return <td key={k} className="px-3 py-2 font-semibold text-[#c0392b]">blank</td>;
+    switch (k) {
+      case 'date': return <td key={k} className="px-3 py-2">{shortDate(r.date)}</td>;
+      case 'customer': return <td key={k} className="px-3 py-2 font-medium">{r.customer}</td>;
+      case 'status': return <td key={k} className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${r.status === 'Sold' ? 'bg-[#e8f6ee] text-[#1f8a5b]' : 'bg-[#f0f2f6] text-[#77839a]'}`}>{r.status}</span></td>;
+      case 'qty': return <td key={k} className={`px-3 py-2 text-right tabular-nums ${dim}`}>{r.qty == null ? '–' : n2(r.qty, 1)}</td>;
+      case 'rate': return <td key={k} className={`px-3 py-2 text-right tabular-nums ${dim}`}>{r.rate == null ? '–' : n2(r.rate)}</td>;
+      case 'value': return <td key={k} className="px-3 py-2 text-right tabular-nums">{r.status === 'Sold' && r.qty && r.rate ? n2(r.value) : '–'}</td>;
+      case 'freight': return <td key={k} className="px-3 py-2">{FREIGHT(r.freight)}</td>;
+      case 'notes': return <td key={k} className="max-w-[240px] px-3 py-2 text-[13px]">{r.notes || <span className="text-[#9aa5b5]">–</span>}</td>;
+      default: return <td key={k} className={`px-3 py-2 ${dim}`}>{r[k]}</td>;
     }
-    return [...map.entries()].map(([key, items]) => ({ key, items })).sort((a, b) => String(a.key).localeCompare(String(b.key)));
-  }, [filtered, group]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const totals = useMemo(() => ({
-    offered: filtered.length,
-    sold: filtered.filter((r) => r.sold).length,
-    mt: filtered.reduce((s, r) => s + r.lines.reduce((a, l) => a + (Number(l.qty) || 0), 0), 0),
-    value: filtered.reduce((s, r) => s + r.value_crore, 0),
-  }), [filtered]);
+  };
 
   function copyTable() {
-    const head = ['Date', 'Salesperson', 'Customer', 'Product', 'MT', 'Rate', 'Value Cr', 'Dispatch', 'Payment', 'Freight', 'Status'];
-    const lines = filtered.flatMap((r) => (r.lines.length ? r.lines : [{}]).map((l) => [
-      r.entry_date, r.sp, r.customer, l.product || '', l.qty ?? '', l.rate ?? '', '', l.deliver || '', l.pay || '', l.freight || '', r.sold ? 'Sold' : 'Offered']));
-    navigator.clipboard?.writeText([head, ...lines].map((x) => x.join('\t')).join('\n'));
+    const head = shownCols.map((c) => c.label);
+    const body = list.map((r) => shownCols.map((c) => { const v = c.value(r); return v == null ? '' : v; }));
+    navigator.clipboard?.writeText([head, ...body].map((x) => x.join('\t')).join('\n'));
   }
+  const preset = (a, b) => { setFrom(a); setTo(b); };
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const fyStart = Number(today.slice(5, 7)) >= 4 ? `${today.slice(0, 4)}-04-01` : `${Number(today.slice(0, 4)) - 1}-04-01`;
+  const range = from === to ? shortDate(from) + (from === today ? ' (today)' : '') : `${shortDate(from)} – ${shortDate(to)}`;
+  const chip = 'rounded-full border border-[#e4e9f1] bg-white px-3 py-1 text-xs font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]';
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-3 rounded-[14px] border border-[#e4e9f1] bg-white p-4">
-        <label className={labelCls}>From<input type="date" className={inputCls} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        <label className={labelCls}>To<input type="date" className={inputCls} value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <label className={labelCls}>Salesperson
-          <select className={inputCls} value={sp} onChange={(e) => setSp(e.target.value)}>
-            <option value="">All</option>{data.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </label>
-        <label className={labelCls}>Customer<input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" /></label>
-        <label className={labelCls}>Subtotals by
-          <select className={inputCls} value={group} onChange={(e) => setGroup(e.target.value)}>
-            {GROUPS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-        </label>
-        <label className="mb-3 flex items-center gap-2 text-sm"><input type="checkbox" checked={soldOnly} onChange={(e) => setSoldOnly(e.target.checked)} /> Sold only</label>
-        <button className={btnGhost} onClick={copyTable}>Copy table</button>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="text-xl font-extrabold text-[#1b2943]">{mode === 'all' ? 'Offers' : 'Sold offers'} · {range}</h2>
+        <span className="text-xs text-[#77839a]">Updates by itself when a salesperson saves</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label="Offered" value={totals.offered} /><Stat label="Sold" value={totals.sold} />
-        <Stat label="Metric tonnes" value={totals.mt.toFixed(2)} /><Stat label="Value" value={crore(totals.value)} />
+      <div className="flex flex-wrap gap-3">
+        <Stat label="Offered" value={totals.offered} /><Stat label="Products sold" value={totals.lines} />
+        <Stat label="Volume sold" value={`${n2(totals.mt, 1)} MT`} /><Stat label="Value sold" value={`₹${n2(totals.value)} Cr`} />
+        {mode === 'all' && <Stat label="Sold %" value={totals.offered ? `${Math.round((100 * totals.sold) / totals.offered)}%` : '–'} />}
+        {days > 1 && mode === 'all' && <><Stat label="Offers a day" value={n2(totals.offered / days, 1)} /><Stat label="Sold a day" value={n2(totals.sold / days, 1)} /></>}
+        {from === to && <Stat label="No offers yet" value={quiet.length ? quiet.map((p) => p.name).join(', ') : 'Everyone has'} small />}
       </div>
 
-      <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
-        <table className="w-full min-w-[900px] text-left text-sm">
-          <thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
-            <tr><th className="px-3 py-2 !text-left">Date</th><th className="px-3 py-2 !text-left">Salesperson</th><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Products</th><th className="px-3 py-2 text-right">MT</th><th className="px-3 py-2 text-right">Value</th><th className="px-3 py-2 !text-left">Status</th></tr>
-          </thead>
-          <tbody>
-            {groups.map((g) => {
-              const gMt = g.items.reduce((s, r) => s + r.lines.reduce((a, l) => a + (Number(l.qty) || 0), 0), 0);
-              const gSold = g.items.filter((r) => r.sold).length;
-              const gVal = g.items.reduce((s, r) => s + r.value_crore, 0);
-              return (
-                <Fragment key={g.key}>
-                  {group !== 'none' && (
-                    <tr className="bg-[#315bd6] text-center text-sm font-medium text-white">
-                      <td colSpan={7} className="px-3 py-1.5">{String(g.key)}: {g.items.length} offered, {gSold} sold · {gMt.toFixed(2)} MT · {crore(gVal)}</td>
-                    </tr>
-                  )}
+      <div className="rounded-[14px] border border-[#e4e9f1] bg-white">
+        <div className="flex flex-wrap items-end gap-3 border-b border-[#e4e9f1] p-4">
+          <div className={labelCls}>Show
+            <span className="mt-1 inline-flex overflow-hidden rounded-[10px] border border-[#e4e9f1]">
+              {[['all', 'All offers'], ['sold', 'Sold only']].map(([k, l]) => (
+                <button key={k} type="button" aria-pressed={mode === k} onClick={() => { setMode(k); if (k === 'sold' && group === 'status') setGroup('none'); }}
+                  className={`px-3 py-2 text-xs font-semibold ${mode === k ? 'bg-[#1b2943] text-white' : 'bg-white text-[#4c5a71]'}`}>{l}</button>
+              ))}
+            </span>
+          </div>
+          <label className={labelCls}>From<input type="date" className={inputCls} value={from} max={today} onChange={(e) => { setFrom(e.target.value); if (to < e.target.value) setTo(e.target.value); }} /></label>
+          <label className={labelCls}>To<input type="date" className={inputCls} value={to} max={today} onChange={(e) => { setTo(e.target.value); if (from > e.target.value) setFrom(e.target.value); }} /></label>
+          <div className="mb-1 flex flex-wrap gap-1.5">
+            <button className={chip} onClick={() => preset(today, today)}>Today</button>
+            <button className={chip} onClick={() => preset(addDays(today, -1), addDays(today, -1))}>Yesterday</button>
+            <button className={chip} onClick={() => preset(addDays(today, -6), today)}>Last 7 days</button>
+            <button className={chip} onClick={() => preset(monthStart, today)}>This month</button>
+            <button className={chip} onClick={() => preset(fyStart, today)}>This year</button>
+          </div>
+          <label className={labelCls}>Customer<input className={inputCls} value={custQ} onChange={(e) => setCustQ(e.target.value)} placeholder="Type to filter" /></label>
+          <label className={labelCls}>Subtotals by
+            <select className={inputCls} value={group} onChange={(e) => setGroup(e.target.value)}>
+              {GROUPS.filter(([k]) => mode === 'all' || k !== 'status').map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+          <ActiveFilters table={table} />
+          <span className="flex-1" />
+          <button className={btnGhost} onClick={() => setShowCols((v) => !v)}>Choose columns</button>
+          <button className={btnGhost} onClick={copyTable}>Copy table</button>
+        </div>
+        {showCols && (
+          <div className="flex flex-wrap gap-3 border-t border-[#f0f2f6] px-4 py-2 text-sm">
+            {columns.map((c) => (
+              <label key={c.key} className="flex items-center gap-1.5"><input type="checkbox" checked={!hidden.includes(c.key)}
+                onChange={(e) => setHidden((h) => (e.target.checked ? h.filter((x) => x !== c.key) : (shownCols.length > 1 ? [...h, c.key] : h)))} />{c.label}</label>
+            ))}
+            <button className="text-xs font-semibold text-[#2448b6]" onClick={() => setHidden([])}>Show all</button>
+          </div>
+        )}
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-left text-sm">
+            <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
+              <tr>{shownCols.map((c) => <ColumnHeader key={c.key} table={table} column={c.key} />)}</tr>
+            </thead>
+            <tbody>
+              {list.length > 0 && sumCells(list, 'Total', 'bg-[#1e3a8a]')}
+              {blocks.map((g, i) => (
+                <Fragment key={g.key ?? i}>
+                  {g.key !== null && sumCells(g.items, String(g.key), 'bg-[#315bd6]')}
                   {g.items.map((r) => (
-                    <tr key={r.id} className="border-t border-[#f0f2f6]">
-                      <td className="px-3 py-2">{shortDate(r.entry_date)}</td>
-                      <td className="px-3 py-2">{r.sp}</td>
-                      <td className="px-3 py-2">{r.customer}</td>
-                      <td className="px-3 py-2">{r.lines.map((l) => [l.product, l.qty != null ? `${l.qty} MT` : 'blank', l.rate != null ? `₹${l.rate}` : ''].filter(Boolean).join(' ')).join('; ') || <span className="text-[#9aa5b5]">—</span>}</td>
-                      <td className="px-3 py-2 text-right">{r.lines.reduce((a, l) => a + (Number(l.qty) || 0), 0) || '—'}</td>
-                      <td className="px-3 py-2 text-right">{r.sold ? r.value_crore.toFixed(2) : '—'}</td>
-                      <td className="px-3 py-2">{r.sold ? <span className="text-[#1f8a5b]">Sold</span> : 'Offered'}</td>
-                    </tr>
+                    <tr key={r.key} className="border-t border-[#f0f2f6]">{shownCols.map((c) => cell(r, c.key))}</tr>
                   ))}
                 </Fragment>
-              );
-            })}
-            {!filtered.length && <tr><td colSpan={7} className="px-4 py-8 text-center text-[#77839a]">No offers in this range.</td></tr>}
-          </tbody>
-        </table>
+              ))}
+              {!list.length && <tr><td colSpan={shownCols.length} className="px-4 py-8 text-center text-[#77839a]">No {mode === 'all' ? 'offers' : 'sales'} for these filters.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <p className="px-4 py-2 text-xs text-[#77839a]">Click a column name to sort or filter it. Sold offers show one row per product. Grey figures on an offer that was not sold are what was quoted; totals count sold only.</p>
       </div>
 
       <div className="rounded-[14px] border border-[#e4e9f1] bg-white p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold text-[#1b2943]">By salesperson</h3>
-          <select className={inputCls} value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">
-            <option value="day">Today</option><option value="week">This week</option><option value="month">This month</option>
-            <option value="quarter">This quarter</option><option value="year">This financial year</option><option value="all">Since start</option>
-          </select>
+          <span className="inline-flex overflow-hidden rounded-[10px] border border-[#e4e9f1]">
+            {[['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year'], ['all', 'Since start']].map(([k, l]) => (
+              <button key={k} type="button" aria-pressed={period === k} onClick={() => setPeriod(k)}
+                className={`px-3 py-1.5 text-xs font-semibold ${period === k ? 'bg-[#1b2943] text-white' : 'bg-white text-[#4c5a71]'}`}>{l}</button>
+            ))}
+          </span>
         </div>
         {byPerson && (
+          <>
+          <ActiveFilters table={bpTable} />
           <table className="w-full text-sm">
-            <thead className="text-xs uppercase text-[#77839a]"><tr><th className="py-1 !text-left">Salesperson</th><th className="text-center">Offered</th><th className="text-center">Sold</th><th className="text-center">Offers a day</th><th className="text-center">Sold a day</th><th className="text-center">Value</th></tr></thead>
+            <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr>{bpCols.map((c) => <ColumnHeader key={c.key} table={bpTable} column={c.key} className="!text-center" />)}</tr></thead>
             <tbody className="divide-y divide-[#f0f2f6]">
-              {byPerson.rows.map((r) => (
-                <tr key={r.id}><td className="py-1.5">{r.name}</td><td className="text-center">{r.offered}</td><td className="text-center">{r.sold}</td><td className="text-center">{r.offered_per_day}</td><td className="text-center">{r.sold_per_day}</td><td className="text-center">{r.value_crore.toFixed(2)} Cr</td></tr>
+              {bpTable.rows.map((r) => (
+                <tr key={r.id}><td className="py-1.5 font-medium">{r.name}</td><td className="text-center">{r.offered}</td><td className="text-center">{r.sold}</td>
+                  <td className="text-center">{r.offered ? `${Math.round((100 * r.sold) / r.offered)}%` : '–'}</td><td className="text-center">{r.offered_per_day}</td><td className="text-center">{r.sold_per_day}</td><td className="text-center">{r.value_crore.toFixed(2)} Cr</td></tr>
               ))}
             </tbody>
           </table>
+          </>
         )}
       </div>
     </div>
@@ -167,11 +269,93 @@ function AdminOffered({ data, onError }) {
 }
 
 
-function Stat({ label, value }) {
+/* ---------- Targets (the super admin picks quantity or value per salesperson) ---------- */
+function AdminTargets({ data, tick, onError, notify }) {
+  const [info, setInfo] = useState(null);
+  const [edit, setEdit] = useState({});            // salesperson_id -> { metric, period, amount }
+  const [busy, setBusy] = useState('');
+  useEffect(() => { salesApi('/targets').then(setInfo).catch((e) => onError(e.message)); }, [tick, onError]);
+  const tgCols = useMemo(() => [
+    { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
+    { key: 'metric', label: 'Measured on', type: 'text', value: (r) => (r.target ? r.target.metric_label : 'Automatic') },
+    { key: 'period', label: 'Period', type: 'text', value: (r) => (r.target ? r.target.period_label : '') },
+    { key: 'amount', label: 'Target', type: 'number', value: (r) => (r.target ? r.target.amount : null) },
+    { key: 'pct', label: 'Progress %', type: 'number', value: (r) => (r.target ? r.target.pct : null) },
+  ], []);
+  const tgTable = useColumnTable(info?.rows || [], tgCols, { sort: { key: 'name', dir: 'asc' } });
+  if (!info) return <div className="text-sm text-[#77839a]">Loading targets…</div>;
+  const canEdit = info.can_edit;
+  const draft = (r) => edit[r.salesperson_id] || (r.target ? { metric: r.target.metric, period: r.target.period, amount: String(r.target.amount) } : { metric: 'qty', period: 'month', amount: '' });
+  const set = (r, patch) => setEdit((e) => ({ ...e, [r.salesperson_id]: { ...draft(r), ...patch } }));
+  async function save(r) {
+    const d = draft(r); setBusy(r.salesperson_id);
+    try {
+      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body: { metric: d.metric, period: d.period, amount: Number(d.amount) } });
+      setEdit((e) => { const { [r.salesperson_id]: _x, ...rest } = e; return rest; });
+      notify(`Target saved for ${r.name}`); setInfo(await salesApi('/targets'));
+    } catch (e) { onError(e.message); } finally { setBusy(''); }
+  }
+  async function clear(r) {
+    setBusy(r.salesperson_id);
+    try {
+      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body: { clear: true } });
+      setEdit((e) => { const { [r.salesperson_id]: _x, ...rest } = e; return rest; });
+      notify(`${r.name} is back on the automatic targets`); setInfo(await salesApi('/targets'));
+    } catch (e) { onError(e.message); } finally { setBusy(''); }
+  }
   return (
-    <div className="rounded-[14px] border border-[#e4e9f1] bg-white p-4">
-      <div className="text-xs text-[#77839a]">{label}</div>
-      <div className="mt-1 text-xl font-semibold text-[#1b2943]">{value}</div>
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-extrabold text-[#1b2943]">Targets</h2>
+        <p className="mt-1 text-sm text-[#77839a]">
+          {canEdit ? 'Choose for each salesperson what they are measured on: tonnes sold (quantity) or value sold (₹ crore), over a day, a week or a month. ' : 'Only the super admin can change targets. '}
+          Anyone without a target here keeps the automatic daily offers and sold targets. Progress counts sold lines only and updates as they save.
+        </p>
+      </div>
+      <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
+        <table className="w-full min-w-[820px] text-left text-sm">
+          <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
+            <tr>{tgCols.map((c) => <ColumnHeader key={c.key} table={tgTable} column={c.key} />)}{canEdit && <th className="px-3 py-2" />}</tr>
+          </thead>
+          <tbody>
+            {tgTable.rows.map((r) => {
+              const d = draft(r), t = r.target, unit = d.metric === 'qty' ? 'MT' : '₹ Cr', pct = t ? Math.min(100, t.pct) : 0;
+              return (
+                <tr key={r.salesperson_id} className="border-t border-[#f0f2f6] align-middle">
+                  <td className="px-3 py-2 font-medium">{r.name}</td>
+                  <td className="px-3 py-2">{canEdit
+                    ? <select className={inputCls} value={d.metric} onChange={(e) => set(r, { metric: e.target.value })} aria-label={`Measure for ${r.name}`}>{Object.entries(info.metrics).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                    : (t ? t.metric_label : <span className="text-[#9aa5b5]">Automatic</span>)}</td>
+                  <td className="px-3 py-2">{canEdit
+                    ? <select className={inputCls} value={d.period} onChange={(e) => set(r, { period: e.target.value })} aria-label={`Period for ${r.name}`}>{Object.entries(info.periods).map(([k, l]) => <option key={k} value={k}>{k === 'day' ? 'Per day' : k === 'week' ? 'Per week' : 'Per month'}</option>)}</select>
+                    : (t ? t.period_label : '')}</td>
+                  <td className="px-3 py-2">{canEdit
+                    ? <span className="flex items-center gap-1"><input className={`${inputCls} w-28`} inputMode="decimal" value={d.amount} placeholder="e.g. 500" aria-label={`Target for ${r.name}`}
+                      onChange={(e) => set(r, { amount: e.target.value.replace(/[^0-9.]/g, '') })} /><span className="text-xs text-[#77839a]">{unit}</span></span>
+                    : (t ? `${t.amount} ${t.metric === 'qty' ? 'MT' : '₹ Cr'}` : '')}</td>
+                  <td className="px-3 py-2">{t ? (
+                    <div className="min-w-[180px]"><div className="text-xs"><b>{t.done}</b> of {t.amount} {t.metric === 'qty' ? 'MT' : '₹ Cr'} · {t.pct}%</div>
+                      <div className="mt-1 h-2 overflow-hidden rounded bg-[#eef1f6]"><div className={`h-full ${t.pct >= 100 ? 'bg-[#1f8a5b]' : 'bg-[#315bd6]'}`} style={{ width: `${pct}%` }} /></div></div>
+                  ) : <span className="text-[#9aa5b5]">Automatic daily targets</span>}</td>
+                  {canEdit && <td className="whitespace-nowrap px-3 py-2 text-right">
+                    <button className={btnPrimary} disabled={busy === r.salesperson_id || !(Number(d.amount) > 0)} onClick={() => save(r)}>Save</button>
+                    {t && <button className={`${btnGhost} ml-2`} disabled={busy === r.salesperson_id} onClick={() => clear(r)}>Use automatic</button>}
+                  </td>}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value, small }) {
+  return (
+    <div className="min-w-[140px] rounded-[14px] border border-[#e4e9f1] bg-white p-4">
+      <div className="text-[11px] font-semibold text-[#77839a]">{label}</div>
+      <div className={`mt-1 font-extrabold text-[#1b2943] ${small ? 'text-sm' : 'text-2xl'}`}>{value}</div>
     </div>
   );
 }
@@ -194,6 +378,17 @@ function AdminOverdue({ data, reload, onError, notify }) {
     return c[daysKey] === null || c[daysKey] >= n;
   }).sort((a, b) => (b[daysKey] ?? 1e9) - (a[daysKey] ?? 1e9)), [data.customers, chip, mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const lastKey = `last_${mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}`;
+  const odCols = useMemo(() => [
+    { key: 'name', label: 'Customer', type: 'text', value: (c) => c.name },
+    { key: 'owner', label: 'Owner', type: 'text', value: (c) => c.owner },
+    { key: 'last', label: `Last ${mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}`, type: 'date', value: (c) => c[lastKey] || '' },
+    { key: 'days', label: 'Days ago', type: 'number', value: (c) => c[daysKey] },
+    { key: 'limit', label: 'Limit (days)', type: 'number', value: (c) => c[dueKey] },
+    { key: 'star', label: 'Star', type: 'text', value: (c) => (c.is_star ? 'Star' : 'No star') },
+  ], [mode, lastKey, daysKey, dueKey]);
+  const odTable = useColumnTable(rows, odCols, { sort: { key: 'days', dir: 'desc' } });
+
   const summary = useMemo(() => {
     const m = new Map();
     for (const c of data.customers.filter((x) => !x.is_ignored && x[overKey])) m.set(c.owner, (m.get(c.owner) || 0) + 1);
@@ -215,11 +410,12 @@ function AdminOverdue({ data, reload, onError, notify }) {
           <button key={k} onClick={() => setChip(k)} className={`rounded-full px-3 py-1.5 text-xs ${chip === k ? 'bg-[#ECEBE7] text-white' : 'border border-[#e4e9f1]'}`}>{l}</button>
         ))}
       </div>
+      <ActiveFilters table={odTable} />
       <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
         <table className="w-full min-w-[720px] text-left text-sm">
-          <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Owner</th><th className="px-3 py-2 !text-left">Last {mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}</th><th className="px-3 py-2 text-right">Days since</th><th className="px-3 py-2 text-right">Due every</th><th className="px-3 py-2 text-center">Star</th></tr></thead>
+          <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr>{odCols.map((c) => <ColumnHeader key={c.key} table={odTable} column={c.key} />)}</tr></thead>
           <tbody className="divide-y divide-[#f0f2f6]">
-            {rows.map((c) => (
+            {odTable.rows.map((c) => (
               <tr key={c.id} className={c[overKey] ? 'bg-[#fdf1f1]' : ''}>
                 <td className="px-3 py-2">{c.name}</td>
                 <td className="px-3 py-2">{c.owner}</td>
@@ -229,7 +425,7 @@ function AdminOverdue({ data, reload, onError, notify }) {
                 <td className="px-3 py-2 text-center"><button onClick={() => toggleStar(c)} aria-label="Toggle star" className="text-amber-500">{c.is_star ? '★' : '☆'}</button></td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-[#77839a]">Nobody in this list.</td></tr>}
+            {!odTable.rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-[#77839a]">Nobody in this list.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -244,7 +440,7 @@ function AdminOverdue({ data, reload, onError, notify }) {
 /* ---------- Salespeople ---------- */
 const BUCKETS = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['quarter', 'Quarterly'], ['year', 'Annually'], ['since', 'Since start']];
 
-function AdminPeople({ data, onError }) {
+function AdminPeople({ data, tick, onError }) {
   const [period, setPeriod] = useState('week');
   const [series, setSeries] = useState(null);
   const [hidden, setHidden] = useState({});
@@ -256,8 +452,8 @@ function AdminPeople({ data, onError }) {
   const [person, setPerson] = useState(null);
   const colours = ['#2563eb', '#059669', '#dc2626', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#4f46e5', '#ea580c', '#0d9488', '#9333ea'];
 
-  useEffect(() => { salesApi(`/series?period=${period}`).then(setSeries).catch((e) => onError(e.message)); }, [period, onError]);
-  useEffect(() => { salesApi(`/admin/team-table?bucket=${bucket}`).then(setTable).catch((e) => onError(e.message)); }, [bucket, onError]);
+  useEffect(() => { salesApi(`/series?period=${period}`).then(setSeries).catch((e) => onError(e.message)); }, [period, tick, onError]);
+  useEffect(() => { salesApi(`/admin/team-table?bucket=${bucket}`).then(setTable).catch((e) => onError(e.message)); }, [bucket, tick, onError]);
   const pid = data.people[personIdx]?.id;
   useEffect(() => {
     if (!pid) return;
@@ -366,6 +562,15 @@ function AdminCustomers({ data, reload, onError, notify }) {
   const rows = data.customers.filter((c) => (view === 'ignored' ? c.is_ignored : true)
     && (!q || c.name.toLowerCase().includes(q.toLowerCase()) || (c.owner || '').toLowerCase().includes(q.toLowerCase())));
 
+  const cuCols = useMemo(() => [
+    { key: 'name', label: 'Customer', type: 'text', value: (c) => c.name },
+    { key: 'owner', label: 'Salesperson', type: 'text', value: (c) => c.owner },
+    { key: 'star', label: 'Star', type: 'text', value: (c) => (c.is_star ? 'Star' : 'No star') },
+    { key: 'ignore', label: 'Ignore', type: 'text', value: (c) => (c.is_ignored ? 'Ignored' : 'Not ignored') },
+    { key: 'email', label: 'Emails', type: 'text', value: (c) => c.email_to || '' },
+  ], []);
+  const cuTable = useColumnTable(rows, cuCols, { sort: { key: 'name', dir: 'asc' } });
+
   async function patch(c, body, ok) {
     try { await salesApi(`/customers/${c.id}`, { method: 'PATCH', body }); notify(ok); reload(); } catch (e) { onError(e.message); }
   }
@@ -393,11 +598,12 @@ function AdminCustomers({ data, reload, onError, notify }) {
           <button className={btnPrimary} onClick={() => setAdding(true)}>Add customer</button>
         </div>
       </div>
+      <ActiveFilters table={cuTable} />
       <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
         <table className="w-full min-w-[860px] text-left text-sm">
-          <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr><th className="px-3 py-2 !text-left">Customer</th><th className="px-3 py-2 !text-left">Salesperson</th><th className="px-3 py-2 text-center">Star</th><th className="px-3 py-2 text-center">Ignore</th><th className="px-3 py-2 !text-left">Emails</th><th className="px-3 py-2 !text-left"></th></tr></thead>
+          <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr>{cuCols.map((c) => <ColumnHeader key={c.key} table={cuTable} column={c.key} />)}<th className="px-3 py-2" /></tr></thead>
           <tbody className="divide-y divide-[#f0f2f6]">
-            {rows.map((c) => (
+            {cuTable.rows.map((c) => (
               <tr key={c.id}>
                 <td className="px-3 py-2">{c.name}</td>
                 <td className="px-3 py-2">
@@ -413,7 +619,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
                 <td className="px-3 py-2"><button className="text-sm text-[#315bd6]" onClick={() => setEditing(c)}>Edit</button></td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-[#77839a]">No customers.</td></tr>}
+            {!cuTable.rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-[#77839a]">No customers.</td></tr>}
           </tbody>
         </table>
       </div>

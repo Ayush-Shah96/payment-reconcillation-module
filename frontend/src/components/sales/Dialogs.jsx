@@ -12,15 +12,33 @@ export const DEFAULT_TEMPLATE = {
   cc: '',
 };
 
-export function Modal({ title, onClose, children, width = 'max-w-xl' }) {
+/* Popups are larger than before: each requested width steps up one size. */
+const BIGGER = { 'max-w-lg': 'max-w-4xl', 'max-w-xl': 'max-w-4xl', 'max-w-2xl': 'max-w-5xl', 'max-w-3xl': 'max-w-6xl', 'max-w-4xl': 'max-w-7xl', 'max-w-5xl': 'max-w-7xl' };
+
+export function Modal({ title, onClose, children, width = 'max-w-xl', full = false }) {
+  width = BIGGER[width] || width;
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+  if (full) {
+    // Fills the whole content area; the left sidebar (--sidebar-width) stays visible and usable.
+    return (
+      <div className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-white lg:left-[var(--sidebar-width,0px)]">
+        <div role="dialog" aria-label={title} className="min-h-full p-4 sm:p-6">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
+            <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-lg text-[#77839a] hover:bg-[#f1f2f5]">×</button>
+          </div>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-8" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-[15px] bg-white p-6 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
           <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-[#77839a] hover:bg-[#f1f2f5]">×</button>

@@ -11,10 +11,14 @@ async function getJson(path) {
   return response.json();
 }
 
-/** Invoice-only UTR mapping. Voucher/email composition is intentionally deferred until the inbox is fully mapped. */
+/** Invoice mapping for one bank credit (a UTR or a cheque).
+ *  Opened without a method (or with AUTO) it picks Best Case or FIFO itself - whichever pays off more invoices - and ticks the
+ *  invoices; when it cannot decide it opens on Manual with nothing ticked. Nothing is saved until the person presses Save. */
 export default function VoucherModal({ row, method: initialMethod, onClose, onSave }) {
   const editable = !!row.canEdit;
-  const [method, setMethod] = useState(initialMethod || 'MANUAL');
+  const startAuto = !initialMethod || initialMethod === 'AUTO';
+  const [method, setMethod] = useState(startAuto ? 'MANUAL' : initialMethod);
+  const first = startAuto ? 'AUTO' : initialMethod;       // the way the list is first filled: AUTO, BEST, FIFO or MANUAL (what is saved)
   const [invoices, setInvoices] = useState(null);
   const [picked, setPicked] = useState(null);
   const [filter, setFilter] = useState('');
@@ -22,6 +26,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
   const [status, setStatus] = useState('');
   const [saving, setSaving] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [autoNote, setAutoNote] = useState(null);     // { decided, basis } of the automatic choice
 
   useEffect(() => {
     const esc = event => { if (event.key === 'Escape') onClose(); };
@@ -31,15 +36,19 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
 
   useEffect(() => {
     let alive = true;
-    getJson(`/api/reconciliation/sales/receipts/${row.id}/proposal?method=MANUAL`)
+    getJson(`/api/reconciliation/sales/receipts/${row.id}/proposal?method=${first}`)
       .then(result => {
         if (!alive) return;
         setInvoices(result.invoices || []);
         setPicked(asPicks(result.invoices));
+        if (startAuto) {
+          setMethod(result.method || 'MANUAL');
+          setAutoNote({ decided: !!result.decided, basis: result.basis || '', saved: !!result.saved });
+        }
       })
       .catch(err => { if (alive) setError(err?.message || 'Could not load the customer invoices.'); });
     return () => { alive = false; };
-  }, [row.id]);
+  }, [row.id, startAuto, first]);
 
   const picks = picked || {};
   const totalPaise = Object.values(picks).reduce((sum, value) => sum + paise(value), 0);
@@ -52,22 +61,22 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
       : invalid ? `Enter a valid amount for ${invalid}.` : '';
   const shown = useMemo(() => (invoices || []).filter(invoice => !filter || invoice.invoiceNumber.toLowerCase().includes(filter.trim().toLowerCase())), [invoices, filter]);
 
-  async function applySuggestion() {
-    if (method === 'MANUAL') return;
+  async function applySuggestion(which = method) {
+    if (which === 'MANUAL') return;
     setSuggesting(true); setError(''); setStatus('');
     try {
-      const result = await getJson(`/api/reconciliation/sales/receipts/${row.id}/proposal?method=${method}`);
+      const result = await getJson(`/api/reconciliation/sales/receipts/${row.id}/proposal?method=${which}`);
       setInvoices(result.invoices || []);
       setPicked(asPicks(result.invoices));
-      if (Object.keys(asPicks(result.invoices)).length) setStatus(`${method === 'BEST' ? 'Best Case' : 'FIFO'} suggestion loaded. Review it and save when correct.`);
-      else setStatus(method === 'BEST' ? 'No unique, evidence-backed match was found. Select the invoice(s) manually.' : 'No open invoices are available for this receipt.');
+      if (Object.keys(asPicks(result.invoices)).length) setStatus(`${which === 'BEST' ? 'Best Case' : 'FIFO'} suggestion loaded. Review it and save when correct.`);
+      else setStatus(which === 'BEST' ? 'No unique, evidence-backed match was found. Select the invoice(s) manually.' : 'No open invoices are available for this receipt.');
     } catch (err) { setError(err?.message || 'Could not suggest invoices.'); }
     finally { setSuggesting(false); }
   }
 
   function choose(next) {
-    setMethod(next); setStatus(''); setError('');
-    // Changing tabs alone never applies a proposal. This keeps the invoice list unselected on open.
+    setMethod(next); setStatus(''); setError(''); setAutoNote(null);
+    if (next !== 'MANUAL') applySuggestion(next);      // Best Case and FIFO fill the list at once; Manual keeps what is ticked
   }
 
   function toggle(invoice) {
@@ -86,7 +95,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
     const items = Object.entries(picks).map(([invoiceNumber, amount]) => ({ invoiceNumber, amount: Number(amount) }));
     try {
       await onSave(items, method, false);
-      setStatus(items.length ? 'Invoice mapping saved. The Accounts email is enabled after all eligible UTRs are mapped.' : 'Invoice mapping cleared.');
+      setStatus(items.length ? 'Invoice mapping saved. You can now email this payment to Accounts from the Payments list.' : 'Invoice mapping cleared.');
     } catch (err) { setError(err?.message || 'Could not save invoice mapping.'); }
     finally { setSaving(false); }
   }
@@ -97,8 +106,8 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
       <header className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-3">
         <div>
           <h2 className="recon-modal-title">{row.customerName || 'Customer invoices'}</h2>
-          <p className="mt-0.5 text-[11px] text-slate-600">₹{money(row.amount)} · UTR: {row.utr || 'Not available'} · {row.bank || 'Bank'} · {dateLabel(row.receiptDate)}</p>
-          <p className="mt-1 text-[10px] text-slate-500">Choose the invoice(s) paid by this bank credit. Saving here records the mapping only; it does not mark the receipt Paid.</p>
+          <p className="mt-0.5 text-[11px] text-slate-600">₹{money(row.amount)} · {row.utr ? `UTR: ${row.utr}` : row.isCheque ? `Cheque${row.chequeNo ? ` ${row.chequeNo}` : ''}` : 'UTR: Not available'} · {row.bank || 'Bank'} · {dateLabel(row.receiptDate)}</p>
+          <p className="mt-1 text-[10px] text-slate-500">Best Case or FIFO is chosen for you (whichever pays off more invoices). Check it, change it if needed, then save. Saving records the mapping only; it does not mark the receipt Paid.</p>
         </div>
         <button type="button" onClick={onClose} aria-label="Close" className="px-2 text-xl leading-none text-slate-500">×</button>
       </header>
@@ -110,10 +119,9 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
                 disabled={saving || suggesting} onClick={() => choose(key)}
                 className={`rounded-full border px-3 py-1.5 text-[11px] font-semibold ${method === key ? 'border-[#1b4f99] bg-[#1b4f99] text-white' : 'border-slate-300 bg-white text-slate-600'}`}>{label}</button>)}
             </div>
-            {method !== 'MANUAL' && <button type="button" disabled={suggesting || saving || !invoices?.length} onClick={applySuggestion} className="forecast-control font-bold disabled:opacity-40">
-              {suggesting ? 'Checking…' : `Suggest ${method === 'BEST' ? 'Best Case' : 'FIFO'} invoices`}
-            </button>}
           </div>
+          {autoNote && <p data-testid="auto-basis" className={`rounded border px-2 py-1 text-[10px] font-semibold ${autoNote.decided ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+            {autoNote.decided ? `✓ Selected ${method === 'BEST' ? 'Best Case' : method === 'FIFO' ? 'FIFO' : 'saved invoices'} automatically · ${autoNote.basis}` : `Manual · ${autoNote.basis}`}</p>}
           <p className="text-[10px] text-slate-500">{method === 'BEST'
             ? 'Best Case suggests only explicit invoice references or a unique amount / invoice-run match. Ambiguous matches stay unselected.'
             : method === 'FIFO' ? 'FIFO suggests oldest-due invoices first. Review the suggested amounts before saving.'
@@ -145,7 +153,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
           {status && <div role="status" className="text-[10px] font-semibold text-blue-700">{status}</div>}
           {error && <div role="alert" className="forecast-inline-error">{error}</div>}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-            <p className="max-w-xl text-[10px] text-slate-500">Once all eligible UTRs have been mapped, the consolidated voucher email to Accounts becomes available in the Payments inbox.</p>
+            <p className="max-w-xl text-[10px] text-slate-500">After saving, this payment can be emailed to Accounts straight away from the Payments list; you do not need to finish the other UTRs first.</p>
             <div className="flex gap-2">
               <button type="button" onClick={onClose} className="forecast-control">Close</button>
               <button type="button" disabled={invoices === null || saving || suggesting || !!problem} onClick={save} className={dark}>{saving ? 'Saving…' : 'Save invoice mapping'}</button>

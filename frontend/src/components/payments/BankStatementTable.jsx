@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cachedGet } from '@/lib/apiFetch';
+import { cachedGet, peekLast } from '@/lib/apiFetch';
 import { downloadFile } from '@/lib/downloadFile';
 import { ActiveFilters, ColumnHeader, filterRows, useColumnTable } from '@/components/table/ColumnFilters';
 import { dateLabel, inr, money } from '@/components/reconciliation/format';
@@ -39,15 +39,19 @@ export default function BankStatementTable() {
     const opened = useRef(false);
 
     const load = useCallback(async (force = false) => {
-        setLoading(true); setError('');
+        setError('');
+        const url = '/api/reconciliation/statement-lines?all=true';
+        const last = force === true ? null : peekLast(url);
+        if (last) setLoading(false); else setLoading(true);                  // the last statement is painted at once, then refreshed quietly
         try {
-            const answer = await cachedGet('/api/reconciliation/statement-lines?all=true', { force: force === true });
+            const answer = last && !opened.current ? last : await cachedGet(url, { force: force === true });
             if (!opened.current) {          // open on the dates chosen at the last upload; the Date header changes or removes them
                 opened.current = true;
                 const { start, end } = answer.period || {};
                 if (start || end) setFilter('date', { from: start || '', to: end || '' });
             }
             setData(answer);
+            if (answer === last) { const fresh = await cachedGet(url); if (fresh !== last) setData(fresh); }
         } catch (err) { setError(err?.status === 403 ? 'Bank statements are visible to the accounts team only.' : (err?.message || 'Could not load the bank statement.')); }
         finally { setLoading(false); }
     }, [setFilter]);

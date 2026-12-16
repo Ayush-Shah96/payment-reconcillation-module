@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { salesApi } from './api';
 import SalespersonView from './SalespersonView';
 import AdminView from './AdminView';
@@ -9,6 +9,9 @@ export default function SalesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [tick, setTick] = useState(0);             // bumped when something changes, so the admin tables fetch again
+  const [liveAt, setLiveAt] = useState('');
+  const seen = useRef(null);
 
   const load = useCallback(async () => {
     try {
@@ -22,6 +25,28 @@ export default function SalesPage() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // Admin screens follow the salespeople live: a cheap fingerprint is asked for every 5 seconds (only while the tab is in view) and
+  // the tables reload only when it changes. A salesperson ticking or unticking Offered shows up here within seconds.
+  const isAdmin = !!data?.is_admin;
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let alive = true;
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const p = await salesApi('/admin/pulse');
+        if (!alive) return;
+        setLiveAt(p.now);
+        if (seen.current !== null && p.version !== seen.current) { setTick((n) => n + 1); load(); }
+        seen.current = p.version;
+      } catch { /* the next check tries again */ }
+    };
+    check();
+    const id = setInterval(check, 5000);
+    document.addEventListener('visibilitychange', check);
+    return () => { alive = false; clearInterval(id); document.removeEventListener('visibilitychange', check); };
+  }, [isAdmin, load]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -45,10 +70,11 @@ export default function SalesPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-[9px] font-extrabold uppercase tracking-[.16em] text-[#5676cb]">Commercial operations</div>
-          <h1 className="mt-1 text-[24px] font-extrabold tracking-[-.03em] text-[#1b2943]">Sales Tracker</h1>
+          <h1 className="mt-1 text-[24px] font-extrabold tracking-[-.03em] text-[#1b2943]">Offers</h1>
           <p className="mt-1 text-[11.5px] text-[#77839a]">{data.is_admin ? 'Everyone\'s offers, sales and customers.' : 'Your customers: offers, sold entries and emails for today.'}</p>
         </div>
         <div className="flex items-center gap-2">
+          {data.is_admin && <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1f8a5b]" title="Checked every 5 seconds"><i className="inline-block h-2 w-2 rounded-full bg-[#1f8a5b]" />Live{liveAt ? ` · ${liveAt}` : ''}</span>}
           <span className="rounded-[9px] border border-[#e2e8f0] bg-white px-3 py-2 text-[11px] font-semibold text-[#4c5a71]">{data.me.name} · {roleLabel}</span>
           <button onClick={() => load()} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[11.5px] font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]">Refresh</button>
         </div>
@@ -58,7 +84,7 @@ export default function SalesPage() {
       {notice && <div role="status" className="fixed bottom-4 right-4 z-50 rounded-[10px] bg-[#1b2943] px-4 py-2 text-[12px] text-white shadow-lg">{notice}</div>}
 
       {data.is_admin ? (
-        <AdminView data={data} reload={load} onError={setError} notify={setNotice} />
+        <AdminView data={data} reload={load} onError={setError} notify={setNotice} tick={tick} />
       ) : (
         <SalespersonView data={data} reload={load} onError={setError} notify={setNotice} />
       )}

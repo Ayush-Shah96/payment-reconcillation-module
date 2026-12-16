@@ -39,6 +39,14 @@ const inflight = new Map();
 function tokenTag() {
     try { return (window.localStorage.getItem(TOKEN_KEY) || '').slice(-16); } catch { return ''; }
 }
+// The last good answer of each URL, kept for half an hour and NOT emptied by saves. A screen paints it at once on the next visit
+// and then refreshes quietly (the same way the dashboard does), so the person never waits on a blank screen.
+const LAST_MS = 30 * 60 * 1000;
+const lastGood = new Map();
+export function peekLast(url) {
+    const hit = lastGood.get(`${tokenTag()}|${url}`);
+    return hit && Date.now() - hit.at < LAST_MS ? hit.data : null;
+}
 let epoch = 0;
 export function clearApiCache() {
     epoch += 1;
@@ -63,6 +71,7 @@ export async function cachedGet(url, { force = false } = {}) {
             throw error;
         }
         const data = await response.json();
+        lastGood.set(key, { at: Date.now(), data });
         if (startedAt === epoch) answers.set(key, { at: Date.now(), data });
         return data;
     })().finally(() => { if (inflight.get(key) === call) inflight.delete(key); });

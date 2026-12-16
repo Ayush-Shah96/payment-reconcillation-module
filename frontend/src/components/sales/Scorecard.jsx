@@ -29,9 +29,9 @@ export function ScoreTiles({ sc, target, companyAverage, isSuperNote, compact })
         <Tile label="Best day" value={sc.best_day.offered} sub={sc.best_day.date ? fmtDate(sc.best_day.date) : 'No offers yet'} />
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <Tile label="This week" value={sc.rank ? `${ordinal(sc.rank)} of ${sc.of}` : '—'} sub="Offered this week, by rank" />
-        <Tile label="★ Star customers" value={`${sc.stars.done} of ${sc.stars.total}`} sub={`got an offer in the last ${sc.stars.limit_days} days`} />
-        <Tile label="Company average" value={`${companyAverage.offers} a day`} sub={isSuperNote ? 'Real average (super admin)' : 'Shown to everyone'} />
+        {sc.rank != null && <Tile label="This week" value={`${ordinal(sc.rank)} of ${sc.of}`} sub="Offered this week, by rank" />}
+        {sc.stars && <Tile label="★ Star customers" value={`${sc.stars.done} of ${sc.stars.total}`} sub={`got an offer in the last ${sc.stars.limit_days} days`} />}
+        {companyAverage && <Tile label="Company average" value={`${companyAverage.offers} offers · ${companyAverage.sales} sold a day`} sub={isSuperNote ? 'Real average (super admin)' : 'Shown to everyone'} />}
       </div>
     </div>
   );

@@ -1,5 +1,7 @@
 'use client';
+import { useEffect, useRef } from 'react';
 import { PLACES, lineValue, crore } from './util';
+import ProductInput from './ProductInput';
 import { inputCls, btnPrimary, btnGhost } from './Dialogs';
 
 export const emptyLine = () => ({ product: '', qty: '', rate: '', deliver: '', pay: '', freight: '', notes: '' });
@@ -10,17 +12,23 @@ export default function EntryEditor({ customerName, lines, note, onChange, onSav
   const add = () => onChange({ lines: [...lines, emptyLine()], note });
   const remove = (i) => onChange({ lines: lines.filter((_, j) => j !== i).length ? lines.filter((_, j) => j !== i) : [emptyLine()], note });
   const total = lines.reduce((s, l) => s + lineValue(l.qty, l.rate), 0);
-  const listId = `products-${customerName.replace(/\W+/g, '').slice(0, 20)}`;
+  const box = useRef(null);
+  const prevCount = useRef(0);
+  // Sold pressed (or another product added): the cursor goes straight to the Product box.
+  useEffect(() => {
+    const inputs = box.current?.querySelectorAll('[data-prod]');
+    if (inputs && inputs.length) inputs[inputs.length - 1].focus();
+    prevCount.current = lines.length;
+  }, [lines.length]);
   return (
-    <div className="mt-2 rounded-[10px] border border-[#c9d7f7] bg-[#eef3ff]/40 p-3" onKeyDown={(e) => {
+    <div ref={box} className="mt-2 rounded-[10px] border border-[#c9d7f7] bg-[#eef3ff]/40 p-3" onKeyDown={(e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); onSave(); }
       if (e.key === 'Escape') onCancel();
     }}>
-      <datalist id={listId}>{(products || []).map((p) => <option key={p.name} value={p.code || p.name}>{p.name}</option>)}</datalist>
       <datalist id="sales-deliver">{PLACES.map((p) => <option key={p} value={p} />)}</datalist>
       {lines.map((l, i) => (
         <div key={i} className="mb-2 grid grid-cols-2 gap-2 lg:grid-cols-[minmax(0,2fr)_repeat(2,minmax(0,1fr))_minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.5fr)_auto]">
-          <input className={inputCls} list={listId} placeholder="Product (name or code)" aria-label="Product" value={l.product} onChange={(e) => set(i, 'product', e.target.value)} />
+          <ProductInput value={l.product} products={products} onChange={(v) => set(i, 'product', v)} />
           <input className={inputCls} inputMode="decimal" placeholder="Qty MT" aria-label="Quantity (MT)" value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} />
           <input className={inputCls} inputMode="decimal" placeholder="Rate ₹/kg" aria-label="Rate (₹/kg)" value={l.rate} onChange={(e) => set(i, 'rate', e.target.value)} />
           <input className={inputCls} list="sales-deliver" placeholder="Deliver from" aria-label="Deliver from" value={l.deliver} onChange={(e) => set(i, 'deliver', e.target.value)} />

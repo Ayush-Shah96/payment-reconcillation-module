@@ -1,11 +1,13 @@
 /* Offer email: fills the salesperson's template, marks every typed value (shown bold italic),
    and produces the Outlook draft (.eml) or the phone links. Mirrors the C9 offer rules. */
 import { validityText, freightFrom, payFrom, lineValue } from './util';
+import { renderFormat, blankFields as fmtBlanks, markedToHtml, plain as fmtPlain } from './offerFormats';
+export { markedToHtml };
 
 export const OPEN = '\u0001';
 export const CLOSE = '\u0002';
 const mark = (v) => `${OPEN}${v}${CLOSE}`;
-export const plain = (s) => String(s).replace(/[\u0001\u0002]/g, '');
+export const plain = fmtPlain;
 
 const PLACEHOLDER = /\[(qty|rate|product|payment|freight|place|validity)\]/g;
 
@@ -16,8 +18,8 @@ export function buildEmail({ tpl, customer, form, user, validity, todayIso, prod
     return hit ? hit.name : String(v || '').trim();
   };
   const items = (form.items || [])
-    .map((i) => ({ product: codeToName(i.product), qty: String(i.qty || '').trim(), rate: String(i.rate || '').trim() }))
-    .filter((i) => i.product || i.qty || i.rate);
+    .map((i) => ({ ...i, product: codeToName(i.product), qty: String(i.qty || '').trim(), rate: String(i.rate || '').trim() }))
+    .filter((i) => i.product || i.qty || i.rate || i.tanker || i.location || i.from);
   const list = items.length ? items : [{ product: '', qty: '', rate: '' }];
   const many = list.length > 1;
   const one = list[0];
@@ -65,14 +67,22 @@ export function buildEmail({ tpl, customer, form, user, validity, todayIso, prod
     }
     return s.replace(/\{(\w+)\}/g, (m, k) => (k in map ? map[k] : m)).replace(/\n{3,}/g, '\n\n');
   };
-  const subjectMarked = fill(tpl.subject);
-  const bodyMarked = fill(tpl.body);
+  let subjectMarked = fill(tpl.subject);
+  let bodyMarked = fill(tpl.body);
+  if (form.format) {
+    const out = renderFormat(form.format, {
+      customer, items: list.filter((x) => x.product || x.qty || x.rate || x.tanker || x.location || x.from), form, user, columns: form.columns,
+      validity, todayIso, payText: payment || form.format.payment || '', signature, offeredAt: form.offeredAt,
+    });
+    subjectMarked = out.subjectMarked;
+    bodyMarked = out.body;
+  }
   return {
     subject: plain(subjectMarked),
     subjectMarked,
     text: plain(bodyMarked),
     marked: bodyMarked,
-    blanks: blankFields(bodyMarked),
+    blanks: form.format ? fmtBlanks(`${subjectMarked}\n${bodyMarked}`) : blankFields(bodyMarked),
     valid: v,
     validityPassed: false,
     total: list.reduce((sum, x) => sum + lineValue(x.qty, x.rate), 0),
@@ -91,15 +101,7 @@ export function blankFields(markedText) {
   return found;
 }
 
-/* ---- HTML / MIME for the Outlook draft ---- */
-const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-export function markedToHtml(marked) {
-  return escapeHtml(marked)
-    .replace(/\u0001/g, '<b><i>')
-    .replace(/\u0002/g, '</i></b>')
-    .replace(/\n/g, '<br>');
-}
+/* ---- MIME for the Outlook draft (the HTML comes from offerFormats.markedToHtml) ---- */
 
 function b64(text) {
   const bytes = new TextEncoder().encode(text);

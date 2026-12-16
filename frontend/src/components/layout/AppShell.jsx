@@ -18,7 +18,7 @@ const NAV = [
   { href: '/invoices', accessKey: 'invoices', label: 'Invoices', d: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
   { href: '/credit-limit', accessKey: 'credit-limit', label: 'Credit limits', d: 'M3 6h18v12H3zM3 10h18M7 14h3' },
   { href: '/upload', accessKey: 'upload', label: 'Master data', d: 'M4 6h16v13H4zM8 3h8M8 10h8M8 14h5' },
-  { href: '/sales', accessKey: 'sales', label: 'Sales Tracker', d: 'M3 3v18h18M7 14l4-4 4 4 6-7' },
+  { href: '/sales', accessKey: 'sales', label: 'Offers', d: 'M3 3v18h18M7 14l4-4 4 4 6-7' },
   { href: '/settings', accessKey: 'settings', label: 'Settings', d: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4 12H2m20 0h-2M12 4V2m0 20v-2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19' },
 ];
 const shellReadInflight = new Map();
@@ -122,12 +122,12 @@ export function AppShell({ children }) {
     {mobileOpen && <button aria-label="Close navigation" className="enterprise-mobile-scrim" onClick={() => setMobileOpen(false)}/>}
     <aside className={cn('enterprise-sidebar mobile-app-sidebar', mobileOpen && 'mobile-open', collapsed && 'is-collapsed')} data-no-invert>
       <div className="enterprise-brand">
-        <Link className="enterprise-brand-home" href="/" title="Open Collections" aria-label="Open Collections home">
+        <a className="enterprise-brand-home" href="https://9x9mm1k5-5173.inc1.devtunnels.ms" title="Open Collections" aria-label="Open Collections home">
           <span className="enterprise-brand-mark">
             {logoUrl ? <img src={logoUrl} alt="Company logo"/> : <svg viewBox="0 0 32 32" fill="none"><path d="M4 9 16 3l12 6-12 6L4 9Z" stroke="currentColor" strokeWidth="2"/><path d="m4 16 12 6 12-6M4 23l12 6 12-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>}
           </span>
           {!collapsed && <span className="enterprise-brand-copy"><strong>Collections</strong><span>{companyName || 'Finance workspace'}</span></span>}
-        </Link>
+        </a>
         <button onClick={toggleCollapse} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} className="enterprise-collapse"><Icon d="M15 18l-6-6 6-6" size={16}/></button>
       </div>
       <nav className="enterprise-navigation">

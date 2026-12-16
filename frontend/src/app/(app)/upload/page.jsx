@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useToast } from '@/lib/toast';
 import { extractEmails, BLANK_LOCATION, BLANK_LOCATION_LABEL } from '@/lib/utils';
 import BankStatementUpload from '@/components/reconciliation/BankStatementUpload';
+import ChequeUpload from '@/components/reconciliation/ChequeUpload';
 const TABS = [
     {
         key: 'outstanding', label: 'Outstanding Invoices', desc: 'Upload AR outstanding / invoice data snapshot',
@@ -299,7 +300,7 @@ export default function MasterDataPage() {
           </div>
         </div>)}
 
-      {activeTab === 'statements' && (<div className="master-data-panel-wrap master-data-statements flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /></div>)}
+      {activeTab === 'statements' && (<div className="master-data-panel-wrap master-data-statements flex-1 min-h-0 overflow-y-auto"><BankStatementUpload /><div className="mt-4"><ChequeUpload /></div></div>)}
       {activeTab === 'people' && (<div className="master-data-panel-wrap master-data-people-wrap flex-1 min-h-0 overflow-y-auto">
           <PeopleDirectoryTab />
         </div>)}

@@ -2,7 +2,9 @@
 import { useMemo, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
-import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, OPEN, CLOSE } from './email';
+import { inputFields, markedToHtml } from './offerFormats';
+import { COLUMN_LABELS } from './defaultFormats';
+import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText } from './email';
 import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
@@ -10,67 +12,85 @@ function loadValidity() {
   try { return JSON.parse(localStorage.getItem(VALID_KEY)) || { mode: 'hours', hours: '4', time: '18:00' }; } catch { return { mode: 'hours', hours: '4', time: '18:00' }; }
 }
 
-/* Shows the email: typed values in bold italics, empty boxes as red [brackets]. */
-function Marked({ text }) {
-  const parts = String(text).split(new RegExp(`(${OPEN}[\\s\\S]*?${CLOSE})`, 'g'));
-  return parts.map((p, i) => {
-    if (p.startsWith(OPEN)) {
-      return <b key={i} className="text-[#1b3c8c]"><i>{p.slice(1, -1)}</i></b>;
-    }
-    return <span key={i}>{p.split(/(\[[^\]]+\])/g).map((q, j) => (
-      /^\[[^\]]+\]$/.test(q) ? <span key={j} className="font-medium text-[#c0392b]">{q}</span> : <span key={j}>{q}</span>
-    ))}</span>;
-  });
+/* Shows the email as it will look: styled text, real tables, typed values highlighted, empty boxes as red [brackets]. */
+export function Marked({ text }) {
+  return <div className="text-sm leading-6" dangerouslySetInnerHTML={{ __html: markedToHtml(text, true) }} />;
 }
 
-export default function EmailOffer({ customer, offer, tpl, user, products, onMarked, onClose, onError, onCustomerChanged }) {
+export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, onMarked, onClose, onError, onCustomerChanged }) {
   const todayIso = todayIsoLocal();
+  const formats = formatsProp;
+  const columns = Object.keys(columnsProp).length ? columnsProp : COLUMN_LABELS;
   const phone = isPhone();
   const savedLines = offer?.lines || [];
   const seed = savedLines.length ? savedLines : [{}];
   const [step, setStep] = useState('form');
   const [form, setForm] = useState({
-    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '' })),
+    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '' })),
+    extra: {},
+    deliverTo: '',
     deliver: seed[0]?.deliver || customer.deliver_from || '',
     pay: seed[0]?.pay || customer.payment_terms || '',
     freight: seed[0]?.freight || '',
     contact: customer.contact_name || 'Sir/Madam',
     notes: '',
+    dealType: offer?.quote?.deal_type || '',
+    delivery: '',
+    reason: '',
+    withdraw,
+    offeredAt: offer?.quote?.validity ? '' : 'earlier today',
   });
+  const offerFormats = formats.filter((f) => f.kind === 'offer');
+  const withdrawFormats = formats.filter((f) => f.kind === 'withdraw');
+  const format = withdraw
+    ? (withdrawFormats.find((f) => f.key === form.wdKey) || withdrawFormats[0] || null)
+    : (offerFormats.find((f) => f.key === form.dealType) || offerFormats[0] || null);
+  const uses = (col) => (format?.columns || []).includes(col);
+  const usesToken = (t) => new RegExp(`\\{\\{${t}(_UPPER)?\\}\\}`).test(`${format?.subject || ''}${format?.body || ''}${format?.caption || ''}`);
+  const extraFields = useMemo(() => inputFields(format), [format]);
   const [validity, setValidity] = useState(loadValidity);
   const [editing, setEditing] = useState(false);
   const [emails, setEmails] = useState({ to: customer.email_to || '', cc: customer.email_cc || '' });
   const [busy, setBusy] = useState(false);
 
   const setItem = (i, k, v) => setForm((f) => ({ ...f, items: f.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
-  const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '' }] }));
+  const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '' }] }));
   const removeItem = (i) => setForm((f) => ({ ...f, items: f.items.filter((_, j) => j !== i) }));
   const saveValidity = (v) => { setValidity(v); try { localStorage.setItem(VALID_KEY, JSON.stringify(v)); } catch { /* private mode */ } };
 
-  const cc = [emails.cc, tpl.cc].filter(Boolean).join(', ');
+  const splitAddrs = (v) => String(v || '').split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+  // CC: the customer's CC list, the template CC and the salesman himself, once each.
+  const cc = [...new Map([...splitAddrs(emails.cc), ...splitAddrs(tpl.cc), ...splitAddrs(user.email)].map((a) => [a.toLowerCase(), a])).values()].join(', ');
   const email = useMemo(() => buildEmail({
-    tpl, customer: { ...customer, signature: customer.signature }, form, user, validity, todayIso, products,
-  }), [tpl, customer, form, user, validity, todayIso, products]);
+    tpl, customer: { ...customer, signature: customer.signature }, form: { ...form, format, columns }, user, validity, todayIso, products,
+  }), [tpl, customer, form, format, columns, user, validity, todayIso, products]);
   const to = emails.to;
   const blanks = email.blanks;
   const passed = timeHasPassed(validity);
 
   async function mark(channel) {
-    await salesApi(`/customers/${customer.id}/offer-email`, {
-      method: 'POST',
-      body: {
-        items: form.items, to, cc, subject: email.subject, validity: email.valid, channel,
-      },
-    });
+    if (withdraw) {
+      await salesApi(`/customers/${customer.id}/offer-withdraw`, {
+        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel },
+      });
+    } else {
+      await salesApi(`/customers/${customer.id}/offer-email`, {
+        method: 'POST',
+        body: {
+          items: form.items, to, cc, subject: email.subject, validity: email.valid, channel, deal_type: format?.key || form.dealType,
+        },
+      });
+    }
     onMarked();
   }
 
   async function downloadDraft() {
     setBusy(true);
     try {
-      const eml = buildEml({ to, cc, subject: email.subject, text: email.text, marked: email.marked });
+      const toHeader = splitAddrs(to).map((a) => `"${customer.name.replace(/["\\]/g, '')}" <${a}>`).join(', ');
+      const eml = buildEml({ to: toHeader, cc, subject: email.subject, text: email.text, marked: email.marked });
       const safe = `${shortName(customer.name)} - ${todayIso}`.replace(/[\\/:*?"<>|]/g, '');
-      downloadEml(`Offer - ${safe}.eml`, eml);
+      downloadEml(`${withdraw ? 'Offer withdrawn' : 'Offer'} - ${safe}.eml`, eml);
       await mark('draft-download');
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
@@ -91,28 +111,77 @@ export default function EmailOffer({ customer, offer, tpl, user, products, onMar
 
   if (step === 'form') {
     return (
-      <Modal title={`Email offer · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
-        <p className="mb-3 text-sm text-[#77839a]">To and CC come from this customer's details. Fill the offer, then check the email.</p>
+      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
+        {!withdraw && (
+          <div className="mb-3">
+            <div className="mb-1 text-sm font-semibold text-[#1b2943]">1 · Choose the email format</div>
+            {!offerFormats.length && <p role="alert" className="mb-2 rounded-[9px] bg-[#fdf1f1] p-3 text-sm text-[#a23f3f]">No offer format is available. Ask an admin to show or add one in Offers &gt; Offer formats.</p>}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Offer format">
+              {offerFormats.map((d) => (
+                <button key={d.key} type="button" role="radio" aria-checked={format?.key === d.key}
+                  onClick={() => setForm({ ...form, dealType: d.key })}
+                  className={`rounded-[10px] border px-3 py-2 text-left text-sm ${format?.key === d.key ? 'border-[#315bd6] bg-[#eef3ff] text-[#1b3c8c]' : 'border-[#e4e9f1] bg-white text-[#4c5a71]'}`}>
+                  <b>{d.name}</b><div className="text-[11px] opacity-75">{d.hint}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {withdraw && withdrawFormats.length > 1 && (
+          <label className={`${labelCls} mb-3`}>Withdrawal format
+            <select className={inputCls} value={format?.key || ''} onChange={(e) => setForm({ ...form, wdKey: e.target.value })}>{withdrawFormats.map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}</select>
+          </label>
+        )}
+        {withdraw && (
+          <label className={`${labelCls} mb-3`}>Reason (optional, goes in the email)
+            <input className={inputCls} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. stock no longer available" />
+          </label>
+        )}
+        <div className="mb-2 text-sm font-semibold text-[#1b2943]">{withdraw ? '1' : '2'} · Fill the details</div>
+        <p className="mb-3 text-sm text-[#77839a]">To is the customer's email from their details (Master data &gt; Customer Directory). CC is you and the customer's CC list. {withdraw ? 'Check the withdrawal email next.' : 'Then preview the email.'}</p>
         {form.items.map((it, i) => (
           <div key={i} className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
             <label className={labelCls}>{i ? `Product ${i + 1}` : 'Product (name or code)'}
               <input className={inputCls} list="sales-products" value={it.product} onChange={(e) => setItem(i, 'product', e.target.value)} placeholder="e.g. C9" />
             </label>
-            <label className={labelCls}>Quantity (MT)<input className={inputCls} inputMode="decimal" value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
+            <label className={labelCls}>Quantity (MT, or a range like 150-250)<input className={inputCls} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
             <label className={labelCls}>Price (₹/kg)<input className={inputCls} inputMode="decimal" value={it.rate} onChange={(e) => setItem(i, 'rate', e.target.value)} /></label>
+            {(uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || usesToken('ITEM_FROM') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '')) && (
+              <div className="grid grid-cols-1 gap-2 sm:col-span-4 sm:grid-cols-3">
+                {uses('tanker') && <label className={labelCls}>Tanker size<input className={inputCls} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
+                {uses('location') && <label className={labelCls}>Location (depot code)<input className={inputCls} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
+                {uses('delivered_ltr') && <label className={labelCls}>Delivered to (city)<input className={inputCls} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
+                {uses('freight_ltr') && <label className={labelCls}>Freight per ltr (Rs)<input className={inputCls} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
+                {usesToken('ITEM_FROM') && <label className={labelCls}>Ex-port / dispatch point<input className={inputCls} list="sales-places" value={it.from} onChange={(e) => setItem(i, 'from', e.target.value)} placeholder={form.deliver || 'e.g. Kandla'} /></label>}
+                {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && <label className={labelCls}>Note on this product (optional)<input className={inputCls} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>}
+              </div>
+            )}
             <div className="flex items-end pb-3">{i > 0 && <button className={btnGhost} onClick={() => removeItem(i)} aria-label={`Remove product ${i + 1}`}>×</button>}</div>
           </div>
         ))}
         <datalist id="sales-products">{(products || []).map((p) => <option key={p.name} value={p.code ? `${p.code}` : p.name}>{p.name}</option>)}</datalist>
         <button className="mb-4 text-sm text-[#315bd6]" onClick={addItem}>+ Add another product</button>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <label className={labelCls}>Dispatch from
-            <input className={inputCls} list="sales-places" value={form.deliver} onChange={(e) => setForm({ ...form, deliver: e.target.value })} />
-            <datalist id="sales-places">{['Kandla', 'Hazira', 'Mumbai', 'JNPT', 'Local'].map((p) => <option key={p} value={p} />)}</datalist>
-          </label>
-          <label className={labelCls}>Payment terms (A · L · days)<input className={inputCls} value={form.pay} onChange={(e) => setForm({ ...form, pay: e.target.value })} /></label>
-          <label className={labelCls}>Freight (₹ or E = Ex)<input className={inputCls} value={form.freight} onChange={(e) => setForm({ ...form, freight: e.target.value })} /></label>
-        </div>
+        {!withdraw && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className={labelCls}>Location from
+              <input className={inputCls} list="sales-places" value={form.deliver} onChange={(e) => setForm({ ...form, deliver: e.target.value })} placeholder="Mumbai, Kandla, Hazira…" />
+              <datalist id="sales-places">{['Kandla', 'Hazira', 'Mumbai', 'JNPT', 'Local'].map((p) => <option key={p} value={p} />)}</datalist>
+            </label>
+            {(uses('loc_to') || usesToken('LOCATION_TO')) && (
+              <label className={labelCls}>Location to
+                <input className={inputCls} value={form.deliverTo} onChange={(e) => setForm({ ...form, deliverTo: e.target.value })} placeholder="Buyer plant, e.g. Vizag / Tunni" />
+              </label>
+            )}
+            <label className={labelCls}>Payment Terms<input className={inputCls} value={form.pay} onChange={(e) => setForm({ ...form, pay: e.target.value })} placeholder={format?.payment || ''} /></label>
+            <label className={labelCls}>Delivery (leave blank for the format's default)<input className={inputCls} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
+            {extraFields.map((x) => (
+              <label key={x.label} className={labelCls}>{x.label}
+                <input className={inputCls} value={form.extra[x.label] ?? ''} placeholder={x.def} onChange={(e) => setForm({ ...form, extra: { ...form.extra, [x.label]: e.target.value } })} />
+              </label>
+            ))}
+            <label className={`${labelCls} sm:col-span-2`}>Extra note (optional)<input className={inputCls} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
+          </div>
+        )}
         <fieldset className="mb-4 rounded-[10px] border border-[#e4e9f1] p-3">
           <legend className="px-1 text-xs font-medium text-[#4c5a71]">Offer valid</legend>
           <div className="mb-2 flex gap-2">
@@ -126,14 +195,14 @@ export default function EmailOffer({ customer, offer, tpl, user, products, onMar
         </fieldset>
         <div className="flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
-          <button className={btnPrimary} onClick={() => setStep('check')}>{phone ? 'Next: check the email' : 'Next: check the email'}</button>
+          <button className={btnPrimary} onClick={() => setStep('check')}>Preview email</button>
         </div>
       </Modal>
     );
   }
 
   return (
-    <Modal title={`Check the email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
+    <Modal title={`Preview email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
       {editing ? (
         <div className="mb-3 rounded-[10px] border border-[#e4e9f1] p-3">
           <label className={labelCls}>To (emails, comma separated)<input className={inputCls} value={emails.to} onChange={(e) => setEmails({ ...emails, to: e.target.value })} /></label>
@@ -142,12 +211,12 @@ export default function EmailOffer({ customer, offer, tpl, user, products, onMar
         </div>
       ) : (
         <div className="mb-3 space-y-1 text-sm">
-          <div><span className="inline-block w-16 text-[#77839a]">To</span> {to || <span className="text-[#c0392b]">No email yet. Press Change emails.</span>}</div>
+          <div><span className="inline-block w-16 text-[#77839a]">To</span> {to ? <><b>{customer.name}</b> &lt;{to}&gt;</> : <span className="text-[#c0392b]">No email yet. Press Change emails or add it in Master data &gt; Customer Directory.</span>}</div>
           <div><span className="inline-block w-16 text-[#77839a]">CC</span> {cc || '—'}</div>
           <div><span className="inline-block w-16 text-[#77839a]">Subject</span> <b>{email.subject}</b></div>
         </div>
       )}
-      <div className="max-h-[50vh] overflow-auto whitespace-pre-wrap rounded-[10px] border border-[#e4e9f1] bg-[#f8f9fb] p-4 text-sm leading-6">
+      <div className="max-h-[60vh] overflow-auto rounded-[10px] border border-[#e4e9f1] bg-[#f8f9fb] p-4 text-sm leading-6">
         <Marked text={email.marked} />
       </div>
       {blanks.length > 0 && (
@@ -171,10 +240,10 @@ export default function EmailOffer({ customer, offer, tpl, user, products, onMar
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-[#77839a]">Confirm downloads the email as a draft. Open the file and Outlook shows it ready to send. It also ticks <b>Offered</b>.</p>
+          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It also ticks <b>Offered</b>.</p>
           <div className="flex gap-2">
             <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
-            <button className={btnPrimary} disabled={busy || !to} onClick={downloadDraft}>{busy ? 'Saving…' : 'Confirm and download draft'}</button>
+            <button className={btnPrimary} disabled={busy || !to} onClick={downloadDraft}>{busy ? 'Saving…' : withdraw ? 'Download withdrawal .eml' : 'Download .eml'}</button>
           </div>
         </div>
       )}

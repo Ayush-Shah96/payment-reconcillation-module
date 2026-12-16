@@ -1,6 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { cachedGet } from '@/lib/apiFetch';
+import { cachedGet, peekLast } from '@/lib/apiFetch';
 import { downloadFile, queryString } from '@/lib/downloadFile';
 import { exportToExcel } from '@/lib/excel';
 import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
@@ -80,8 +80,10 @@ export default function CollectedView({ endpoint = '/api/reconciliation/collecti
   const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async (force = false) => {
-    setLoading(true); setError('');
-    try { setData(await cachedGet(endpoint, { force: force === true })); }
+    setError('');
+    const last = force === true ? null : peekLast(endpoint);
+    if (last) { setData(last); setLoading(false); } else setLoading(true);          // last answer at once, refreshed quietly
+    try { const fresh = await cachedGet(endpoint, { force: force === true }); if (fresh !== last) setData(fresh); }
     catch (err) { setError(err?.message || 'Could not load collections.'); }
     finally { setLoading(false); }
   }, [endpoint]);

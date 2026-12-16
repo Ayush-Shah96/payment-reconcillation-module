@@ -153,7 +153,7 @@ export default function OutstandingTab() {
   async function exportHistory() {
     const { exportToExcel } = await import('@/lib/excel');
     exportToExcel(rows.map(r => ({ 'As On': String(r.asOn).slice(0, 10), 'File': r.filename, 'Uploaded At': timeOf(r.uploadedAt), 'Uploaded By': r.uploadedBy || '',
-      'Rows Imported': r.rowCount, 'Open Invoices': r.openInvoices ?? '', 'Total Outstanding': r.outstanding ?? '', 'Change': r.change ?? '' })), 'Upload_History', 'Upload History');
+      'Rows Imported': r.rowCount, 'Customers': r.customers ?? '', 'Open Invoices': r.openInvoices ?? '', 'Total Outstanding': r.outstanding ?? '', 'Overdue': r.overdue ?? '', 'Change': r.change ?? '' })), 'Upload_History', 'Upload History');
   }
 
   const th = 'px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-500 bg-[#f3f4f7] whitespace-nowrap';
@@ -214,10 +214,10 @@ export default function OutstandingTab() {
         ]} />
       </div>
       <div className="overflow-auto flex-1 min-h-0">
-        <table className="w-full min-w-[900px] text-[12px]">
+        <table className="w-full min-w-[1100px] text-[12px]">
           <thead className="sticky top-0"><tr>
             {['As on', 'File', 'Uploaded', 'By'].map(h => <th key={h} className={`${th} text-left`}>{h}</th>)}
-            {['Rows', 'Open invoices', 'Total outstanding', 'Change'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}
+            {['Rows', 'Customers', 'Open invoices', 'Total outstanding', 'Overdue', 'Change'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}
           </tr></thead>
           <tbody>{rows.map(r => <tr key={r.id} className="border-t border-[#f0f1f4] hover:bg-[#fafbfc]">
             <td className="px-3 py-2 font-semibold whitespace-nowrap">{dayOf(r.asOn)}{r.isActive && <span className="ml-2 rounded-full bg-green-100 px-1.5 py-0.5 text-[10px] font-semibold text-green-800">Latest</span>}</td>
@@ -225,11 +225,13 @@ export default function OutstandingTab() {
             <td className="px-3 py-2 whitespace-nowrap text-gray-600">{timeOf(r.uploadedAt)}</td>
             <td className="px-3 py-2 text-gray-600">{r.uploadedBy || '—'}</td>
             <td className="px-3 py-2 text-right tabular-nums">{Number(r.rowCount).toLocaleString('en-IN')}</td>
+            <td className="px-3 py-2 text-right tabular-nums">{r.customers == null ? '—' : Number(r.customers).toLocaleString('en-IN')}</td>
             <td className="px-3 py-2 text-right tabular-nums">{r.openInvoices == null ? '—' : r.openInvoices.toLocaleString('en-IN')}</td>
             <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap">{rupees(r.outstanding)}</td>
+            <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-red-700">{rupees(r.overdue)}</td>
             <td className={`px-3 py-2 text-right tabular-nums whitespace-nowrap ${r.change > 0 ? 'text-red-700' : r.change < 0 ? 'text-green-700' : 'text-gray-400'}`}>{r.change == null ? '—' : `${r.change > 0 ? '+' : r.change < 0 ? '-' : ''}${rupees(Math.abs(r.change))}`}</td>
           </tr>)}
-          {!rows.length && <tr><td colSpan={8} className={`px-3 py-8 text-center ${history.error ? 'text-red-700' : 'text-gray-400'}`}>{history.loading ? 'Loading…' : history.error || 'No uploads found.'}</td></tr>}</tbody>
+          {!rows.length && <tr><td colSpan={10} className={`px-3 py-8 text-center ${history.error ? 'text-red-700' : 'text-gray-400'}`}>{history.loading ? 'Loading…' : history.error || 'No uploads found.'}</td></tr>}</tbody>
         </table>
       </div>
     </div>

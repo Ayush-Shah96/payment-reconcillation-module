@@ -4,7 +4,7 @@ import BankStatementTable from '@/components/payments/BankStatementTable';
 import CollectedView from '@/components/reconciliation/CollectedView';
 import { dateLabel, inr, money, responseError } from '@/components/reconciliation/format';
 import { useSession } from 'next-auth/react';
-import { apiFetch, cachedGet } from '@/lib/apiFetch';
+import { apiFetch, cachedGet, peekLast } from '@/lib/apiFetch';
 import { useEffectiveSession } from '@/lib/effective-session';
 import { ActiveFilters, ColumnHeader, filterRows, useColumnTable } from '@/components/table/ColumnFilters';
 import { exportToExcel } from '@/lib/excel';
@@ -36,8 +36,11 @@ function ApprovedInvoicesTab() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async (force = false) => {
-    setLoading(true); setError('');
-    try { setData(await cachedGet('/api/reconciliation/approved-invoices?status=all', { force: force === true })); setPicked({}); }
+    setError('');
+    const url = '/api/reconciliation/approved-invoices?status=all';
+    const last = force === true ? null : peekLast(url);
+    if (last) { setData(last); setLoading(false); } else setLoading(true);          // last answer at once, refreshed quietly
+    try { const fresh = await cachedGet(url, { force: force === true }); if (fresh !== last) { setData(fresh); setPicked({}); } }
     catch (err) { setError(err?.message || 'Could not load approved invoices.'); }
     finally { setLoading(false); }
   }, []);
