@@ -18,6 +18,7 @@ const NAV = [
   { href: '/invoices', accessKey: 'invoices', label: 'Invoices', d: 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6' },
   { href: '/credit-limit', accessKey: 'credit-limit', label: 'Credit limits', d: 'M3 6h18v12H3zM3 10h18M7 14h3' },
   { href: '/upload', accessKey: 'upload', label: 'Master data', d: 'M4 6h16v13H4zM8 3h8M8 10h8M8 14h5' },
+  { href: '/sales', accessKey: 'sales', label: 'Sales Tracker', d: 'M3 3v18h18M7 14l4-4 4 4 6-7' },
   { href: '/settings', accessKey: 'settings', label: 'Settings', d: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4 12H2m20 0h-2M12 4V2m0 20v-2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19' },
 ];
 const shellReadInflight = new Map();
@@ -38,7 +39,7 @@ const ROUTE_TAB_MAP = [
   ['/forecast', 'forecast'], ['/reports', 'forecast'], ['/analytics', 'forecast'],
   ['/reconciliation', 'reconciliation'], ['/discounting-option', 'discounting-option'],
   ['/payments', 'payments'], ['/invoices', 'invoices'], ['/customers', 'invoices'],
-  ['/credit-limit', 'credit-limit'], ['/upload', 'upload'], ['/settings', 'settings'], ['/automation', 'settings'],
+  ['/credit-limit', 'credit-limit'], ['/upload', 'upload'], ['/sales', 'sales'], ['/settings', 'settings'], ['/automation', 'settings'],
 ];
 
 function Icon({ d, size = 18 }) {

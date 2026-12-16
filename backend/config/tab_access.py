@@ -14,6 +14,7 @@ TAB_ACCESS_ITEMS = (
     {"key": "credit-limit", "label": "Credit Limit", "path": "/credit-limit"},
     {"key": "upload", "label": "Master Data", "path": "/upload"},
     {"key": "settings", "label": "Settings", "path": "/settings"},
+    {"key": "sales", "label": "Sales Tracker", "path": "/sales"},
 )
 TAB_ACCESS_KEYS = tuple(item["key"] for item in TAB_ACCESS_ITEMS)
 TAB_ACCESS_SETTING_PREFIX = "user_tab_access:"
@@ -32,7 +33,7 @@ def normalize_tab_access(value) -> dict[str, bool]:
 
     normalized = {}
     for key in TAB_ACCESS_KEYS:
-        raw = value.get(key, True)
+        raw = value.get(key, False if key == "sales" else True)
         if isinstance(raw, str):
             raw = raw.strip().lower() in ("1", "true", "yes", "on")
         normalized[key] = bool(raw)

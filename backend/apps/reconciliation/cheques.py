@@ -1,0 +1,250 @@
+"""Cheque register (Master Data -> Cheque Entries).
+
+A cheque credit in a bank statement often shows only a cheque or deposit-slip number, so the statement alone cannot say
+whose money it is. The register supplies that: cheque number, customer, amount and, optionally, the invoices paid.
+Two file layouts are read: a plain sheet with column headings, and the accounting system's Bank Book export (only the
+entries whose Cheque No. is a 6-digit cheque number are taken from it).
+
+A cheque fills in the customer (and the invoice references the suggestion uses). It never saves an invoice mapping,
+approves anything, or changes a receipt somebody has already worked on.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from apps.legacy_api.common import get_db
+from apps.reconciliation import banks as bankparse
+from apps.reconciliation.cache import bump_version
+from apps.reconciliation.parser import INVOICE_REF
+from apps.reconciliation.routes import (_customer_context, _id, _identify, _num, _one, _read_all_sheets, _require_accounts,
+                                        _require_user, _rows)
+from apps.reconciliation.store import ALLOCATION, RECEIPT, audit, load_aliases
+from apps.reconciliation import parties as party_rules
+
+router = APIRouter()
+CHEQUE = "recon.cheque"
+_CHEQUE_NARRATION = re.compile(r"CHQ|CHEQUE|\bCLG\b|CLEARING|GBO FT FROM", re.I)
+
+_HEADINGS = {
+    "cheque": ("chequeno", "chqno", "chequenumber", "chqnumber", "instrumentno", "chequedd", "chequeddno"),
+    "customer": ("customer", "customername", "party", "partyname", "nameoftheaccount", "particulars", "receivedfrom"),
+    "amount": ("amount", "chequeamount", "chqamount", "amt", "debitamount", "receiptamount"),
+    "date": ("chequedate", "depositdate", "date", "receiptdate", "chqdate", "voucherdate"),
+    "bank": ("bank", "bankname", "depositbank", "depositedin"),
+    "invoices": ("invoiceno", "invoices", "invoicenumber", "invoicenos", "billno", "againstbill", "agbillno"),
+}
+
+
+def cheque_key(number) -> str:
+    """Digits without leading zeros, so 008539 in the books equals 8539 on the statement."""
+    return re.sub(r"\D", "", str(number or "")).lstrip("0")
+
+
+def bank_code(value) -> str | None:
+    upper = str(value or "").upper()
+    return next((code for code in ("KOTAK", "ICICI", "HSBC", "RBL", "YES") if code in upper), None)
+
+
+def _norm(value) -> str:
+    return re.sub(r"[^a-z]", "", str(value if value is not None else "").lower())
+
+
+def _cell(row, i):
+    return row[i] if i is not None and i < len(row) else None
+
+
+def _text(value) -> str:
+    return bankparse._clean(value) if value is not None else ""
+
+
+def _entry(number, customer, amount, on, bank, invoices):
+    return {"chequeNo": number, "customer": customer, "amount": amount, "date": on, "bank": bank,
+            "invoices": sorted(set(invoices))}
+
+
+def _read_bank_book(grid) -> list[dict] | None:
+    """The accounting system's Bank Book: one receipt line per voucher, followed by its 'Ag.Bill No.' lines."""
+    header = next((i for i, r in enumerate(grid[:20]) if {"chequeno", "particulars"} <= {_norm(c) for c in r}), None)
+    if header is None or "bankbook" not in "".join(_norm(c) for r in grid[:header] for c in r):
+        return None
+    title = " ".join(_text(c) for r in grid[:header] for c in r if "BANK" in _text(c).upper() and "BOOK" not in _text(c).upper())
+    bank = bank_code(title)
+    keys = [_norm(c) for c in grid[header]]
+    at = {name: keys.index(name) for name in ("particulars", "chequeno", "debitamount") if name in keys}
+    if len(at) < 3:
+        return None
+    type_at = next((i for i, r in enumerate(grid[header - 1]) if _norm(r) == "doc"), 1)
+    date_at = next((i for i, c in enumerate(keys) if c == "date"), 3)
+    entries, merged, current = [], {}, None
+    for row in grid[header + 1:]:
+        name, doc_type = _text(_cell(row, at["particulars"])), _text(_cell(row, type_at))
+        if doc_type:
+            current = None
+            number = _text(_cell(row, at["chequeno"]))
+            amount = bankparse.to_amount(_cell(row, at["debitamount"]))
+            if re.fullmatch(r"\d{6}", number) and amount and amount > 0 and not re.search(r"CONTRA|WCDL", name, re.I):
+                key = (cheque_key(number), name)
+                if key not in merged:
+                    merged[key] = _entry(number, name, Decimal("0"), bankparse.to_date(_cell(row, date_at)), bank, [])
+                    entries.append(merged[key])
+                merged[key]["amount"] += amount
+                current = merged[key]
+        elif current and name.startswith("Ag.Bill No."):
+            current["invoices"] = sorted(set(current["invoices"]) | set(INVOICE_REF.findall(name.upper())))
+    return entries
+
+
+def _read_sheet(grid) -> list[dict] | None:
+    for h, row in enumerate(grid[:20]):
+        keys = [_norm(c) for c in row]
+        at = {field: next((keys.index(a) for a in names if a in keys), None) for field, names in _HEADINGS.items()}
+        if None in (at["cheque"], at["customer"], at["amount"]):
+            continue
+        entries = []
+        for r in grid[h + 1:]:
+            number, customer = _text(_cell(r, at["cheque"])), _text(_cell(r, at["customer"]))
+            amount = bankparse.to_amount(_cell(r, at["amount"]))
+            if cheque_key(number) and customer and amount and amount > 0:
+                entries.append(_entry(number, customer, amount, bankparse.to_date(_cell(r, at["date"])),
+                                      bank_code(_cell(r, at["bank"])), INVOICE_REF.findall(_text(_cell(r, at["invoices"])).upper())))
+        return entries
+    return None
+
+
+def parse_cheques(grid) -> list[dict] | None:
+    """Entries of one worksheet, or None when it is in neither layout."""
+    book = _read_bank_book(grid)
+    return book if book is not None else _read_sheet(grid)
+
+
+def apply_cheques(db) -> int:
+    """Pair waiting register entries with statement credits. One cheque pays one credit.
+
+    A credit is accepted when it has the same amount (within Rs 1), the same bank when the register names one, a date from
+    3 days before to 10 days after the cheque date, and either prints the cheque number or is the only cheque-like
+    credit that fits."""
+    waiting = _rows(db, f'''SELECT c.* FROM {CHEQUE} c WHERE c."customerKey" IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM {RECEIPT} r WHERE r.id=c."receiptId" AND r.excluded=false) ORDER BY c."chequeDate", c."chequeNo"''')
+    if not waiting:
+        return 0
+    taken = {r["rid"] for r in _rows(db, f'SELECT "receiptId" AS rid FROM {CHEQUE} WHERE "receiptId" IS NOT NULL')}
+    _customers, _index, salesman_by_customer = _customer_context(db)
+    done = 0
+    for c in waiting:
+        low = c["chequeDate"] - timedelta(days=3) if c["chequeDate"] else date(2000, 1, 1)
+        high = c["chequeDate"] + timedelta(days=10) if c["chequeDate"] else date(2100, 1, 1)
+        found = _rows(db, f'''SELECT r.id, r.bank, r.particulars, r.utr, r."bankRef" AS ref, r."customerKey" AS ck, r."receiptDate" AS d,
+                (r.status='PENDING' AND r.overridden=false AND COALESCE(r."salespersonStatus",'PENDING')<>'ACCEPTED'
+                 AND r."allocatedInvoiceId" IS NULL AND NOT EXISTS (SELECT 1 FROM {ALLOCATION} a WHERE a."receiptId"=r.id)) AS untouched
+            FROM {RECEIPT} r WHERE r.excluded=false AND abs(r.amount - :amt) <= 1 AND r."receiptDate" BETWEEN :lo AND :hi''',
+                      {"amt": c["amount"], "lo": low, "hi": high})
+        found = [r for r in found if r["id"] not in taken and (not c["bank"] or bank_code(r["bank"]) == c["bank"])]
+        number = c["chequeKey"]
+        prints = re.compile(rf"(?<!\d)0*{number}(?!\d)") if len(number) >= 4 else None
+        hits = [r for r in found if prints and prints.search(f'{r["utr"] or ""} | {r["particulars"]} | {r["ref"] or ""}')
+                and (r["untouched"] or r["ck"] == c["customerKey"])]
+        if not hits:
+            hits = [r for r in found if _CHEQUE_NARRATION.search(r["particulars"]) and (r["ck"] in (None, c["customerKey"]))]
+            if len(hits) != 1:
+                continue
+        hit = min(hits, key=lambda r: abs((r["d"] - c["chequeDate"]).days) if c["chequeDate"] else 0)
+        db.execute(text(f'UPDATE {CHEQUE} SET "receiptId"=:r WHERE id=:id'), {"r": hit["id"], "id": c["id"]})
+        taken.add(hit["id"])
+        done += 1
+        if hit["untouched"]:
+            db.execute(text(f'''UPDATE {RECEIPT} SET "customerKey"=:ck, "customerName"=:cn, salesman=:sm, "customerSource"='CHEQUE',
+                    "invoiceRefs"=COALESCE(NULLIF(:refs,''), "invoiceRefs") WHERE id=:id'''),
+                       {"ck": c["customerKey"], "cn": c["customerName"], "sm": salesman_by_customer.get(str(c["customerKey"])),
+                        "refs": c["invoices"] or "", "id": hit["id"]})
+    return done
+
+
+def _register(db) -> dict:
+    rows = _rows(db, f'''SELECT c."chequeNo" AS no, c."customerName" AS cname, c."customerKey" AS ck, c.amount, c."chequeDate" AS d,
+            c.bank, c.invoices, r."receiptDate" AS rd, r.bank AS rbank
+        FROM {CHEQUE} c LEFT JOIN {RECEIPT} r ON r.id=c."receiptId" AND r.excluded=false
+        ORDER BY (r.id IS NOT NULL), c."chequeDate" DESC NULLS LAST, c.amount DESC''')
+    entries = [{"chequeNo": r["no"], "customerName": r["cname"], "amount": _num(r["amount"]),
+                "date": r["d"].isoformat() if r["d"] else None, "bank": r["bank"], "invoices": r["invoices"],
+                "status": "MATCHED" if r["rd"] else ("WAITING" if r["ck"] else "CUSTOMER_NOT_FOUND"),
+                "creditDate": r["rd"].isoformat() if r["rd"] else None, "creditBank": r["rbank"]} for r in rows]
+    counts = {k: sum(1 for e in entries if e["status"] == k) for k in ("MATCHED", "WAITING", "CUSTOMER_NOT_FOUND")}
+    return {"total": len(entries), "matched": counts["MATCHED"], "waiting": counts["WAITING"],
+            "customerNotFound": counts["CUSTOMER_NOT_FOUND"], "entries": entries[:500]}
+
+
+@router.get("/reconciliation/upload/cheques")
+def get_cheques(db: Session = Depends(get_db), user=Depends(_require_user)):
+    _require_accounts(user)
+    return _register(db)
+
+
+@router.post("/reconciliation/upload/cheques")
+def upload_cheques(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Add cheques to the register and pair them with credits already uploaded. Uploading a file again updates, never duplicates."""
+    _require_accounts(user)
+    from apps.uploads.routes import _read_spreadsheet_raw
+    entries, reports, total = [], [], 0
+    for f in files:
+        content = f.file.read()
+        total += len(content)
+        if total > 20 * 1024 * 1024:
+            raise HTTPException(400, "The upload is too large.")
+        name, found, read = f.filename or "cheques", [], False
+        try:
+            for _sheet, grid in _read_all_sheets(name, content, _read_spreadsheet_raw):
+                parsed = parse_cheques(grid)
+                if parsed is not None:
+                    read, found = True, found + parsed
+        except Exception:
+            reports.append({"file": name, "entries": 0, "message": "The file could not be read."})
+            continue
+        entries += [{**e, "file": name} for e in found]
+        reports.append({"file": name, "entries": len(found), "message": None if read else
+                        "No cheque columns found. Needed headings: Cheque No, Customer, Amount (optional: Date, Bank, Invoice No)."})
+    if not entries:
+        raise HTTPException(400, " ".join(f"{r['file']}: {r['message'] or 'no cheque entries found.'}" for r in reports))
+
+    customers, index, _salesmen = _customer_context(db)
+    aliases, parties = load_aliases(db), party_rules.load_parties(db)
+    exact = {c["name"].casefold(): c for c in customers}
+    known: dict[str, dict | None] = {}
+    added = 0
+    for e in entries:
+        label = e["customer"]
+        if label not in known:
+            known[label] = exact.get(label.casefold()) or _identify(label, label, customers, index, aliases, parties)
+        hit = known[label]
+        values = {"no": e["chequeNo"], "key": cheque_key(e["chequeNo"]), "ck": str(hit["id"]) if hit else None,
+                  "cn": hit["name"] if hit else label, "amt": e["amount"], "d": e["date"], "bank": e["bank"],
+                  "inv": ",".join(e["invoices"]), "src": e["file"], "by": user.get("name")}
+        old = _one(db, f'SELECT id FROM {CHEQUE} WHERE "chequeKey"=:key AND amount=:amt AND "customerName"=:cn', values)
+        if old:
+            db.execute(text(f'''UPDATE {CHEQUE} SET "customerKey"=:ck, "chequeDate"=COALESCE(:d,"chequeDate"), bank=COALESCE(:bank,bank),
+                    invoices=COALESCE(NULLIF(:inv,''),invoices) WHERE id=:id'''), {**values, "id": old["id"]})
+        else:
+            db.execute(text(f'''INSERT INTO {CHEQUE} (id,"chequeNo","chequeKey","customerKey","customerName",amount,"chequeDate",bank,invoices,
+                    "sourceFile","uploadedByName") VALUES (:id,:no,:key,:ck,:cn,:amt,:d,:bank,:inv,:src,:by)'''), {**values, "id": _id()})
+            added += 1
+    matched = apply_cheques(db)
+    audit(db, user, "CHEQUE_UPLOAD", f"{len(entries)} cheque entries read, {added} new, {matched} paired with statement credits")
+    bump_version(db)
+    db.commit()
+    return {"files": reports, "read": len(entries), "added": added, "newlyMatched": matched, **_register(db)}
+
+
+@router.delete("/reconciliation/upload/cheques")
+def clear_waiting_cheques(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Remove register entries that are not paired with a credit (to undo a wrong file). Paired ones stay."""
+    _require_accounts(user)
+    removed = db.execute(text(f'''DELETE FROM {CHEQUE} c WHERE NOT EXISTS
+            (SELECT 1 FROM {RECEIPT} r WHERE r.id=c."receiptId" AND r.excluded=false)''')).rowcount
+    audit(db, user, "CHEQUE_CLEAR", f"{removed} unpaired cheque entries removed")
+    db.commit()
+    return {"removed": int(removed or 0), **_register(db)}

@@ -31,7 +31,16 @@ def _may_manage_tab_access(db, actor, target_id):
 def _get_tab_access(db, target_id, target_role=None):
     if target_role in ("SUPER_ADMIN", "SUPERADMIN"):
         return {item["key"]: True for item in TAB_ACCESS_ITEMS}
-    return normalize_tab_access(_setting(db, TAB_ACCESS_SETTING_PREFIX + str(target_id)))
+    tabs = normalize_tab_access(_setting(db, TAB_ACCESS_SETTING_PREFIX + str(target_id)))
+    # Sales Tracker access is granted by its own explicit role mapping, not by
+    # the unrelated Corporate tab-access preference. This keeps the two ACLs in sync.
+    try:
+        has_sales_role = bool(_one(db, "SELECT 1 AS allowed FROM public.sales_roles WHERE user_id=:uid", {"uid": str(target_id)}))
+    except Exception:
+        has_sales_role = False  # before the Sales Tracker migration is installed
+    if has_sales_role:
+        tabs["sales"] = True
+    return tabs
 
 
 @router.get("/users/app-access")

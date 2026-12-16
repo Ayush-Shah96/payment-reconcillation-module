@@ -29,6 +29,7 @@ from apps.users.routes import router as users_router
 from apps.analytics.routes import router as analytics_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
+from apps.sales.routes import router as sales_router
 from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
 from apps.settings.routes import router as settings_router
 from apps.workflow.routes import router as workflow_router
@@ -86,6 +87,10 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
             path = path[len(prefix):] or "/"
             break
 
+    if path == "/users/me/tab-access":
+        return None
+    if path.startswith("/sales"):
+        return ("sales",)
     if path == "/users/me/tab-access":
         return None
     if path == "/users/change-password" or path.startswith("/auth/change-password"):
@@ -232,7 +237,18 @@ async def enforce_user_tab_access(request: Request, call_next):
             verdict = {"tabs": tabs}
             response_cache.put_access(user_id, verdict)
         tabs = verdict["tabs"]
-        if tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
+        if required_tabs == ("sales",) and tabs is not None:
+            # Sales Tracker has a separate, explicit role table. A user mapped
+            # there must be able to reach its API even if Corporate's generic
+            # tab preference predates this module and defaults sales to false.
+            with engine.connect() as connection:
+                has_sales_role = connection.execute(
+                    text("SELECT 1 FROM public.sales_roles WHERE user_id=:id LIMIT 1"),
+                    {"id": user_id},
+                ).first() is not None
+            if not has_sales_role:
+                return JSONResponse(status_code=403, content={"detail": "Sales Tracker access has not been assigned"})
+        elif tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
             return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
@@ -274,7 +290,7 @@ routers = [
     authentication_router, administration_router, customers_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router,
+    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, sales_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")
