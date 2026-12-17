@@ -1,6 +1,9 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { salesApi } from './api';
+import ProductInput from './ProductInput';
+import PlaceInput from './PlaceInput';
+import PayInput from './PayInput';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { inputFields, markedToHtml } from './offerFormats';
 import { COLUMN_LABELS } from './defaultFormats';
@@ -30,7 +33,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     extra: {},
     deliverTo: '',
     deliver: seed[0]?.deliver || customer.deliver_from || '',
-    pay: seed[0]?.pay || customer.payment_terms || '',
+    pay: seed[0]?.pay || customer.payment_terms || (/^advance$/i.test(customer.master_terms || '') ? 'A' : customer.master_terms) || '',
     freight: seed[0]?.freight || '',
     contact: customer.contact_name || 'Sir/Madam',
     notes: '',
@@ -107,11 +110,40 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
+  /* Emails typed here are saved for the customer (the Customer Directory too), so nobody types them again. */
+  async function autoSaveEmails() {
+    const changed = emails.to.trim() !== String(customer.email_to || '').trim() || emails.cc.trim() !== String(customer.email_cc || '').trim();
+    if (!changed || !(emails.to.trim() || emails.cc.trim())) return;
+    try {
+      await salesApi(`/customers/${customer.id}/details`, { method: 'PATCH', body: {
+        to: emails.to, cc: emails.cc, contact: form.contact, pay: form.pay, deliver: form.deliver, signature: customer.signature || '',
+      } });
+      onCustomerChanged();
+    } catch (e) { onError(`Could not save the emails for this customer: ${e.message}`); }
+  }
+
   const links = phoneLinks({ to, cc, subject: email.subject, text: email.text });
 
   if (step === 'form') {
     return (
-      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
+      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[980px]">
+        <div className="mb-4 rounded-[10px] border border-[#cfd9ee] bg-[#f6f9ff] p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-[#1b2943]">Send to</span>
+            <span className="text-[11px] text-[#77839a]">Saved for this customer, for everyone, when you press Preview email.</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className={labelCls}>To (email IDs, comma separated)
+              <input className={`${inputCls} ${to.trim() ? '' : 'border-[#e0a3a3] bg-[#fff8f8]'}`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
+                onChange={(e) => setEmails({ ...emails, to: e.target.value })} />
+            </label>
+            <label className={labelCls}>CC (you are added automatically)
+              <input className={inputCls} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
+            </label>
+          </div>
+          {!to.trim() && <p className="mt-1 text-xs text-[#a23f3f]">No email ID for this customer yet. Type it here; the draft needs it.</p>}
+          {cc && <p className="mt-1 text-xs text-[#77839a]">Will be copied to: {cc}</p>}
+        </div>
         {!withdraw && (
           <div className="mb-3">
             <div className="mb-1 text-sm font-semibold text-[#1b2943]">1 · Choose the email format</div>
@@ -142,7 +174,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         {form.items.map((it, i) => (
           <div key={i} className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
             <label className={labelCls}>{i ? `Product ${i + 1}` : 'Product (name or code)'}
-              <input className={inputCls} list="sales-products" value={it.product} onChange={(e) => setItem(i, 'product', e.target.value)} placeholder="e.g. C9" />
+              <ProductInput value={it.product} products={products} onChange={(v) => setItem(i, 'product', v)} placeholder="Type a few letters, Tab to pick" />
             </label>
             <label className={labelCls}>Quantity (MT, or a range like 150-250)<input className={inputCls} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
             <label className={labelCls}>Price (₹/kg)<input className={inputCls} inputMode="decimal" value={it.rate} onChange={(e) => setItem(i, 'rate', e.target.value)} /></label>
@@ -152,27 +184,27 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
                 {uses('location') && <label className={labelCls}>Location (depot code)<input className={inputCls} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
                 {uses('delivered_ltr') && <label className={labelCls}>Delivered to (city)<input className={inputCls} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
                 {uses('freight_ltr') && <label className={labelCls}>Freight per ltr (Rs)<input className={inputCls} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
-                {usesToken('ITEM_FROM') && <label className={labelCls}>Ex-port / dispatch point<input className={inputCls} list="sales-places" value={it.from} onChange={(e) => setItem(i, 'from', e.target.value)} placeholder={form.deliver || 'e.g. Kandla'} /></label>}
+                {usesToken('ITEM_FROM') && <label className={labelCls}>Ex-port / dispatch point<PlaceInput value={it.from} onChange={(v) => setItem(i, 'from', v)} placeholder={form.deliver || 'e.g. Kandla'} label="Ex-port / dispatch point" /></label>}
                 {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && <label className={labelCls}>Note on this product (optional)<input className={inputCls} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>}
               </div>
             )}
             <div className="flex items-end pb-3">{i > 0 && <button className={btnGhost} onClick={() => removeItem(i)} aria-label={`Remove product ${i + 1}`}>×</button>}</div>
           </div>
         ))}
-        <datalist id="sales-products">{(products || []).map((p) => <option key={p.name} value={p.code ? `${p.code}` : p.name}>{p.name}</option>)}</datalist>
         <button className="mb-4 text-sm text-[#315bd6]" onClick={addItem}>+ Add another product</button>
         {!withdraw && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className={labelCls}>Location from
-              <input className={inputCls} list="sales-places" value={form.deliver} onChange={(e) => setForm({ ...form, deliver: e.target.value })} placeholder="Mumbai, Kandla, Hazira…" />
-              <datalist id="sales-places">{['Kandla', 'Hazira', 'Mumbai', 'JNPT', 'Local'].map((p) => <option key={p} value={p} />)}</datalist>
+              <PlaceInput value={form.deliver} onChange={(v) => setForm((f) => ({ ...f, deliver: v }))} extra={[customer.deliver_from]} label="Location from" />
             </label>
             {(uses('loc_to') || usesToken('LOCATION_TO')) && (
               <label className={labelCls}>Location to
-                <input className={inputCls} value={form.deliverTo} onChange={(e) => setForm({ ...form, deliverTo: e.target.value })} placeholder="Buyer plant, e.g. Vizag / Tunni" />
+                <PlaceInput value={form.deliverTo} onChange={(v) => setForm((f) => ({ ...f, deliverTo: v }))} extra={[customer.deliver_from]} placeholder="Buyer plant, e.g. Vizag / Tunni" label="Location to" />
               </label>
             )}
-            <label className={labelCls}>Payment Terms<input className={inputCls} value={form.pay} onChange={(e) => setForm({ ...form, pay: e.target.value })} placeholder={format?.payment || ''} /></label>
+            <div className={labelCls}>Payment Terms (A = Advance, L = LC, then days)
+              <PayInput value={form.pay} onChange={(v) => setForm((f) => ({ ...f, pay: v }))} />
+            </div>
             <label className={labelCls}>Delivery (leave blank for the format's default)<input className={inputCls} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
             {extraFields.map((x) => (
               <label key={x.label} className={labelCls}>{x.label}
@@ -195,14 +227,14 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         </fieldset>
         <div className="flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
-          <button className={btnPrimary} onClick={() => setStep('check')}>Preview email</button>
+          <button className={btnPrimary} onClick={async () => { await autoSaveEmails(); setStep('check'); }}>Preview email</button>
         </div>
       </Modal>
     );
   }
 
   return (
-    <Modal title={`Preview email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-3xl">
+    <Modal title={`Preview email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[980px]">
       {editing ? (
         <div className="mb-3 rounded-[10px] border border-[#e4e9f1] p-3">
           <label className={labelCls}>To (emails, comma separated)<input className={inputCls} value={emails.to} onChange={(e) => setEmails({ ...emails, to: e.target.value })} /></label>

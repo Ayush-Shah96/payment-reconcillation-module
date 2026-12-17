@@ -1,22 +1,37 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { phoneLinks, wholeEmailText } from './email';
 import { isPhone, shortName, todayIsoLocal } from './util';
+import { ScoreTiles } from './Scorecard';
 import {
-  COLUMNS, DEFAULT_REPORT_TEMPLATE, reportRows, reportTotals, buildDayReport, downloadDayDraft,
+  COLUMNS, DEFAULT_REPORT_TEMPLATE, reportRows, reportTotals, offersSentRows, buildDayReport, downloadDayDraft,
   loadReportSettings, saveReportSettings,
 } from './dayReport';
 
 /* Step 1: the day's updates (and Confirm and save). Step 2: the draft email to the team lead. */
-export default function ReviewDay({ offers, me, today, onConfirmed, onClose, onError }) {
+export default function ReviewDay({ offers, me, serverLead, today, scorecard, target, companyAverage, onConfirmed, onClose, onError, onOpenTargets }) {
   const [step, setStep] = useState('day');
   const [busy, setBusy] = useState(false);
-  const [downloaded, setDownloaded] = useState(false);
-  const [settings, setSettings] = useState(() => loadReportSettings(me.id));
+  const [, setDownloaded] = useState(false);
+  /* The team lead's name and emails come from the server (set by an admin, or saved by this person on any device), so they are already filled in. */
+  const [settings, setSettings] = useState(() => {
+    const local = loadReportSettings(me.id);
+    return { ...local, lead: serverLead?.name || local.lead, to: serverLead?.to || local.to, cc: serverLead?.cc || local.cc };
+  });
+  const leadTimer = useRef(null);
+  const pushLead = (st) => {
+    clearTimeout(leadTimer.current);
+    leadTimer.current = setTimeout(() => { salesApi('/report-lead', { method: 'PUT', body: { name: st.lead, to: st.to, cc: st.cc } }).catch(() => {}); }, 700);
+  };
+  useEffect(() => {                                   // first time on the server: move what this device remembered
+    if (serverLead && !serverLead.name && !serverLead.to && !serverLead.cc && (settings.lead || settings.to || settings.cc)) pushLead(settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const todayIso = today || todayIsoLocal();
-  const rows = reportRows(offers);
+  const rows = reportRows(offers).filter((r) => r.status === 'Sold');
+  const sentRows = offersSentRows(offers);
   const totals = reportTotals(offers);
   const phone = isPhone();
 
@@ -30,6 +45,7 @@ export default function ReviewDay({ offers, me, today, onConfirmed, onClose, onE
     setSettings(next);
     setDownloaded(false);
     saveReportSettings(me.id, next);
+    if (['lead', 'to', 'cc'].includes(k)) pushLead(next);
   };
 
   async function confirm() {
@@ -37,11 +53,48 @@ export default function ReviewDay({ offers, me, today, onConfirmed, onClose, onE
     try { await salesApi('/day/confirm', { method: 'POST' }); onConfirmed(); } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
+  /* Sending the report also saves the day; the screen then shows how the day went. */
+  async function sentToLead() {
+    try { await salesApi('/day/confirm', { method: 'POST' }); } catch (e) { onError(e.message); }
+    setStep('after');
+  }
+
+  if (step === 'after') {
+    const sc = scorecard ? { ...scorecard, offered_today: totals.offered, sold_today: totals.sold } : null;
+    return (
+      <Modal title="Sent to your team lead" onClose={onConfirmed} width="max-w-5xl">
+        <p role="status" className="mb-3 rounded-[9px] bg-[#e3f5ec] p-3 text-sm text-[#1f6f49]">✓ The day is saved and the report is ready for {settings.lead || 'your team lead'}{settings.to ? ` (${settings.to})` : ''}.</p>
+        <p className="mb-3 text-sm text-[#4c5a71]"><b>{totals.offered}</b> offers sent today, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b>.</p>
+        {sc && target && <div className="mb-4"><ScoreTiles sc={sc} target={target} companyAverage={companyAverage} compact /></div>}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <section aria-label="Sold today">
+            <h3 className="mb-1 text-sm font-semibold text-[#1b2943]">Sold today ({totals.sold})</h3>
+            <ul className="space-y-1 rounded-[10px] border border-[#e4e9f1] p-3 text-sm">
+              {rows.map((r) => <li key={r.id}><b>{r.customer}</b> · {r.product || '—'} · {r.qty || '—'} MT @ ₹{r.rate || '—'}/kg{r.value ? ` · ${r.value} Cr` : ''}</li>)}
+              {!rows.length && <li className="text-[#77839a]">No sales today.</li>}
+            </ul>
+          </section>
+          <section aria-label="Offers sent">
+            <h3 className="mb-1 text-sm font-semibold text-[#1b2943]">Offers sent, not sold yet ({sentRows.length})</h3>
+            <ul className="space-y-1 rounded-[10px] border border-[#e4e9f1] p-3 text-sm">
+              {sentRows.map((r, i) => <li key={i}><b>{r.customer}</b>{r.products ? ` · ${r.products}` : ''}</li>)}
+              {!sentRows.length && <li className="text-[#77839a]">None.</li>}
+            </ul>
+          </section>
+        </div>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          {onOpenTargets && <button className={btnGhost} onClick={() => { onConfirmed(); onOpenTargets(); }}>Open my Targets</button>}
+          <button className={btnPrimary} onClick={onConfirmed}>Done</button>
+        </div>
+      </Modal>
+    );
+  }
+
   if (step === 'day') {
     return (
       <Modal title="Review day" onClose={onClose} width="max-w-6xl">
         <p className="mb-3 text-sm text-[#4c5a71]">
-          <b>{totals.offered}</b> offered today, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b>.
+          <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b>.
         </p>
         {blanks.length > 0 && (
           <p role="alert" className="mb-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">
@@ -63,9 +116,13 @@ export default function ReviewDay({ offers, me, today, onConfirmed, onClose, onE
                   ))}
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={COLUMNS.length} className="px-3 py-8 text-center text-[#77839a]">Nothing recorded today yet.</td></tr>}
+              {!rows.length && <tr><td colSpan={COLUMNS.length} className="px-3 py-8 text-center text-[#77839a]">No sales recorded today yet.</td></tr>}
             </tbody>
           </table>
+        </div>
+        <h3 className="mb-1 mt-4 text-sm font-semibold text-[#1b2943]">Offers sent, not sold yet ({sentRows.length})</h3>
+        <div className="max-h-[20vh] overflow-auto rounded-[10px] border border-[#e4e9f1] p-3 text-sm">
+          {sentRows.length ? <ol className="list-inside list-decimal space-y-0.5">{sentRows.map((r, i) => <li key={i}><b>{r.customer}</b>{r.products ? <span className="text-[#77839a]"> · {r.products}</span> : null}</li>)}</ol> : <span className="text-[#77839a]">None.</span>}
         </div>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Back to my list</button>
@@ -102,18 +159,17 @@ export default function ReviewDay({ offers, me, today, onConfirmed, onClose, onE
         {phone ? 'Opens a filled-in email for you to check and send. Phones send the table as plain lines.'
           : 'Downloads the email as a draft. Open the file, check it in Outlook and press Send.'}
       </p>
-      {downloaded && <p role="status" className="mt-2 text-sm text-[#1f8a5b]">✓ Draft downloaded.</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <button className={btnGhost} onClick={() => setStep('day')}>← Back to the day</button>
         {phone ? (
           <>
             <button className={btnGhost} onClick={() => navigator.clipboard?.writeText(wholeEmailText({ to: settings.to, cc: settings.cc, subject: report.subject, text: report.text }))}>Copy whole email</button>
-            <a className={btnGhost} href={links.mailto} target="_blank" rel="noopener noreferrer">Other email app</a>
-            <a className={btnPrimary} href={links.outlook} target="_blank" rel="noopener noreferrer">Open in Outlook</a>
+            <a className={btnGhost} href={links.mailto} target="_blank" rel="noopener noreferrer" onClick={sentToLead}>Other email app</a>
+            <a className={btnPrimary} href={links.outlook} target="_blank" rel="noopener noreferrer" onClick={sentToLead}>Open in Outlook</a>
           </>
         ) : (
           <button className={btnPrimary} disabled={noTo}
-            onClick={() => { downloadDayDraft({ to: settings.to, cc: settings.cc, report, name: me.name, todayIso }); setDownloaded(true); }}>Download draft</button>
+            onClick={() => { downloadDayDraft({ to: settings.to, cc: settings.cc, report, name: me.name, todayIso }); setDownloaded(true); sentToLead(); }}>Download draft</button>
         )}
       </div>
     </Modal>

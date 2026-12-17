@@ -1,5 +1,5 @@
 'use client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useToast } from '@/lib/toast';
 import { useSession } from 'next-auth/react';
@@ -8,29 +8,23 @@ import { extractEmails, BLANK_LOCATION, BLANK_LOCATION_LABEL } from '@/lib/utils
 import BankStatementUpload from '@/components/reconciliation/BankStatementUpload';
 import ChequeUpload from '@/components/reconciliation/ChequeUpload';
 import OutstandingTab from '@/components/upload/OutstandingTab';
-import AveragePaymentDays from '@/components/upload/AveragePaymentDays';
+import LedgerUpload from '@/components/reconciliation/LedgerUpload';
+import { ColumnHeader, ActiveFilters, useColumnTable } from '@/components/table/ColumnFilters';
+import { IconButton, Toolbar, TH } from '@/components/upload/ui';
+import CustomerMaster from '@/components/upload/CustomerMaster';
+const ico = (d) => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d={d} /></svg>;
 const TABS = [
-    {
-        key: 'outstanding', label: 'Outstanding Invoices', desc: 'Upload AR outstanding / invoice data snapshot',
-        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>,
-    },
-    {
-        key: 'people', label: 'People Directory', desc: 'Manage internal roles — sales reps, escalation contacts',
-        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>,
-    },
-    {
-        key: 'directory', label: 'Customer Directory', desc: 'Edit customer contacts, emails, phones and salesman assignments',
-        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>,
-    },
-    {
-        key: 'avg-payment-date', label: 'Customer Average Payment Days', desc: 'Upload and review average calendar days after invoice due date',
-        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 011 1v14H4V6a1 1 0 011-1z"/></svg>,
-    },
-    {
-        key: 'statements', label: 'Bank Statements', desc: 'Upload bank statements (.xlsx, .xls - several files at once) for the Reconcillation page',
-        icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 10l9-6 9 6M5 10v8m4-8v8m6-8v8m4-8v8M3 20h18" /></svg>,
-    },
+    { key: 'outstanding', label: 'Outstanding Invoices', icon: ico('M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z') },
+    { key: 'directory', label: 'Customer Master', icon: ico('M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0H5m14 0h2M5 21H3M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5') },
+    { key: 'people', label: 'People Directory', icon: ico('M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z') },
+    { key: 'statements', label: 'Bank Statements', icon: ico('M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z') },
 ];
+// Second row under the banner: what each section holds.
+const SUBS = {
+    directory: [['data', 'Customer Data'], ['contacts', 'Customer Contacts']],
+    people: [['sales', 'Sales'], ['accounts', 'Accounts'], ['admins', 'Admins']],
+    statements: [['statements', 'Bank Statements'], ['cheques', 'Cheque Entries'], ['ledgers', 'Ledgers']],
+};
 const COLUMNS = {
     outstanding: [
         { col: 'Customer Name', req: 'Required' },
@@ -111,7 +105,7 @@ function uploadWithProgress(url, formData, onProgress) {
 
 export default function MasterDataPage() {
     const searchParams = useSearchParams();
-    const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'outstanding');
+    const [activeTab, setActiveTab] = useState(() => { const t = searchParams.get('tab') || 'outstanding'; return t === 'avg-payment-date' ? 'directory' : t; });
     const router = useRouter();
     const { toast } = useToast();
     // Salespeople cannot upload anything here, so those sections are not shown to them.
@@ -120,6 +114,7 @@ export default function MasterDataPage() {
     const role = String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase();
     const visibleTabs = ['SALESMAN', 'SALES_REP'].includes(role) ? TABS.filter(t => t.key === 'directory') : TABS;
     useEffect(() => { if (!visibleTabs.some(t => t.key === activeTab)) setActiveTab(visibleTabs[0].key); }, [visibleTabs.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    const [subs, setSubs] = useState(() => { const v = searchParams.get('sub'); return v ? { [searchParams.get('tab') || '']: v } : {}; });
     const [uploadState, setUploadState] = useState({ uploading: false, result: null, error: '' });
     const fileRef = useRef(null);
     const [hideNegative, setHideNegative] = useState(true);
@@ -175,32 +170,50 @@ export default function MasterDataPage() {
             setUploadState({ uploading: false, progress: 0, result: null, error: error.message || 'Upload failed. Check the backend terminal for details.' });
         }
     }
-    return (<div className="master-data-page p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
-      {/* Section tabs: small and in one row. Sections the person cannot use are not shown. */}
-      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Master data sections">
-        {visibleTabs.map((t) => (<button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} title={t.desc} onClick={() => { setActiveTab(t.key); router.replace(`/upload?tab=${t.key}`, { scroll: false }); }}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11.5px] font-semibold transition-colors ${activeTab === t.key ? 'border-[#00072D] bg-[#00072D] text-white' : 'border-[#e0ddd4] bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>
-            <span className="[&>svg]:h-3.5 [&>svg]:w-3.5">{t.icon}</span>{t.label}
+    const isSales = ['SALESMAN', 'SALES_REP'].includes(role);
+    const subList = SUBS[activeTab] || [];
+    const sub = subList.some(([k]) => k === subs[activeTab]) ? subs[activeTab] : subList[0]?.[0];
+    const go = (tab, next) => { setActiveTab(tab); if (next) setSubs(v => ({ ...v, [tab]: next })); router.replace(`/upload?tab=${tab}${next ? `&sub=${next}` : ''}`, { scroll: false }); };
+    return (<div className="master-data-page flex h-full flex-col overflow-hidden bg-[#f4f3ef]">
+      {/* Banner: the sections, edge to edge. Sections the person cannot use are not shown. */}
+      <div className="shrink-0 bg-[#00072D] px-4 pt-2 md:px-5" role="tablist" aria-label="Master data sections">
+        <div className="flex gap-1">
+          {visibleTabs.map((t) => (<button key={t.key} type="button" role="tab" aria-selected={activeTab === t.key} onClick={() => go(t.key)}
+            className={`inline-flex items-center gap-2 rounded-t-lg px-4 py-2.5 text-[12.5px] font-semibold transition-colors ${activeTab === t.key ? 'bg-white text-[#00072D]' : 'text-white/70 hover:bg-white/10 hover:text-white'}`}>
+            <span className="[&>svg]:h-4 [&>svg]:w-4">{t.icon}</span>{t.label}
           </button>))}
+        </div>
       </div>
+      {subList.length > 0 && <div className="shrink-0 border-b border-[#e0ddd4] bg-white px-4 md:px-5" role="tablist" aria-label="Section views">
+        <div className="flex gap-5">
+          {subList.map(([k, label]) => (<button key={k} type="button" role="tab" aria-selected={sub === k} onClick={() => go(activeTab, k)}
+            className={`-mb-px border-b-2 py-2 text-[12.5px] font-semibold ${sub === k ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>{label}</button>))}
+        </div>
+      </div>}
 
-      {/* Outstanding Invoices Upload */}
-      {activeTab === 'outstanding' && visibleTabs.some(t => t.key === 'outstanding') && (<div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden"><OutstandingTab /></div>)}
-
-      {activeTab === 'statements' && visibleTabs.some(t => t.key === 'statements') && (<div className="flex-1 min-h-0 overflow-y-auto"><StatementsTabs /></div>)}
-      {activeTab === 'people' && visibleTabs.some(t => t.key === 'people') && (<div className="master-data-panel-wrap master-data-people-wrap flex-1 min-h-0 overflow-y-auto">
-          <PeopleDirectoryTab />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 md:p-5">
+        {activeTab === 'outstanding' && visibleTabs.some(t => t.key === 'outstanding') && (<div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden"><OutstandingTab /></div>)}
+        {activeTab === 'directory' && sub === 'data' && <CustomerMaster canEdit={!isSales} />}
+        {activeTab === 'directory' && sub === 'contacts' && <div className="master-data-panel-wrap flex min-h-0 flex-1 flex-col overflow-hidden"><CustomerDirectoryTab /></div>}
+        {activeTab === 'people' && visibleTabs.some(t => t.key === 'people') && <div className="master-data-panel-wrap flex min-h-0 flex-1 flex-col overflow-hidden"><PeopleDirectoryTab key={sub} group={sub} /></div>}
+        {activeTab === 'statements' && visibleTabs.some(t => t.key === 'statements') && (<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {sub === 'statements' && <BankStatementUpload />}
+          {sub === 'cheques' && <ChequeUpload />}
+          {sub === 'ledgers' && <LedgerUpload />}
         </div>)}
-
-      {activeTab === 'directory' && (<div className="master-data-panel-wrap master-data-directory-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
-          <CustomerDirectoryTab />
-        </div>)}
-
-      {activeTab === 'avg-payment-date' && visibleTabs.some(t => t.key === 'avg-payment-date') && (<div className="master-data-panel-wrap master-data-average-wrap flex-1 min-h-0 overflow-hidden flex flex-col">
-          <AveragePaymentDays />
-        </div>)}
+      </div>
     </div>);
 }
+const mailsOf = (c) => (Array.isArray(c.toMails) && c.toMails.length ? c.toMails : Array.isArray(c.emails) && c.emails.length ? c.emails : [c.email1, c.email2, c.email3].filter((x) => !!x));
+const CONTACT_COLS = [
+    { key: 'name', label: 'Customer', type: 'text', value: c => c.name },
+    { key: 'phone', label: 'Phone', type: 'text', value: c => c.phone },
+    { key: 'to', label: 'TO Mails', type: 'text', value: c => mailsOf(c).join(', ') },
+    { key: 'cc', label: 'CC Mails', type: 'text', value: c => (c.ccMails || []).join(', ') },
+    { key: 'srep1', label: 'SRep 1', type: 'text', value: c => c.srep1?.name },
+    { key: 'srep2', label: 'SRep 2', type: 'text', value: c => c.srep2?.name },
+    { key: 'srep3', label: 'SRep 3', type: 'text', value: c => c.srep3?.name },
+];
 function CustomerDirectoryTab() {
     const [customers, setCustomers] = useState([]);
     const [allStaff, setAllStaff] = useState([]);
@@ -318,39 +331,18 @@ function CustomerDirectoryTab() {
         toast('Exported');
     }
     const salesTeamStaff = allStaff.filter(s => ['SALES_TEAM', 'SREP1', 'SREP2', 'SREP3'].includes(s.role));
-    const filtered = customers.filter((c) => !search || c.name.toLowerCase().includes(search.toLowerCase()));
+    const contactTable = useColumnTable(customers, CONTACT_COLS, { sort: { key: 'name', dir: 'asc' } });
+    const filtered = useMemo(() => { const q = search.trim().toLowerCase(); return q ? contactTable.rows.filter((c) => `${c.name} ${c.phone || ''} ${mailsOf(c).join(' ')}`.toLowerCase().includes(q)) : contactTable.rows; }, [contactTable.rows, search]);
     const dirty = Object.keys(edits).length;
     const inp = 'w-full border border-[#c5c2ae] rounded px-1.5 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 bg-white';
     const sInp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99] bg-white w-full';
     // Sales Team staff shown in SRep dropdowns
     return (<div className="master-data-panel master-data-directory bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col h-full">
-      {/* Toolbar */}
-      <div className="master-data-panel-toolbar master-data-directory-toolbar px-4 py-2.5 border-b border-[#e0ddd4] flex items-center gap-3 shrink-0 bg-[#f0efe9]">
-        <div className="relative">
-          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
-          </svg>
-          <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers…" className={`pl-8 pr-3 py-1.5 border rounded-full text-[12px] w-48 focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 bg-white ${search ? 'border-[#1b4f99] ring-2 ring-blue-100' : 'border-[#c5c2ae]'}`}/>
-        </div>
-        <span className="text-[11.5px] text-gray-500">{filtered.length} customers</span>
-        {dirty > 0 && <span className="text-[11px] text-amber-600 font-medium">{dirty} unsaved</span>}
-        <div className="ml-auto flex gap-2">
-          {dirty > 0 && (<button onClick={saveAll} disabled={saving === 'all'} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1b4f99] hover:bg-[#163d80] text-white text-[12px] font-semibold rounded-lg disabled:opacity-60">
-              {saving === 'all' ? 'Saving…' : `Save Changes (${dirty})`}
-            </button>)}
-          <button onClick={exportDirectory} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-white text-gray-600 font-medium transition-colors">
-            <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-            Export
-          </button>
-          <button onClick={() => setAddingCust(v => !v)} className={`flex items-center gap-1.5 px-3 py-1.5 text-[12px] border rounded-lg font-medium transition-colors ${addingCust ? 'bg-[#18181b] text-white border-[#18181b]' : 'border-[#c5c2ae] hover:bg-white text-gray-600'}`}>
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
-            + Add
-          </button>
-          <button onClick={() => contactsRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-white text-gray-600 font-medium transition-colors">
-            <svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-            Import
-          </button>
-        </div>
+      <Toolbar search={search} onSearch={setSearch} placeholder="Search customers" count={`${filtered.length.toLocaleString('en-IN')} of ${customers.length.toLocaleString('en-IN')}${dirty ? ` · ${dirty} unsaved` : ''}`}>
+        {dirty > 0 && <IconButton icon="save" label={`Save changes (${dirty})`} tone="primary" onClick={saveAll} disabled={saving === 'all'} badge={dirty} />}
+        <IconButton icon="download" label="Download Excel" onClick={exportDirectory} />
+        <IconButton icon="upload" label="Upload Excel / CSV" onClick={() => contactsRef.current?.click()} />
+        <IconButton icon="plus" label="Add customer" tone={addingCust ? 'plain' : 'primary'} onClick={() => setAddingCust(v => !v)} />
         <input ref={contactsRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f)
@@ -361,12 +353,12 @@ function CustomerDirectoryTab() {
             e.target.value = '';
             load();
         }}/>
-      </div>
+      </Toolbar>
+      <ActiveFilters table={contactTable} />
 
       {/* v16-style always-editable table */}
       {/* Add new customer row */}
       {addingCust && (<div className="px-4 py-3 bg-[#f9f9f7] border-b border-[#e0ddd4]">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-2">Add New Customer</p>
           <div className="flex items-center gap-2 flex-wrap">
             <input value={newCust.name} onChange={e => setNewCust(p => ({ ...p, name: e.target.value }))} placeholder="Customer name *" className="border border-[#c5c2ae] rounded px-2 py-1.5 text-[12px] focus:outline-none focus:border-[#1b4f99] w-52 bg-white" autoFocus/>
             <input value={newCust.emailsText} onChange={e => setNewCust(p => ({ ...p, emailsText: e.target.value }))} placeholder="TO emails: email@company.com, …" className="border border-[#c5c2ae] rounded px-2 py-1.5 text-[12px] focus:outline-none focus:border-[#1b4f99] w-64 bg-white"/>
@@ -381,15 +373,9 @@ function CustomerDirectoryTab() {
 
       <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1">
         <table className="w-full text-[12px] min-w-[1150px]">
-          <thead className="sticky top-0 z-10">
-            <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-              <th className="text-left px-3 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em] whitespace-nowrap">Customer</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Phone</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">TO Mails</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">CC Mails</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">SRep 1</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">SRep 2</th>
-              <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">SRep 3</th>
+          <thead className="sticky top-0 z-10 bg-[#f0efe9]">
+            <tr className="border-b border-[#e0ddd4]">
+              {CONTACT_COLS.map((c) => <ColumnHeader key={c.key} table={contactTable} column={c.key} className={TH} />)}
               <th className="px-2 py-2 w-16"></th>
             </tr>
           </thead>
@@ -669,11 +655,24 @@ const ROLE_LABELS = {
     COLLECTION_HEAD: 'Colln Head', OPS_HEAD: 'Ops Head',
 };
 const ROLE_KEYS = ['', 'SALES_TEAM', 'COLLECTION_HEAD', 'OPS_HEAD'];
-function PeopleDirectoryTab() {
+const PEOPLE_GROUPS = {   // sub-tab -> the roles it lists, and the role a new person starts with
+    sales: { roles: ['SALES_TEAM', 'SREP1', 'SREP2', 'SREP3'], start: 'SALES_TEAM' },
+    accounts: { roles: ['COLLECTION_HEAD'], start: 'COLLECTION_HEAD' },
+    admins: { roles: ['OPS_HEAD', ''], start: 'OPS_HEAD' },
+};
+const PEOPLE_COLS = [
+    { key: 'name', label: 'Name', type: 'text', value: s => s.name },
+    { key: 'phone', label: 'Phone', type: 'text', value: s => s.phone },
+    { key: 'email', label: 'Email', type: 'text', value: s => s.email },
+    { key: 'role', label: 'Role', type: 'text', value: s => ROLE_LABELS[s.role] || s.role },
+];
+function PeopleDirectoryTab({ group = 'sales' }) {
     const [staff, setStaff] = useState([]);
     const [loading, setLoading] = useState(true);
     const [rowEdits, setRowEdits] = useState({});
-    const [newForm, setNewForm] = useState({ name: '', email: '', phone: '', role: 'SALES_TEAM' });
+    const g = PEOPLE_GROUPS[group] || PEOPLE_GROUPS.sales;
+    const [newForm, setNewForm] = useState({ name: '', email: '', phone: '', role: g.start });
+    const [adding, setAdding] = useState(false);
     const [saving, setSaving] = useState(null);
     const [search, setSearch] = useState('');
     const peopleRef = useRef(null);
@@ -694,7 +693,8 @@ function PeopleDirectoryTab() {
         setSaving('new');
         await fetch('/api/staff', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(newForm) });
         setSaving(null);
-        setNewForm({ name: '', email: '', phone: '', role: 'SALES_TEAM' });
+        setNewForm({ name: '', email: '', phone: '', role: g.start });
+        setAdding(false);
         toast('Person added');
         load();
     }
@@ -717,34 +717,19 @@ function PeopleDirectoryTab() {
     function getRowEdit(s) {
         return rowEdits[s.id] ?? { name: s.name, email: s.email || '', phone: s.phone || '', role: s.role };
     }
-    const filtered = staff.filter(s => !search || s.name.toLowerCase().includes(search.toLowerCase()));
+    const inGroup = useMemo(() => staff.filter(s => g.roles.includes(s.role || '')), [staff, g]);
+    const peopleTable = useColumnTable(inGroup, PEOPLE_COLS, { sort: { key: 'name', dir: 'asc' } });
+    const filtered = useMemo(() => { const q = search.trim().toLowerCase(); return q ? peopleTable.rows.filter(s => `${s.name} ${s.phone || ''} ${s.email || ''}`.toLowerCase().includes(q)) : peopleTable.rows; }, [peopleTable.rows, search]);
     const inp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 w-full bg-white';
     return (<div className="master-data-panel master-data-people bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col">
-      {/* Header */}
-      <div className="master-data-panel-toolbar master-data-people-toolbar px-4 py-2.5 bg-[#f0efe9] border-b border-[#e0ddd4] flex items-center gap-3">
-        <div className="relative">
-          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
-          </svg>
-          <input type="text" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search people…" className={`pl-8 pr-3 py-1.5 border rounded-full text-[12px] w-44 focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 bg-white ${search ? 'border-[#1b4f99] ring-2 ring-blue-100' : 'border-[#c5c2ae]'}`}/>
-        </div>
-        <span className="text-[11.5px] text-gray-500">{staff.length} people</span>
-        <div className="ml-auto flex gap-2">
-          <button onClick={async () => {
+      <Toolbar search={search} onSearch={setSearch} placeholder="Search people" count={`${filtered.length} of ${inGroup.length}`}>
+        <IconButton icon="download" label="Download Excel" onClick={async () => {
             const { exportToExcel } = await import('@/lib/excel');
-            exportToExcel(staff.map(s => ({
-                Name: s.name, Email: s.email || '', Phone: s.phone || '', Role: ROLE_LABELS[s.role] || s.role,
-            })), 'People_Directory', 'People Directory');
+            exportToExcel(inGroup.map(s => ({ Name: s.name, Email: s.email || '', Phone: s.phone || '', Role: ROLE_LABELS[s.role] || s.role })), 'People_Directory', 'People Directory');
             toast('Exported');
-        }} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-white text-gray-600 font-medium transition-colors">
-            <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-            Export
-          </button>
-          <button onClick={() => peopleRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] border border-[#c5c2ae] rounded-lg hover:bg-white text-gray-600 font-medium transition-colors">
-            <svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-            Import Excel
-          </button>
-        </div>
+        }} />
+        <IconButton icon="upload" label="Upload Excel / CSV" onClick={() => peopleRef.current?.click()} />
+        <IconButton icon="plus" label="Add person" tone={adding ? 'plain' : 'primary'} onClick={() => setAdding(v => !v)} />
         <input ref={peopleRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="hidden" onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f)
@@ -755,11 +740,11 @@ function PeopleDirectoryTab() {
             e.target.value = '';
             load();
         }}/>
-      </div>
+      </Toolbar>
+      <ActiveFilters table={peopleTable} />
 
       {/* Add new person row - always visible like v16 */}
-      <div className="master-data-add-form px-4 py-3 bg-[#f9f9f7] border-b border-[#e0ddd4]">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.07em] text-gray-400 mb-2">Add New Person</p>
+      {adding && <div className="master-data-add-form px-4 py-3 bg-[#f9f9f7] border-b border-[#e0ddd4]">
         <div className="flex items-center gap-2 flex-wrap">
           <input value={newForm.name} onChange={e => setNewForm({ ...newForm, name: e.target.value })} placeholder="Full name *" className="border border-[#c5c2ae] rounded px-2 py-1.5 text-[12px] focus:outline-none focus:border-[#1b4f99] w-40 bg-white"/>
           <input value={newForm.email} onChange={e => setNewForm({ ...newForm, email: e.target.value })} placeholder="email@company.com" className="border border-[#c5c2ae] rounded px-2 py-1.5 text-[12px] focus:outline-none focus:border-[#1b4f99] w-48 bg-white"/>
@@ -771,17 +756,14 @@ function PeopleDirectoryTab() {
             {saving === 'new' ? '…' : '+ Add'}
           </button>
         </div>
-      </div>
+      </div>}
 
       {/* v16-style inline editable table */}
-      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1" style={{ maxHeight: 'calc(100vh - 380px)' }}>
+      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1">
         {loading ? (<div className="text-center py-10 text-gray-400 text-[13px]">Loading…</div>) : (<table className="w-full text-[12px]">
-            <thead className="sticky top-0 z-10">
-              <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-                <th className="text-left px-4 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Name</th>
-                <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Phone</th>
-                <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Email</th>
-                <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Role</th>
+            <thead className="sticky top-0 z-10 bg-[#f0efe9]">
+              <tr className="border-b border-[#e0ddd4]">
+                {PEOPLE_COLS.map((c) => <ColumnHeader key={c.key} table={peopleTable} column={c.key} className={TH} />)}
                 <th className="px-2 py-2 w-[100px]"></th>
               </tr>
             </thead>
@@ -819,13 +801,3 @@ function PeopleDirectoryTab() {
 }
 
 /* Bank statements: two sub-tabs. */
-function StatementsTabs() {
-    const [sub, setSub] = useState('statements');
-    return (<div className="flex flex-col gap-3">
-      <div className="flex gap-1.5" role="tablist" aria-label="Bank statements">
-        {[['statements', 'Upload bank statements'], ['cheques', 'Cheque entries']].map(([k, l]) => (<button key={k} type="button" role="tab" aria-selected={sub === k} onClick={() => setSub(k)}
-          className={`rounded-lg border px-3 py-1.5 text-[11.5px] font-semibold ${sub === k ? 'border-[#1b4f99] bg-[#eef3fb] text-[#1b4f99]' : 'border-[#e0ddd4] bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>{l}</button>))}
-      </div>
-      {sub === 'statements' ? <BankStatementUpload /> : <ChequeUpload />}
-    </div>);
-}

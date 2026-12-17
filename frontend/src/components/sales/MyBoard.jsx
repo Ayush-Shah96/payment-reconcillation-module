@@ -2,11 +2,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { salesApi } from './api';
 import { Modal } from './Dialogs';
-import { LineChart, ScoreTiles } from './Scorecard';
+import { LineChart } from './Scorecard';
+import { fmtDate } from './util';
 
 const PERIODS = [['week', 'Week'], ['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year'], ['since', 'Since start']];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dayLabel = (d) => `${String(d.getDate()).padStart(2, '0')} ${MONTHS[d.getMonth()]}`;
 const sum = (a) => (a || []).reduce((s, v) => s + v, 0);
 
 function Tile({ label, value, sub, good }) {
@@ -35,170 +34,129 @@ function Progress({ label, done, goal, text }) {
   );
 }
 
-/* Bars with a dashed target line. */
-function BarChart({ labels, values, target, height = 190 }) {
-  const width = 640, pad = 28;
-  const max = Math.max(1, target || 0, ...values);
-  const slot = (width - 2 * pad) / Math.max(1, values.length);
-  const y = (v) => height - pad - (v / max) * (height - 2 * pad);
-  if (!values.length) return <p className="text-sm text-[#77839a]">No data yet.</p>;
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" role="img" aria-label="Offers per day against target">
-      <line x1={pad} x2={width - pad} y1={height - pad} y2={height - pad} stroke="#cbd5e1" />
-      {values.map((v, i) => (
-        <g key={i}>
-          <rect x={pad + i * slot + slot * 0.15} y={y(v)} width={slot * 0.7} height={height - pad - y(v)} rx="2" fill={target && v >= target ? '#1f8a5b' : '#315bd6'} />
-          <title>{labels[i]}: {v}</title>
-        </g>
-      ))}
-      {target > 0 && <g><line x1={pad} x2={width - pad} y1={y(target)} y2={y(target)} stroke="#c0392b" strokeDasharray="5 4" /><text x={width - pad} y={y(target) - 4} textAnchor="end" className="fill-red-700 text-[10px]">Target {target}</text></g>}
-      <text x={4} y={pad} className="fill-slate-400 text-[10px]">{Math.round(max)}</text>
-      <text x={pad} y={height - 8} className="fill-slate-400 text-[10px]">{labels[0]}</text>
-      <text x={width - pad} y={height - 8} textAnchor="end" className="fill-slate-400 text-[10px]">{labels[labels.length - 1]}</text>
-    </svg>
-  );
-}
-
-/* Last five weeks as a calendar, shaded by offers against target. */
-function Calendar({ byLabel, target, today }) {
-  const end = new Date(`${today}T00:00:00`);
-  const start = new Date(end); start.setDate(end.getDate() - 34 - ((end.getDay() + 6) % 7 === 0 ? 0 : 0));
-  const dow = (start.getDay() + 6) % 7; start.setDate(start.getDate() - dow);
-  const days = [];
-  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) days.push(new Date(d));
-  const shade = (v) => {
-    if (v == null) return 'bg-[#f4f6fa] text-[#b0bac9]';
-    if (!v) return 'bg-[#fdecec] text-[#a23f3f]';
-    if (target && v >= target) return 'bg-[#1f8a5b] text-white';
-    return v >= (target || 1) * 0.5 ? 'bg-[#bcd0f7] text-[#1b3c8c]' : 'bg-[#e4ecfc] text-[#1b3c8c]';
+/* One calendar month, day by day: offers (and sales) achieved against the daily target. Green = target met, red = below it. */
+function MonthCalendar() {
+  const [month, setMonth] = useState(null);       // null = this month
+  const [cal, setCal] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let live = true;
+    salesApi(`/calendar${month ? `?month=${month}` : ''}`).then((d) => { if (live) { setCal(d); setErr(''); } }).catch((e) => live && setErr(e.message));
+    return () => { live = false; };
+  }, [month]);
+  if (err) return <p className="text-[#c0392b]">{err}</p>;
+  if (!cal) return <p className="text-[#77839a]">Loading the calendar…</p>;
+  const sm = cal.summary;
+  const pct = (a, b) => (b ? Math.round((100 * a) / b) : null);
+  const effO = pct(sm.offered, sm.target_offers_total), effS = pct(sm.sold, sm.target_sales_total);
+  const tone = (p) => (p == null ? 'text-[#1b2943]' : p >= 100 ? 'text-[#1f8a5b]' : 'text-[#c0392b]');
+  const cell = (d) => {
+    if (!d.working) return 'bg-[#f4f6fa] text-[#b0bac9]';
+    if (d.status === 'future') return 'bg-white border border-[#e4e9f1] text-[#b0bac9]';
+    if (d.met) return 'bg-[#1f8a5b] text-white';
+    return d.status === 'today' ? 'bg-[#eef3ff] ring-2 ring-[#315bd6] text-[#1b3c8c]' : 'bg-[#fdecec] text-[#a23f3f]';
   };
   return (
     <div>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button disabled={!cal.prev} onClick={() => setMonth(cal.prev)} aria-label="Previous month" className="rounded border border-[#e4e9f1] px-2 py-1 text-sm disabled:opacity-30">‹</button>
+          <b className="min-w-[8.5rem] text-center text-sm">{cal.label}</b>
+          <button disabled={!cal.next} onClick={() => setMonth(cal.next)} aria-label="Next month" className="rounded border border-[#e4e9f1] px-2 py-1 text-sm disabled:opacity-30">›</button>
+        </div>
+        <div className="flex flex-wrap gap-4 text-[13px]">
+          <span>Offers <b className={tone(effO)}>{sm.offered} / {sm.target_offers_total}</b>{effO != null && <span className={`ml-1 ${tone(effO)}`}>({effO}%)</span>}</span>
+          <span>Sales <b className={tone(effS)}>{sm.sold} / {sm.target_sales_total}</b>{effS != null && <span className={`ml-1 ${tone(effS)}`}>({effS}%)</span>}</span>
+          <span>Target met on <b>{sm.met}</b> of {sm.days} days</span>
+        </div>
+      </div>
       <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#77839a]">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => <div key={d}>{d}</div>)}</div>
       <div className="mt-1 grid grid-cols-7 gap-1">
-        {days.map((d) => {
-          const v = byLabel[dayLabel(d)];
-          return <div key={d.toISOString()} title={`${dayLabel(d)}: ${v == null ? 'no working day' : `${v} offered`}`} className={`flex h-10 flex-col items-center justify-center rounded text-[11px] ${shade(v)}`}><span className="text-[9px] opacity-70">{d.getDate()}</span><b>{v ?? ''}</b></div>;
+        {Array.from({ length: cal.first_weekday }).map((_, i) => <div key={`b${i}`} />)}
+        {cal.days.map((d) => {
+          const shown = d.working && d.status !== 'future';
+          return (
+            <div key={d.date} title={shown ? `${d.date}: offered ${d.offered} of ${cal.target_offers}, sold ${d.sold} of ${cal.target_sales}` : d.date}
+              className={`flex min-h-[3.4rem] flex-col items-center justify-center rounded px-1 py-1 text-[11px] leading-4 ${cell(d)}`}>
+              <span className="text-[10px] opacity-70">{Number(d.date.slice(8))}</span>
+              {shown && <><span className="font-semibold">{d.offered}/{cal.target_offers} offers</span><span className="opacity-90">{d.sold}/{cal.target_sales} sold</span></>}
+            </div>
+          );
         })}
       </div>
-      <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-[#77839a]"><span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#1f8a5b]" />target met</span><span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#bcd0f7]" />half or more</span><span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#fdecec]" />none</span></div>
+      <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-[#77839a]">
+        <span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#1f8a5b]" />offer target achieved</span>
+        <span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#fdecec] ring-1 ring-[#e8b4b4]" />below target</span>
+        <span><i className="mr-1 inline-block h-2 w-3 rounded bg-[#eef3ff] ring-1 ring-[#315bd6]" />today, in progress</span>
+        <span>Totals count finished days only (Mon–Sat).</span>
+      </div>
     </div>
   );
 }
 
-/* My Leaderboard: the salesperson's own numbers only. No other person's name, rank or figures. */
+/* Targets: the salesperson's own numbers and the company average. No other person's name, rank or figures.
+   Opens in full as soon as the Sales screen loads; one set of tiles, one trend section, one calendar. */
 export default function MyBoard({ data, offeredCount, soldCount, todayValue, onClose }) {
   const me = data.me.id;
   const [period, setPeriod] = useState('month');
   const [main, setMain] = useState(null);
-  const [month, setMonth] = useState(null);
   const [err, setErr] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  const open = !!data.scorecard;
   useEffect(() => {
-    if (!open || !expanded) return undefined;
     let live = true;
-    salesApi(`/series?period=${period}`).then((d) => { if (live) setMain(d); }).catch((e) => live && setErr(e.message));
+    salesApi(`/series?period=${period}`).then((d) => { if (live) { setMain(d); setErr(''); } }).catch((e) => live && setErr(e.message));
     return () => { live = false; };
-  }, [period, open, expanded]);
-  useEffect(() => {
-    if (!open || !expanded) return undefined;
-    let live = true;
-    salesApi('/series?period=month').then((d) => live && setMonth(d)).catch(() => {});
-    return () => { live = false; };
-  }, [open, expanded]);
-
+  }, [period]);
   const mt = data.my_target;
+  const sc = data.scorecard;
+  const co = data.company_average;
   const stats = useMemo(() => {
     if (!main) return null;
     const o = main.offered[me] || [], s = main.sold[me] || [];
     const n = Math.max(1, o.length);
     const to = sum(o), ts = sum(s);
-    // Week grain points are "per working day" averages already, so totals are shown only for day grain.
     return { daily: main.grain === 'day', to, ts, conv: to ? Math.round((100 * ts) / to) : 0, avgO: (to / n).toFixed(1), avgS: (ts / n).toFixed(1),
-      coAvgO: (sum(main.offered_average) / n).toFixed(1), coAvgS: (sum(main.sold_average) / n).toFixed(1),
-      cumSold: s.reduce((a, v) => [...a, (a[a.length - 1] || 0) + v], []), cumAvg: (main.sold_average || []).reduce((a, v) => [...a, (a[a.length - 1] || 0) + v], []) };
+      coAvgO: (sum(main.offered_average) / n).toFixed(1), coAvgS: (sum(main.sold_average) / n).toFixed(1) };
   }, [main, me]);
-  const monthMap = useMemo(() => Object.fromEntries((month?.labels || []).map((l, i) => [l, (month.offered[me] || [])[i]])), [month, me]);
-
   const overdue = data.customers.filter((c) => c.overdue_offer && !c.offered_today).length;
-  if (!expanded) {
-    return (
-      <Modal title="My day and target" onClose={onClose} width="max-w-md">
-        <div className="space-y-4 text-sm text-[#1b2943]">
-          <div className="space-y-3">
-            <Progress label="Offered today" done={offeredCount} goal={data.target.offers} text={`${offeredCount} of ${data.target.offers}`} />
-            <Progress label="Sold today" done={soldCount} goal={data.target.sales} text={`${soldCount} of ${data.target.sales}`} />
-            {mt && <Progress label={`Target: ${mt.period_label}`} done={mt.done} goal={mt.amount} text={`${mt.done} of ${mt.amount} ${mt.metric === 'qty' ? 'MT' : '₹ Cr'} · ${mt.pct}%`} />}
-          </div>
-          <p className="text-xs text-[#77839a]">
-            {todayValue.toFixed(2)} Cr sold today · {overdue} customers overdue
-            {data.company_average ? ` · company average ${data.company_average.offers} offers, ${data.company_average.sales} sold a day` : ''}
-          </p>
-          <div className="flex justify-end gap-2">
-            <button onClick={() => setExpanded(true)} className="rounded-[10px] border border-[#d6dce8] px-3 py-1.5 text-xs font-semibold text-[#315bd6] hover:bg-[#f4f7ff]">Expand</button>
-            <button onClick={onClose} className="rounded-[10px] bg-[#315bd6] px-4 py-1.5 text-xs font-semibold text-white">Close</button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
+  const togo = (goal, done) => (done >= goal ? 'Target met' : `${goal - done} to go`);
 
   return (
-    <Modal title="My Leaderboard" onClose={onClose} full>
-      <div className="space-y-4 text-sm text-[#1b2943]">
-        <div className="flex justify-end"><button onClick={() => setExpanded(false)} className="rounded-[10px] border border-[#d6dce8] px-3 py-1.5 text-xs font-semibold text-[#315bd6] hover:bg-[#f4f7ff]">Collapse</button></div>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Tile label="Offered today" value={`${offeredCount} / ${data.target.offers}`} sub={`${Math.max(0, data.target.offers - offeredCount)} to go`} good={offeredCount >= data.target.offers} />
-          <Tile label="Sold today" value={`${soldCount} / ${data.target.sales}`} sub={`${Math.max(0, data.target.sales - soldCount)} to go`} good={soldCount >= data.target.sales} />
-          <Tile label="Value sold today" value={`${todayValue.toFixed(2)} Cr`} sub={`${overdue} customers overdue`} />
-          <Tile label="Company average" value={data.company_average ? `${data.company_average.offers} offers` : '—'} sub={data.company_average ? `${data.company_average.sales} sold a day` : 'Opens after Review the Day'} />
+    <Modal title="Targets" onClose={onClose} full>
+      <div className="space-y-5 text-sm text-[#1b2943]">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+          <Tile label="Offered today" value={`${offeredCount} / ${data.target.offers}`} sub={`${togo(data.target.offers, offeredCount)} · ${overdue} overdue`} good={offeredCount >= data.target.offers} />
+          <Tile label="Sold today" value={`${soldCount} / ${data.target.sales}`} sub={`${todayValue.toFixed(2)} Cr · ${togo(data.target.sales, soldCount)}`} good={soldCount >= data.target.sales} />
+          <Tile label="Streak" value={sc ? `${sc.streak} day${sc.streak === 1 ? '' : 's'}` : '—'} sub="Working days at or above target" />
+          <Tile label="Best day" value={sc ? sc.best_day.offered : '—'} sub={sc?.best_day?.date ? `offers on ${fmtDate(sc.best_day.date)}` : 'No offers yet'} />
+          <Tile label="Company average" value={co ? `${co.offers} offers` : '—'} sub={co ? `${co.sales} sold a day` : ''} />
         </div>
-        <div className="grid gap-4 md:grid-cols-2">
-          <Card title="Today against target">
-            <div className="space-y-3">
-              <Progress label="Offers" done={offeredCount} goal={data.target.offers} text={`${offeredCount} of ${data.target.offers}`} />
-              <Progress label="Sales" done={soldCount} goal={data.target.sales} text={`${soldCount} of ${data.target.sales}`} />
-            </div>
-          </Card>
-          <Card title="Target set for you">
-            {mt ? <Progress label={mt.period_label} done={mt.done} goal={mt.amount} text={`${mt.done} of ${mt.amount} ${mt.metric === 'qty' ? 'MT' : '₹ Cr'} · ${mt.pct}%`} />
-              : <p className="text-[#77839a]">No quantity or value target has been set. The daily offers and sales targets apply.</p>}
-          </Card>
-        </div>
+        {mt && (
+          <Card title="Target set for you"><Progress label={mt.period_label} done={mt.done} goal={mt.amount} text={`${mt.done} of ${mt.amount} ${mt.metric === 'qty' ? 'MT' : '₹ Cr'} · ${mt.pct}%`} /></Card>
+        )}
+        {sc?.stars && <p className="text-xs text-[#77839a]">★ Star customers offered in the last {sc.stars.limit_days} days: {sc.stars.done} of {sc.stars.total}</p>}
 
-        {!open ? (
-          <p className="rounded-[10px] border border-dashed border-[#d6dce8] bg-[#f8f9fb] p-4 text-[#77839a]">Your scorecard, streak, calendar and trend charts open after you press Review the Day and send it to your team lead.</p>
-        ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold">Past track record</h3>
+          <div className="flex flex-wrap gap-1">{PERIODS.map(([k, l]) => <button key={k} onClick={() => setPeriod(k)} className={`rounded-full px-3 py-1 text-xs ${period === k ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>)}</div>
+        </div>
+        {err && <p className="text-[#c0392b]">{err}</p>}
+        {!main && !err && <p className="text-[#77839a]">Loading your history…</p>}
+        {stats && main && (
           <>
-            <ScoreTiles sc={data.scorecard} target={data.target} companyAverage={data.company_average} />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-base font-semibold">Your trends</h3>
-              <div className="flex flex-wrap gap-1">{PERIODS.map(([k, l]) => <button key={k} onClick={() => setPeriod(k)} className={`rounded-full px-3 py-1 text-xs ${period === k ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>)}</div>
+            <p className="rounded-[10px] bg-[#f4f7ff] px-3 py-2 text-[13px]">
+              Offers a day <b className={Number(stats.avgO) >= Number(stats.coAvgO) ? 'text-[#1f8a5b]' : ''}>{stats.avgO}</b> <span className="text-[#77839a]">(company {stats.coAvgO})</span>
+              <span className="mx-2 text-[#c5cddc]">|</span>
+              Sales a day <b className={Number(stats.avgS) >= Number(stats.coAvgS) ? 'text-[#1f8a5b]' : ''}>{stats.avgS}</b> <span className="text-[#77839a]">(company {stats.coAvgS})</span>
+              {stats.daily && <><span className="mx-2 text-[#c5cddc]">|</span>{stats.to} offered, {stats.ts} sold, <b>{stats.conv}%</b> became a sale</>}
+            </p>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card title="Offers a day"><LineChart labels={main.labels} series={[{ name: 'You', values: main.offered[me] || [], color: '#2563eb', width: 3 }, { name: 'Company average', values: main.offered_average, color: '#64748b', dash: '6 4' }]} /></Card>
+              <Card title="Sales a day"><LineChart labels={main.labels} series={[{ name: 'You', values: main.sold[me] || [], color: '#059669', width: 3 }, { name: 'Company average', values: main.sold_average, color: '#64748b', dash: '6 4' }]} /></Card>
             </div>
-            {err && <p className="text-[#c0392b]">{err}</p>}
-            {stats && (
-              <>
-                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                  <Tile label="Offers a day" value={stats.avgO} sub={`Company ${stats.coAvgO}`} good={Number(stats.avgO) >= Number(stats.coAvgO)} />
-                  <Tile label="Sales a day" value={stats.avgS} sub={`Company ${stats.coAvgS}`} good={Number(stats.avgS) >= Number(stats.coAvgS)} />
-                  {stats.daily && <Tile label="Offered in period" value={stats.to} sub={`${stats.ts} sold`} />}
-                  {stats.daily && <Tile label="Offer to sale" value={`${stats.conv}%`} sub="of offers became a sale" />}
-                </div>
-                <div className="grid gap-4 lg:grid-cols-2">
-                  <Card title="Offers a day: you and the company"><LineChart labels={main.labels} series={[{ name: 'You', values: main.offered[me] || [], color: '#2563eb', width: 3 }, { name: 'Company average', values: main.offered_average, color: '#64748b', dash: '6 4' }]} /></Card>
-                  <Card title="Sold a day: you and the company"><LineChart labels={main.labels} series={[{ name: 'You', values: main.sold[me] || [], color: '#059669', width: 3 }, { name: 'Company average', values: main.sold_average, color: '#64748b', dash: '6 4' }]} /></Card>
-                  <Card title="Running total sold" note="adds up over the period"><LineChart labels={main.labels} series={[{ name: 'You', values: stats.cumSold, color: '#7c3aed', width: 3 }, { name: 'Company average', values: stats.cumAvg, color: '#64748b', dash: '6 4' }]} /></Card>
-                  <Card title="Offers each day against your target" note="last working days">
-                    {month && <BarChart labels={month.labels.slice(-14)} values={(month.offered[me] || []).slice(-14)} target={data.target.offers} />}
-                  </Card>
-                </div>
-                <Card title="Calendar" note="offers per day, last five weeks"><Calendar byLabel={monthMap} target={data.target.offers} today={data.today} /></Card>
-                {main.grain === 'week' && <p className="text-xs text-[#77839a]">For quarter, year and since-start each point is one week, shown as the average per working day.</p>}
-              </>
-            )}
+            {main.grain === 'week' && <p className="text-xs text-[#77839a]">Each point is one week, shown as the average per working day.</p>}
           </>
         )}
+        <Card title="Calendar" note="target against achieved, month by month"><MonthCalendar /></Card>
       </div>
     </Modal>
   );

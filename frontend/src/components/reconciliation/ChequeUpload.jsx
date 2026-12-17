@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
+import { useCanUpload } from '@/lib/useCanUpload';
 
 const inr = value => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 const day = value => (value ? value.split('-').reverse().join('-') : '—');
@@ -11,6 +12,7 @@ const STATUS = {
 };
 
 export default function ChequeUpload() {
+    const canUpload = useCanUpload();
     const [data, setData] = useState(null);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');
@@ -72,13 +74,13 @@ export default function ChequeUpload() {
     return (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
       <h3 className="font-semibold text-[13px] text-gray-900 mb-1">Cheque Entries</h3>
       <p className="text-[12px] text-gray-500 mb-3 max-w-3xl">A cheque credit often shows only a number on the bank statement. Upload the cheques here so the customer is filled in. Use a sheet with the headings <strong>Cheque No, Customer, Amount</strong> (optional: Date, Bank, Invoice No), or the Bank Book export from your accounting system, from which the 6-digit cheque entries are taken. A cheque never marks an invoice paid; the salesman still confirms it.</p>
-      <input type="file" multiple accept=".csv,.xls,.xlsx,.xlsm" onChange={upload} className="hidden" id="cheque-upload" />
-      <div className="flex flex-wrap items-center gap-2">
+      {canUpload && <input type="file" multiple accept=".csv,.xls,.xlsx,.xlsm" onChange={upload} className="hidden" id="cheque-upload" />}
+      {canUpload && <div className="flex flex-wrap items-center gap-2">
         <label htmlFor="cheque-upload" className={`inline-flex px-4 py-2 rounded-lg bg-[#1b4f99] hover:bg-[#163d80] text-white text-[12px] font-semibold shadow-sm cursor-pointer ${busy ? 'opacity-60 pointer-events-none' : ''}`}>
           {busy ? 'Working…' : 'Upload Excel / CSV'}
         </label>
         <button type="button" onClick={() => setManual(m => !m)} className={`px-4 py-2 rounded-lg border text-[12px] font-semibold ${manual ? 'border-[#1b4f99] bg-[#f0f5fc] text-[#1b4f99]' : 'border-[#d5d9e2] text-gray-700 hover:bg-[#f6f7fa]'}`}>+ Manual entry</button>
-      </div>
+      </div>}
       {manual && (<form onSubmit={addManual} className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-[#e0ddd4] bg-[#fafaf7] p-4 sm:grid-cols-2 lg:grid-cols-3">
         {field('chequeNo', 'Cheque number *', { required: true, inputMode: 'numeric', placeholder: 'e.g. 008539' })}
         {field('customer', 'Customer *', { required: true, placeholder: 'As in your customer list' })}

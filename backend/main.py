@@ -15,6 +15,7 @@ from urllib.parse import parse_qs
 from apps.authentication.routes import router as authentication_router
 from apps.administration.routes import router as administration_router
 from apps.customers.routes import router as customers_router
+from apps.customers.master import router as customer_master_router
 from apps.invoices.routes import router as invoices_router
 from apps.payments.routes import router as payments_router
 from apps.commitments.routes import router as commitments_router
@@ -30,6 +31,7 @@ from apps.analytics.routes import router as analytics_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
 from apps.reconciliation.cheques import router as reconciliation_cheque_router
+from apps.reconciliation.bookledger import router as reconciliation_ledger_router
 from apps.sales.routes import router as sales_router
 from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
 from apps.settings.routes import router as settings_router
@@ -60,6 +62,23 @@ async def lifespan(app: FastAPI):
             from apps.reconciliation.collected import sync_register
             sync_register(_db)   # fixes the go-live date of the Collected register
             _db.commit()
+        with SessionLocal() as _db:
+            try:
+                from config.tab_access import open_all_tabs_once
+                _db.execute(_text("SELECT pg_advisory_xact_lock(724003)"))
+                open_all_tabs_once(_db)
+                _db.commit()
+            except Exception:
+                _db.rollback()
+                import logging
+                logging.getLogger(__name__).exception("App access default check failed")
+        with SessionLocal() as _db:
+            try:
+                from apps.sales.sync import ensure_sales_schema
+                ensure_sales_schema(_db)
+                _db.commit()
+            except Exception:           # Sales Tracker tables not installed on this database
+                _db.rollback()
     except Exception:  # never block API start-up on the forecast backfill
         import logging
         logging.getLogger(__name__).exception("Forecast engine start-up check failed")
@@ -99,7 +118,7 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("settings",)
     if path.startswith("/analytics/discounting-option"):
         return ("discounting-option",)
-    if path.startswith("/master-data/customer-average-payment-days"):
+    if path.startswith(("/master-data/customer-average-payment-days", "/master-data/customer-master")):
         return ("upload",)
     if path.startswith("/reconciliation/upload"):
         return ("upload",)
@@ -239,18 +258,7 @@ async def enforce_user_tab_access(request: Request, call_next):
             verdict = {"tabs": tabs}
             response_cache.put_access(user_id, verdict)
         tabs = verdict["tabs"]
-        if required_tabs == ("sales",) and tabs is not None:
-            # Sales Tracker has a separate, explicit role table. A user mapped
-            # there must be able to reach its API even if Corporate's generic
-            # tab preference predates this module and defaults sales to false.
-            with engine.connect() as connection:
-                has_sales_role = connection.execute(
-                    text("SELECT 1 FROM public.sales_roles WHERE user_id=:id LIMIT 1"),
-                    {"id": user_id},
-                ).first() is not None
-            if not has_sales_role:
-                return JSONResponse(status_code=403, content={"detail": "Offers access has not been assigned"})
-        elif tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
+        if tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
             return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
@@ -289,10 +297,10 @@ app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
 
 # Keep original paths under both /api and /api/v1.
 routers = [
-    authentication_router, administration_router, customers_router, invoices_router, payments_router,
+    authentication_router, administration_router, customers_router, customer_master_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, sales_router, mapping_router,
+    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, reconciliation_ledger_router, sales_router, mapping_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

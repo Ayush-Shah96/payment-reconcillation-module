@@ -26,6 +26,7 @@ AUDIT = "recon.audit"
 ALLOCATION = "recon.allocation"
 COLLECTED = "recon.collected"
 CHEQUE = "recon.cheque"
+LEDGER = "recon.ledger_entry"
 LINE = "recon.statement_line"
 TABLE = RECEIPT                                   # kept for the routes' f-strings
 
@@ -99,6 +100,26 @@ _CREATE = [
     # A hand-made include/exclude must survive re-saving the rules and the internal-transfer check.
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS overridden boolean NOT NULL DEFAULT false',
     'CREATE INDEX IF NOT EXISTS receipt_utr_idx ON recon.receipt (upper(utr))',
+    # The kind of payment (REGULAR / CHEQUE / ADVANCE / DISCOUNTING / LC / OTHER) an administrator set, and what the system remembers per payer.
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "paymentKind" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "paymentKindBy" text',
+    """CREATE TABLE IF NOT EXISTS recon.payer_kind (
+        key text PRIMARY KEY, kind text NOT NULL, "createdByName" text, "createdAt" timestamp NOT NULL DEFAULT now())""",
+    # UTR -> customer -> invoice memory (apps/reconciliation/utrmap.py). A sender (programme code, remitter account, cleaned name) can be
+    # confirmed for several customers; such a key is never used to decide (shared account, group payer).
+    """CREATE TABLE IF NOT EXISTS recon.sender_memory (
+        kind text NOT NULL, key text NOT NULL, "customerKey" text NOT NULL,
+        confirmations integer NOT NULL DEFAULT 1, "createdByName" text, "lastAt" timestamp NOT NULL DEFAULT now(),
+        PRIMARY KEY (kind, key, "customerKey"))""",
+    'CREATE INDEX IF NOT EXISTS sender_memory_customer_idx ON recon.sender_memory ("customerKey")',
+    # What each customer's earlier payments show (TDS deducted, flat or yearly discount), refreshed from recon.collected.
+    """CREATE TABLE IF NOT EXISTS recon.utr_profile (
+        "customerKey" text PRIMARY KEY, profile jsonb NOT NULL DEFAULT '{}'::jsonb, samples integer NOT NULL DEFAULT 0,
+        "learnedAt" timestamp NOT NULL DEFAULT now())""",
+    # What the engine suggested for a receipt and what the salesman finally saved: the system's own accuracy record.
+    """CREATE TABLE IF NOT EXISTS recon.suggestion_log (
+        "receiptId" text PRIMARY KEY, rule text, confidence text, scenario text, suggested jsonb, final jsonb, outcome text NOT NULL,
+        "createdAt" timestamp NOT NULL DEFAULT now())""",
     # How the salesman picked the invoices (BEST / FIFO / MANUAL), and whether he changed the proposal before saving.
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "matchMethod" text',
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "matchEdited" boolean NOT NULL DEFAULT false',
@@ -182,6 +203,33 @@ _CREATE = [
         "uploadedByName" text,
         "createdAt" timestamp NOT NULL DEFAULT now())""",
     'CREATE INDEX IF NOT EXISTS cheque_key_idx ON recon.cheque ("chequeKey")',
+    # The accounts team's own receipt book (Master Data -> Bank Statements -> Ledgers): one row per receipt voucher, paired with a bank credit.
+    """CREATE TABLE IF NOT EXISTS recon.ledger_entry (
+        id text PRIMARY KEY,
+        "dedupeKey" text NOT NULL UNIQUE,
+        bank text,
+        "bankAccount" text,
+        branch text,
+        "voucherNo" text NOT NULL,
+        "voucherDate" date NOT NULL,
+        party text,
+        kind text NOT NULL DEFAULT 'OTHER',
+        bills text,
+        refs text,
+        "chequeNo" text,
+        "refKey" text,
+        amount numeric(16,2) NOT NULL,
+        cleared boolean,
+        "receiptId" text,
+        "matchState" text NOT NULL DEFAULT 'UNMATCHED',
+        "matchNote" text,
+        "matchedAt" timestamp,
+        "sourceFile" text,
+        "uploadedByName" text,
+        "createdAt" timestamp NOT NULL DEFAULT now())""",
+    'CREATE INDEX IF NOT EXISTS ledger_entry_ref_idx ON recon.ledger_entry ("refKey")',
+    'CREATE INDEX IF NOT EXISTS ledger_entry_receipt_idx ON recon.ledger_entry ("receiptId")',
+    'CREATE INDEX IF NOT EXISTS ledger_entry_date_idx ON recon.ledger_entry ("voucherDate")',
     # Where a receipt's customer came from (CHEQUE = the cheque register) and the bank's own reference, besides the UTR.
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "customerSource" text',
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "bankRef" text',
@@ -289,6 +337,63 @@ def save_alias(db, user, key: str, customer_id) -> None:
     db.execute(text('''INSERT INTO recon.alias ("nameKey","customerKey","createdByName","createdAt") VALUES (:k,:c,:n,now())
             ON CONFLICT ("nameKey") DO UPDATE SET "customerKey"=EXCLUDED."customerKey", "createdByName"=EXCLUDED."createdByName", "createdAt"=now()'''),
                {"k": key, "c": str(customer_id), "n": str(user.get("name") or user.get("username") or "")[:120]})
+
+
+def load_sender_memory(db) -> dict:
+    """{"kind:key": [customer ids]} for utrmap.resolve_by_memory."""
+    memory: dict = {}
+    for r in rows_of(db, 'SELECT kind, key, "customerKey" AS ck FROM recon.sender_memory'):
+        memory.setdefault(f"{r['kind']}:{r['key']}", []).append(str(r["ck"]))
+    return memory
+
+
+def save_sender_memory(db, user, keys, customer_id, replace_customer=None) -> int:
+    """Remember that these sender keys belong to this customer. ``replace_customer``: the customer they were wrongly pointing at."""
+    who = str((user or {}).get("name") or (user or {}).get("username") or "")[:120]
+    n = 0
+    for kind, key in keys:
+        if replace_customer and str(replace_customer) != str(customer_id):
+            db.execute(text('DELETE FROM recon.sender_memory WHERE kind=:k AND key=:key AND "customerKey"=:c'),
+                       {"k": kind, "key": key, "c": str(replace_customer)})
+        db.execute(text('''INSERT INTO recon.sender_memory (kind,key,"customerKey",confirmations,"createdByName","lastAt") VALUES (:k,:key,:c,1,:n,now())
+                ON CONFLICT (kind,key,"customerKey") DO UPDATE SET confirmations = recon.sender_memory.confirmations + 1, "lastAt"=now()'''),
+                   {"k": kind, "key": key, "c": str(customer_id), "n": who})
+        n += 1
+    return n
+
+
+def load_profile(db, customer_id):
+    r = rows_of(db, 'SELECT profile, samples, "learnedAt" FROM recon.utr_profile WHERE "customerKey"=:c', {"c": str(customer_id)})
+    return r[0] if r else None
+
+
+def save_profile(db, customer_id, profile: dict, samples: int) -> None:
+    import json as _json
+    db.execute(text('''INSERT INTO recon.utr_profile ("customerKey",profile,samples,"learnedAt") VALUES (:c, CAST(:p AS jsonb), :n, now())
+            ON CONFLICT ("customerKey") DO UPDATE SET profile=EXCLUDED.profile, samples=EXCLUDED.samples, "learnedAt"=now()'''),
+               {"c": str(customer_id), "p": _json.dumps(profile), "n": int(samples)})
+
+
+def log_suggestion(db, receipt_id, suggestion: dict | None, final: dict, outcome: str) -> None:
+    import json as _json
+    sg = suggestion or {}
+    db.execute(text('''INSERT INTO recon.suggestion_log ("receiptId",rule,confidence,scenario,suggested,final,outcome,"createdAt")
+            VALUES (:r,:rule,:conf,:sc,CAST(:s AS jsonb),CAST(:f AS jsonb),:o,now())
+            ON CONFLICT ("receiptId") DO UPDATE SET rule=EXCLUDED.rule, confidence=EXCLUDED.confidence, scenario=EXCLUDED.scenario,
+              suggested=EXCLUDED.suggested, final=EXCLUDED.final, outcome=EXCLUDED.outcome, "createdAt"=now()'''),
+               {"r": receipt_id, "rule": sg.get("rule"), "conf": sg.get("confidence"), "sc": sg.get("scenario"),
+                "s": _json.dumps(sg.get("picks") or {}), "f": _json.dumps(final), "o": outcome})
+
+
+def load_payer_kinds(db) -> dict:
+    """Remembered kinds: 'c:<cleaned payer name>' or 'p:<narration pattern>' -> kind."""
+    return {r["key"]: r["kind"] for r in rows_of(db, "SELECT key, kind FROM recon.payer_kind")}
+
+
+def save_payer_kind(db, user, key: str, kind: str) -> None:
+    db.execute(text('''INSERT INTO recon.payer_kind (key,kind,"createdByName","createdAt") VALUES (:k,:kind,:n,now())
+            ON CONFLICT (key) DO UPDATE SET kind=EXCLUDED.kind, "createdByName"=EXCLUDED."createdByName", "createdAt"=now()'''),
+               {"k": key, "kind": kind, "n": str(user.get("name") or user.get("username") or "")[:120]})
 
 
 def load_rules(db) -> dict:

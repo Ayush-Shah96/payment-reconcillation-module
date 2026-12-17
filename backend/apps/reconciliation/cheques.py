@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from apps.legacy_api.common import get_db
+from apps.legacy_api.common import _upload_admin, get_db
 from apps.reconciliation import banks as bankparse
 from apps.reconciliation.cache import bump_version
 from apps.reconciliation.parser import INVOICE_REF
@@ -215,7 +215,7 @@ def get_cheques(db: Session = Depends(get_db), user=Depends(_require_user)):
 @router.post("/reconciliation/upload/cheques")
 def upload_cheques(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
     """Add cheques to the register and pair them with credits already uploaded. Uploading a file again updates, never duplicates."""
-    _require_accounts(user)
+    _upload_admin(user)
     from apps.uploads.routes import _read_spreadsheet_raw
     entries, reports, total = [], [], 0
     for f in files:
@@ -248,7 +248,7 @@ def upload_cheques(files: list[UploadFile] = File(...), db: Session = Depends(ge
 @router.delete("/reconciliation/upload/cheques")
 def clear_waiting_cheques(db: Session = Depends(get_db), user=Depends(_require_user)):
     """Remove register entries that are not paired with a credit (to undo a wrong file). Paired ones stay."""
-    _require_accounts(user)
+    _upload_admin(user)
     removed = db.execute(text(f'''DELETE FROM {CHEQUE} c WHERE NOT EXISTS
             (SELECT 1 FROM {RECEIPT} r WHERE r.id=c."receiptId" AND r.excluded=false)''')).rowcount
     audit(db, user, "CHEQUE_CLEAR", f"{removed} unpaired cheque entries removed")
@@ -259,7 +259,7 @@ def clear_waiting_cheques(db: Session = Depends(get_db), user=Depends(_require_u
 @router.post("/reconciliation/upload/cheques/manual")
 def add_cheque_manually(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     """One cheque typed in by hand. It is handled exactly like a row of an uploaded sheet."""
-    _require_accounts(user)
+    _upload_admin(user)
     number = _text(body.get("chequeNo"))
     customer = _text(body.get("customer"))
     try:

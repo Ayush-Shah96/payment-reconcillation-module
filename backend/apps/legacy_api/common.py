@@ -131,6 +131,12 @@ def _admin(user):
     if user["role"] not in ("SUPER_ADMIN", "ADMIN", "SUPERADMIN"):
         raise HTTPException(403, "Administrator access required")
 
+def _upload_admin(user):
+    """Uploading files is limited to administrators and super administrators."""
+    if str(user.get("role") or "").upper() not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"):
+        raise HTTPException(403, "Uploading files is limited to administrators and super administrators.")
+
+
 def _audit(db, user, action, details=""):
     db.execute(text('''INSERT INTO public."UserActionLog" (id,"userId",action,details,"createdAt")
         VALUES (:id,:uid,:action,:details,now())'''),

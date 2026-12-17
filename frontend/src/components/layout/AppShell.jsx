@@ -94,7 +94,7 @@ export function AppShell({ children }) {
   const isSuperAdmin = tabAccessLoaded ? tabAccess?.isSuperAdmin === true : (!isImpersonating && ['SUPER_ADMIN', 'SUPERADMIN'].includes(user?.role));
   const canAccess = key => isSuperAdmin || (tabAccessLoaded && tabAccess?.tabs?.[key] === true);
   const visibleApps = NAV.filter(item => tabAccessLoaded &&
-    (item.accessKey == null || isSuperAdmin || (canAccess(item.accessKey) && sidebarVisibility[item.href.replace('/', '')] !== false)));
+    (item.accessKey == null || isSuperAdmin || canAccess(item.accessKey)));      // App Access (per user) is the only control
   const activeSection = ROUTE_TAB_MAP.find(([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`))?.[1];
   const routeAccessDenied = !!activeSection && !canAccess(activeSection);
   const fallback = visibleApps[0];

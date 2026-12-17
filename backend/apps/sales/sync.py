@@ -1,0 +1,136 @@
+"""Customer details are one record: what an admin sets in Offers shows in the global Customer Master / directory, and the other way round.
+
+What is shared, and how:
+* Salesperson (owner)  Offers customer owner  <->  Customer Master "Salesman" (the master's text is matched to a Sales Tracker salesperson).
+* Status               Offers active          <->  Customer Master Active / Not Active.
+* Payment terms        copied only into a blank (formats differ: Offers writes A-30 / L-90, the master writes "60 Days"), so nothing is overwritten.
+* To / CC emails       the Customer Directory (Master data) is the shared record; Offers writes into it when saved, and reads from it first.
+Nothing here deletes a customer anywhere.
+"""
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import text
+
+from apps.analytics.payment_days import normalize_customer_name
+
+MAX_NAME_WORDS = 6
+
+
+def match_salesperson(name: str, people: list[dict]) -> dict | None:
+    """A master "Salesman" text -> one Sales Tracker salesperson: the exact name, or one name's words all inside the other's when only one person fits."""
+    words = lambda v: [w for w in re.split(r"[^a-z0-9]+", str(v or "").lower()) if w]  # noqa: E731
+    mine = words(name)
+    if not mine or len(mine) > MAX_NAME_WORDS or str(name or "").strip().lower() in ("market", "unassigned", "none", "na", "n/a", "-"):
+        return None
+    exact = [p for p in people if words(p["name"]) == mine]
+    if len(exact) == 1:
+        return exact[0]
+    fits = [p for p in people if set(mine) <= set(words(p["name"])) or set(words(p["name"])) <= set(mine)]
+    return fits[0] if len(fits) == 1 else None
+
+
+def _people(db) -> list[dict]:
+    return [{"id": x["user_id"], "name": x["display_name"]} for x in db.execute(
+        text("SELECT user_id, display_name FROM sales_roles WHERE role='salesperson' ORDER BY display_name")).mappings()]
+
+
+def terms_to_offers(master_terms) -> str | None:
+    t = str(master_terms or "").strip()
+    if not t:
+        return None
+    if re.fullmatch(r"advance", t, re.I):
+        return "A"
+    m = re.fullmatch(r"(?:l\.?\s?c\.?)\s*(\d{1,3})\s*days?", t, re.I)
+    return f"L-{m.group(1)}" if m else t
+
+
+def terms_to_master(offers_terms) -> str | None:
+    t = str(offers_terms or "").strip()
+    if not t:
+        return None
+    if re.fullmatch(r"a", t, re.I):
+        return "Advance"
+    m = re.fullmatch(r"l\s*[-–]?\s*(\d{1,3})", t, re.I)
+    if m:
+        return f"LC {m.group(1)} Days"
+    return None                      # A-30 and free text have no exact master wording: the master is left as it is
+
+
+def push_master_to_offers(db, rows: list[dict], *, create: bool = False, user=None) -> dict:
+    """Customer Master rows -> Offers customers of the same name. create=True also adds an Active customer that Offers does not have yet
+    (single-row saves only; a whole uploaded sheet goes through "Assign from Customer Master" so it can be previewed)."""
+    done = {"updated": 0, "created": 0}
+    people = _people(db)
+    have = {}
+    for c in db.execute(text("SELECT id, name, salesperson_id, payment_terms, active FROM sales_customer")).mappings():
+        have.setdefault(normalize_customer_name(c["name"]), dict(c))
+    for r in rows:
+        key = r["nameKey"]
+        owner = match_salesperson(r.get("salesman"), people) if r.get("salesman") else None
+        active = r.get("status", "Active") == "Active"
+        c = have.get(key)
+        if c is None:
+            if create and active and owner:
+                db.execute(text('''INSERT INTO sales_customer(name, salesperson_id, payment_terms, updated_by) VALUES (:n, :o, :p, :by)
+                    ON CONFLICT DO NOTHING'''), {"n": r["name"], "o": owner["id"], "p": terms_to_offers(r.get("paymentTerms")), "by": (user or {}).get("id")})
+                done["created"] += 1
+            continue
+        sets, params = [], {"id": c["id"], "by": (user or {}).get("id")}
+        if owner and owner["id"] != c["salesperson_id"]:
+            sets.append("salesperson_id=:o"); params["o"] = owner["id"]
+        if bool(c["active"]) != active:
+            sets.append("active=:a"); params["a"] = active
+        t = terms_to_offers(r.get("paymentTerms"))
+        if t and not str(c["payment_terms"] or "").strip():
+            sets.append("payment_terms=:p"); params["p"] = t
+        if sets:
+            db.execute(text(f"UPDATE sales_customer SET {', '.join(sets)}, updated_at=now(), updated_by=:by WHERE id=:id"), params)
+            done["updated"] += 1
+    return done
+
+
+def push_offers_to_master(db, user, customer_ids: list[str]) -> int:
+    """Offers customers -> the Customer Master row of the same name (added when missing)."""
+    from apps.customers import master as M
+    if not customer_ids:
+        return 0
+    rows = db.execute(text('''SELECT c.id, c.name, c.payment_terms, c.active, sr.display_name AS owner
+        FROM sales_customer c LEFT JOIN sales_roles sr ON sr.user_id=c.salesperson_id WHERE c.id = ANY(:ids)'''), {"ids": list(customer_ids)}).mappings().all()
+    if not rows:
+        return 0
+    index, people, out = M.lookup(db), _people(db), []
+    for c in rows:
+        cur = index.get(normalize_customer_name(c["name"]))
+        keep_text = cur and c["owner"] and (m := match_salesperson(cur["salesman"], people)) and m["name"] == c["owner"]
+        want = {"name": c["name"],
+                "paymentTerms": (cur or {}).get("paymentTerms") or terms_to_master(c["payment_terms"]) or "",
+                "salesman": (cur["salesman"] if keep_text else (c["owner"] or (cur or {}).get("salesman") or "")),
+                "reviewer": (cur or {}).get("reviewer") or "", "avgEarly": (cur or {}).get("avgEarly"), "avgDelay": (cur or {}).get("avgDelay"),
+                "status": "Active" if c["active"] else "Not Active"}
+        if cur and all((cur.get(a) or "") == (want[b] or "") for a, b in (("paymentTerms", "paymentTerms"), ("salesman", "salesman"), ("status", "status"))):
+            continue                                                  # the master already says the same
+        out.append(M.clean_row(want))
+    if not out:
+        return 0
+    M.save_rows(db, user, out, clear_blank=False, audit_text=f"Customer master updated from Offers: {', '.join(r['name'] for r in out[:3])}", sync_offers=False)
+    return len(out)
+
+
+def ensure_sales_schema(db) -> None:
+    """Columns added after the first Sales Tracker release: meeting place / notes / history, and each salesperson's team lead for the day report.
+    Idempotent; safe to run on every start."""
+    db.execute(text("SELECT pg_advisory_xact_lock(724002)"))
+    for stmt in (
+        "ALTER TABLE sales_meeting ADD COLUMN IF NOT EXISTS place text",
+        "ALTER TABLE sales_meeting ADD COLUMN IF NOT EXISTS notes text",
+        "ALTER TABLE sales_meeting ADD COLUMN IF NOT EXISTS history jsonb NOT NULL DEFAULT '[]'::jsonb",
+        "ALTER TABLE sales_meeting ADD COLUMN IF NOT EXISTS updated_at timestamptz",
+        # more than one meeting with the same customer on a day is allowed now
+        "ALTER TABLE sales_meeting DROP CONSTRAINT IF EXISTS sales_meeting_meeting_date_customer_id_salesperson_id_key",
+        "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_name text",
+        "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_email text",
+        "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_cc text",
+    ):
+        db.execute(text(stmt))

@@ -2,6 +2,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useToast } from '@/lib/toast';
 import MoreMenu from '@/components/upload/MoreMenu';
+import { useCanUpload } from '@/lib/useCanUpload';
 
 // ── People Directory Tab ───────────────────────────────────────────────────────
 const ROLE_LABELS = {
@@ -18,6 +19,7 @@ export default function PeopleDirectoryTab() {
     const [adding, setAdding] = useState(false);
     const [search, setSearch] = useState('');
     const peopleRef = useRef(null);
+    const canUpload = useCanUpload();
     const { toast } = useToast();
     const load = useCallback(async () => {
         setLoading(true);
@@ -75,7 +77,7 @@ export default function PeopleDirectoryTab() {
         <div className="ml-auto flex gap-2">
           <button type="button" onClick={() => setAdding(v => !v)} className="h-8 px-3 rounded-lg bg-[#1b4f99] hover:bg-[#163d80] text-white text-[12px] font-semibold">+ Person</button>
           <MoreMenu items={[
-            { label: 'Import from Excel', onClick: () => peopleRef.current?.click() },
+            ...(canUpload ? [{ label: 'Import from Excel', onClick: () => peopleRef.current?.click() }] : []),
             { label: 'Export to Excel', disabled: !staff.length, onClick: async () => {
               const { exportToExcel } = await import('@/lib/excel');
               exportToExcel(staff.map(s => ({ Name: s.name, Email: s.email || '', Phone: s.phone || '', Role: ROLE_LABELS[s.role] || s.role })), 'People_Directory', 'People Directory');

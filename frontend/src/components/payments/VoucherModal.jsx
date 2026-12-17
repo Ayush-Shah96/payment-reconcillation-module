@@ -43,7 +43,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
         setPicked(asPicks(result.invoices));
         if (startAuto) {
           setMethod(result.method || 'MANUAL');
-          setAutoNote({ decided: !!result.decided, basis: result.basis || '', saved: !!result.saved });
+          setAutoNote({ decided: !!result.decided, basis: result.basis || '', saved: !!result.saved, engine: result.engine, utr: result.utr || null });
         }
       })
       .catch(err => { if (alive) setError(err?.message || 'Could not load the customer invoices.'); });
@@ -121,7 +121,11 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
             </div>
           </div>
           {autoNote && <p data-testid="auto-basis" className={`rounded border px-2 py-1 text-[10px] font-semibold ${autoNote.decided ? 'border-green-200 bg-green-50 text-green-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-            {autoNote.decided ? `✓ Selected ${method === 'BEST' ? 'Best Case' : method === 'FIFO' ? 'FIFO' : 'saved invoices'} automatically · ${autoNote.basis}` : `Manual · ${autoNote.basis}`}</p>}
+            {autoNote.decided ? `✓ Selected ${autoNote.engine === 'utr' ? 'by the UTR rules' : method === 'BEST' ? 'Best Case' : method === 'FIFO' ? 'FIFO' : 'saved invoices'} automatically · ${autoNote.basis}` : `Manual · ${autoNote.basis}`}</p>}
+          {autoNote?.utr?.alternatives?.length > 0 && !autoNote.decided && (
+            <p data-testid="utr-alternatives" className="rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600">
+              This amount can be made in more than one way: {autoNote.utr.alternatives.flatMap(a => a.options.map(o => o.join(' + '))).slice(0, 4).join('  |  ')}. Tick the right one; the system learns from it.
+            </p>)}
           <p className="text-[10px] text-slate-500">{method === 'BEST'
             ? 'Best Case suggests only explicit invoice references or a unique amount / invoice-run match. Ambiguous matches stay unselected.'
             : method === 'FIFO' ? 'FIFO suggests oldest-due invoices first. Review the suggested amounts before saving.'

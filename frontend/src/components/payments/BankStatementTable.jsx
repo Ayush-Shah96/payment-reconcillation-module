@@ -12,8 +12,7 @@ const COLUMNS = [
     { key: 'txnId', label: 'Transaction ID', type: 'text', value: r => r.txnId },
     { key: 'date', label: 'Date', type: 'date', value: r => r.date },
     { key: 'utr', label: 'UTR / Remark', type: 'text', value: r => r.utr || r.particulars, search: r => r.particulars },
-    { key: 'withdrawal', label: 'Withdrawal amount', type: 'number', value: r => r.withdrawal },
-    { key: 'deposit', label: 'Deposit amount', type: 'number', value: r => r.deposit },
+    { key: 'amount', label: 'Amount', type: 'number', value: r => (r.deposit ? r.deposit : r.withdrawal ? -r.withdrawal : 0) },   // withdrawals are negative, so they sort and filter apart from deposits
     { key: 'balance', label: 'Balance INR', type: 'number', value: r => r.balance },
 ];
 
@@ -59,7 +58,6 @@ export default function BankStatementTable() {
     useEffect(() => { setLimit(PAGE); }, [filters, table.sort]);
 
     const rows = table.rows;
-    const totals = useMemo(() => rows.reduce((t, r) => ({ deposit: t.deposit + (r.deposit || 0), withdrawal: t.withdrawal + (r.withdrawal || 0) }), { deposit: 0, withdrawal: 0 }), [rows]);
     // Closing depends on the Date and Bank columns only: searching or filtering amounts does not change what a bank held.
     const closing = useMemo(() => data?.closing || [], [data]);
 
@@ -73,18 +71,6 @@ export default function BankStatementTable() {
     }
 
     return (<div className="flex flex-col gap-[11px]">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 kpi-scroll-row">
-        {[
-            { label: 'Lines', value: rows.length.toLocaleString('en-IN'), border: 'border-l-gray-400', color: 'text-gray-800' },
-            { label: 'Total deposits', value: inr(totals.deposit), border: 'border-l-green-500', color: 'text-green-700' },
-            { label: 'Total withdrawals', value: inr(totals.withdrawal), border: 'border-l-red-400', color: 'text-red-700' },
-            { label: 'Net', value: inr(totals.deposit - totals.withdrawal), border: 'border-l-blue-500', color: 'text-blue-700' },
-        ].map(card => <div key={card.label} className={`bg-white border border-[#e0ddd4] border-l-4 ${card.border} rounded-lg px-3 py-2.5`}>
-          <p className="text-[9.5px] font-semibold uppercase tracking-[0.07em] mb-1 text-gray-400">{card.label}</p>
-          <p className={`text-[15px] font-semibold tabular-nums ${card.color}`}>{card.value}</p>
-        </div>)}
-      </div>
-
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2" aria-label="Opening and closing balances for five banks">
         {BANKS.map(bank => {
           const item = closing.find(c => String(c.bank || '').toUpperCase() === bank || (bank === 'YES BANK' && String(c.bank || '').toUpperCase() === 'YES'));
@@ -120,8 +106,7 @@ export default function BankStatementTable() {
                 <td className="whitespace-nowrap text-gray-500">{r.txnId || '—'}</td>
                 <td className="whitespace-nowrap">{dateLabel(r.date)}</td>
                 <td className="max-w-[520px]">{r.utr && <span className="bs-utr">{r.utr}</span>}<span className="bs-remark">{r.particulars || '—'}</span></td>
-                <td className={`is-num ${r.withdrawal ? 'is-debit' : 'text-gray-300'}`}>{r.withdrawal ? money(r.withdrawal) : '—'}</td>
-                <td className={`is-num ${r.deposit ? 'is-credit' : 'text-gray-300'}`}>{r.deposit ? money(r.deposit) : '—'}</td>
+                <td className={`is-num ${r.deposit ? 'is-credit' : r.withdrawal ? 'is-debit' : 'text-gray-300'}`}>{r.deposit ? money(r.deposit) : r.withdrawal ? money(r.withdrawal) : '—'}</td>
                 <td className={`is-num ${r.balance < 0 ? 'is-debit' : ''}`}>{r.balance === null ? '—' : money(r.balance)}</td>
               </tr>)}
               {!rows.length && <tr><td colSpan={COLUMNS.length} className="text-center text-gray-400">No statement lines match the column filters.</td></tr>}</tbody>

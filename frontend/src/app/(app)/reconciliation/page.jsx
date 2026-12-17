@@ -24,7 +24,8 @@ const APPROVED_COLUMNS = [
   { key: 'receiptDate', label: 'Receipt date', type: 'date', value: r => r.receiptDate },
   { key: 'salesman', label: 'Salesman', type: 'text', value: r => r.approvedBy || r.salesman },
   { key: 'approvedAt', label: 'Approved on', type: 'date', value: r => r.approvedAt },
-  { key: 'status', label: 'Status', type: 'text', value: r => (r.updated ? 'Updated' : 'To update') },
+  { key: 'voucher', label: 'Ledger voucher', type: 'text', value: r => r.voucher },
+  { key: 'status', label: 'Status', type: 'text', value: r => (r.updated ? 'Updated' : r.ledgerState === 'CHECK' ? 'Check ledger' : 'To update') },
 ];
 
 function ApprovedInvoicesTab() {
@@ -47,7 +48,7 @@ function ApprovedInvoicesTab() {
   useEffect(() => { load(); }, [load]);
 
   const all = useMemo(() => data.rows || [], [data]);
-  const table = useColumnTable(all, APPROVED_COLUMNS, { filters: { status: { picked: ['To update'] } } });
+  const table = useColumnTable(all, APPROVED_COLUMNS, { filters: { status: { picked: ['To update', 'Check ledger'] } } });
   const rows = table.rows;
   useEffect(() => { setPicked({}); }, [table.filters]);          // never mark a row that a filter has since hidden
   const total = list => list.reduce((n, r) => n + Number(r.paidAmount), 0);
@@ -79,7 +80,7 @@ function ApprovedInvoicesTab() {
   function exportRows() {
     exportToExcel(rows.map(r => ({ 'Customer': r.customer, 'Invoice No': r.invoiceNumber, 'Due Date': r.dueDate || '', 'Invoice Amount': r.invoiceAmount, 'Marked Paid': r.paidAmount,
       'UTR': r.utr || '', 'Bank': r.bank, 'Receipt Date': r.receiptDate, 'Salesman': r.approvedBy || r.salesman, 'Approved On': r.approvedAt ? r.approvedAt.slice(0, 10) : '',
-      'Status': r.updated ? 'Updated in outstanding' : 'To update' })), 'Approved_Invoices', 'Approved Invoices');
+      'Ledger Voucher': r.voucher || '', 'Status': r.updated ? 'Updated in outstanding' : r.ledgerState === 'CHECK' ? 'Check ledger' : 'To update' })), 'Approved_Invoices', 'Approved Invoices');
   }
 
   return <>
@@ -120,7 +121,8 @@ function ApprovedInvoicesTab() {
               <td className="whitespace-nowrap">{dateLabel(r.receiptDate)}</td>
               <td><strong>{r.approvedBy || r.salesman || '—'}</strong></td>
               <td className="whitespace-nowrap">{dateLabel(r.approvedAt)}</td>
-              <td>{r.updated ? <><span className="recon-status approved">Updated</span>{r.updatedBy && <small className="block text-slate-400">by {r.updatedBy}</small>}</>
+              <td className="whitespace-nowrap">{r.voucher || <span className="text-slate-300">—</span>}</td>
+              <td>{r.ledgerState === 'CHECK' && !r.updated && <small className="mb-1 block max-w-[220px] whitespace-normal font-semibold text-amber-700" title={r.ledgerNote}>Ledger differs: {r.ledgerNote}</small>}{r.updated ? <><span className="recon-status approved">Updated</span>{r.updatedBy && <small className="block text-slate-400">by {r.updatedBy}</small>}</>
                 : <div className="flex flex-col items-start gap-1"><button type="button" disabled={busy} onClick={() => markUpdated([r.receiptId])} className="rounded-lg bg-[#00072D] px-2.5 py-1 text-[10px] font-bold text-white disabled:opacity-50">Mark updated</button>
                   <button type="button" disabled={busy} onClick={() => sendBack(r)} className="text-[10px] font-semibold text-[#1b4f99] underline">Send back</button></div>}</td>
             </tr>)}

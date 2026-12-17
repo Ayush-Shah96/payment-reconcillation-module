@@ -22,6 +22,7 @@ from sqlalchemy import text
 
 from apps.legacy_api.common import *
 from apps.legacy_api.common import (
+    _upload_admin,
     _id, _rows, _one, _json, _num, _require_user, _admin, _audit,
     _customer, _invoice, _customer_visible, _invoice_visible,
 )
@@ -352,8 +353,7 @@ def upload_history(limit: int = 200, db=Depends(get_db), user=Depends(_require_u
 
 @router.post("/upload")
 def upload_file(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
-    if str(request.query_params.get("type") or request.query_params.get("kind") or "outstanding").lower() not in ("payment", "payments"):
-        _not_salesperson(user)  # payment imports keep their own permission
+    _upload_admin(user)     # every kind of upload (outstanding, customers, contacts, people, payments) is for administrators
     # This endpoint performs synchronous SQLAlchemy work. Declaring it as a sync
     # FastAPI route runs it in the worker threadpool instead of blocking the ASGI
     # event loop while a large workbook is parsed/imported.
@@ -856,7 +856,7 @@ def _avg_save_and_apply(db, user, rows, meta, audit_text):
 def upload_customer_average_payment_days(file: UploadFile = File(...),
                                          db: Session = Depends(get_db),
                                          user=Depends(_require_user)):
-    _not_salesperson(user)
+    _upload_admin(user)
     # Keep synchronous parsing and SQLAlchemy work off the ASGI event loop.
     filename = (file.filename or "").lower()
     content = file.file.read()

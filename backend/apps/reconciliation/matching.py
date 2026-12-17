@@ -12,7 +12,8 @@ METHODS = ("BEST", "FIFO", "MANUAL")
 CHEQUE_NARRATION = re.compile(r"\bCHQ\b|CHEQUE|\bCLG\b|CLEARING", re.I)   # a bank credit that is a cheque deposit
 CHEQUE_SHORT = 0.03        # a cheque may pay the invoices its register entry names up to 3% short (tax or discount taken off)
 TOLERANCE = 100            # paise: totals within one rupee of the receipt count as an exact match
-TDS_RATE = 0.002           # a receipt may be short of the invoice by this much (tax deducted by the customer)
+TDS_RATE = 0.001           # tax deducted at source: 0.1% of the invoice's TAXABLE value (the amount without GST)
+GST_RATE = 0.18            # taxable value = invoice amount / 1.18
 SEARCH_LIMIT = 300_000     # bounded search; if exhausted without proving uniqueness, fail closed
 
 
@@ -23,6 +24,29 @@ def oldest_first(invoices: list[dict]) -> list[dict]:
 
 def _paise(value) -> int:
     return int(round(float(value or 0) * 100))
+
+
+def tds_paise(invoice_amount) -> int:
+    """TDS a customer deducts on one invoice, in paise: 0.1% of (invoice amount / 1.18)."""
+    return int(round(float(invoice_amount or 0) / (1 + GST_RATE) * TDS_RATE * 100))
+
+
+def expected_receipt(invoice_amount) -> float:
+    """What a customer pays for a whole invoice when it deducts TDS: invoice amount less 0.1% of its taxable value."""
+    return round(float(invoice_amount or 0) - tds_paise(invoice_amount) / 100, 2)
+
+
+def tds_allowance(invoice: dict, outstanding_paise: int | None = None) -> int:
+    """Paise by which this invoice may end up short because of TDS.
+
+    Customers deduct 0.1% of the taxable value (invoice / 1.18, see ``tds_paise``) - or, some of them, 0.1% of the whole invoice -
+    so the allowance is the larger, 0.1% of the invoice amount, and a payment short by exactly the taxable-value TDS sits inside it.
+    It is worked out on the WHOLE invoice, so the last part payment of an invoice paid in several receipts (40 + 30 + 30 lakh) may be
+    short by the full TDS, not by 0.1% of what is left. When the invoice amount is unknown the open balance stands in for it."""
+    out = outstanding_paise if outstanding_paise is not None else _paise(invoice.get("outstanding"))
+    base = invoice.get("invoiceAmount") or invoice.get("amount")
+    cap = int(round(float(base) * 100 * TDS_RATE)) if base else int(out * TDS_RATE)
+    return max(0, min(cap, out))
 
 
 def _apply(chosen: list[tuple[dict, int]], target: int) -> dict[str, float]:
@@ -41,7 +65,7 @@ def fifo(invoices: list[dict], amount) -> dict[str, float]:
     return _apply([(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0], _paise(amount))
 
 
-def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max_size: int = 8) -> list[list[tuple[dict, int]]]:
+def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max_size: int = 8, accept=None) -> list[list[tuple[dict, int]]]:
     """Find at most two distinct invoice combinations in a money band.
 
     Invoice identity matters here: two different invoices with the same outstanding are
@@ -55,7 +79,7 @@ def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max
         nonlocal steps
         if len(found) >= 2 or steps >= SEARCH_LIMIT:
             return
-        if chosen and low <= total <= high:
+        if chosen and low <= total <= high and (accept is None or accept(chosen, total)):
             found.append(chosen.copy())
             if len(found) >= 2:
                 return
@@ -80,6 +104,15 @@ def _unique_combinations(items: list[tuple[dict, int]], low: int, high: int, max
     if steps >= SEARCH_LIMIT and len(found) < 2:
         return []
     return found
+
+
+def _tds_combinations(items: list[tuple[dict, int]], target: int) -> list[list[tuple[dict, int]]]:
+    """Invoice runs whose open balances exceed the receipt by no more than the TDS those invoices allow (each worked out on
+    its whole invoice amount, see ``tds_allowance``)."""
+    caps = {id(i): tds_allowance(i, v) for i, v in items}
+    high = target + sum(sorted(caps.values(), reverse=True)[:8]) + TOLERANCE
+    return _unique_combinations(items, target - TOLERANCE, high, max_size=8,
+                                accept=lambda chosen, total: total - target <= sum(caps[id(i)] for i, _v in chosen) + TOLERANCE)
 
 
 def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = (), cheque: bool = False) -> dict[str, float]:
@@ -126,9 +159,8 @@ def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = 
     if len(exact_combos) > 1:
         return {}
 
-    # TDS: net credit can be up to 0.2% below the invoice / invoice-run total.
-    tds_high = target + int(round(target * TDS_RATE / (1 - TDS_RATE))) + TOLERANCE
-    tds_combos = _unique_combinations(items, target - TOLERANCE, tds_high, max_size=8)
+    # TDS: net credit can be up to 0.1% below the invoice / invoice-run total.
+    tds_combos = _tds_combinations(items, target)
     if len(tds_combos) == 1:
         return _apply(tds_combos[0], target)
     return {}
@@ -138,7 +170,7 @@ def suggest(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()
     """Open invoices for a credit nobody has linked yet, only when something specific points at them. Never saved.
 
     In order: invoice numbers in the narration, one unique exact invoice run (up to eight invoices),
-    or one unique invoice run within the 0.2% TDS tolerance. Otherwise nothing: no guess is better than a wrong one.
+    or one unique invoice run within the 0.1% TDS tolerance. Otherwise nothing: no guess is better than a wrong one.
     """
     target = _paise(amount)
     items = [(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0]
@@ -157,8 +189,7 @@ def suggest(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()
         return _apply(exact[0], target), "Same amount" if len(exact[0]) == 1 else "Invoices add up"
     if len(exact) > 1:
         return {}, ""
-    tds_high = target + int(round(target * TDS_RATE / (1 - TDS_RATE))) + TOLERANCE
-    near = _unique_combinations(items, target - TOLERANCE, tds_high, max_size=8)
+    near = _tds_combinations(items, target)
     if len(near) == 1:
         basis = "Amount less TDS" if len(near[0]) == 1 else "Invoices add up less TDS"
         return _apply(near[0], target), basis
@@ -297,11 +328,12 @@ def propose(method: str, invoices: list[dict], amount, refs: tuple[str, ...] | l
 
 def settled_count(invoices: list[dict], picks: dict[str, float]) -> int:
     """How many invoices a proposal pays off completely (a shortfall of up to the TDS allowance still counts as paid off)."""
-    open_by_number = {str(i["invoiceNumber"]).upper(): _paise(i.get("outstanding")) for i in invoices}
+    by_number = {str(i["invoiceNumber"]).upper(): i for i in invoices}
     done = 0
     for number, value in picks.items():
-        due = open_by_number.get(str(number).upper())
-        if due and due - _paise(value) <= TOLERANCE + int(due * TDS_RATE):
+        inv = by_number.get(str(number).upper())
+        due = _paise(inv.get("outstanding")) if inv else 0
+        if due and due - _paise(value) <= TOLERANCE + tds_allowance(inv, due):
             done += 1
     return done
 

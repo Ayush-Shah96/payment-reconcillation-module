@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '@/lib/toast';
 import { useNavAccess } from '@/components/layout/NavAccess';
 import MoreMenu from './MoreMenu';
+import { useCanUpload } from '@/lib/useCanUpload';
 
 const COLUMNS = {
     outstanding: [
@@ -107,6 +108,7 @@ export default function OutstandingTab() {
   const [search, setSearch] = useState('');
   const [hideNegative, setHideNegative] = useState(true);
   const fileRef = useRef(null);
+  const canUpload = useCanUpload();
   const { toast } = useToast();
   const { canAccess } = useNavAccess();
 
@@ -162,7 +164,7 @@ export default function OutstandingTab() {
   const uploading = upload.uploading;
   return <div className="flex flex-col lg:flex-row gap-3 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
     <div className="flex flex-col gap-3 shrink-0 lg:w-[460px] lg:min-h-0 lg:overflow-y-auto">
-      <div className={card}>
+      {canUpload ? <div className={card}>
         <h3 className="text-[13px] font-semibold text-gray-900 mb-2">Upload outstanding invoices</h3>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); }}
@@ -177,7 +179,7 @@ export default function OutstandingTab() {
           {result.reasons?.length > 0 && <details className="mt-1 text-[11px] text-amber-800"><summary className="cursor-pointer">View {result.reasons.length} row error(s)</summary>
             <div className="mt-1 max-h-28 overflow-auto">{result.reasons.slice(0, 20).map((item, i) => <p key={i}>Row {item.row}: {item.error}</p>)}</div></details>}
         </div>}
-      </div>
+      </div> : null}
 
       <div className={`${card} flex flex-col gap-3 text-[12px]`}>
         <label className="flex items-start justify-between gap-3 cursor-pointer">

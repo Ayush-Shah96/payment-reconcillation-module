@@ -5,6 +5,7 @@ import { extractEmails } from '@/lib/utils';
 import { useNavAccess } from '@/components/layout/NavAccess';
 import LocationGroupModal from './LocationGroupModal';
 import MoreMenu from './MoreMenu';
+import { useCanUpload } from '@/lib/useCanUpload';
 
 const DATA_URL = '/api/customers/directory/data';
 const PAY_URL = '/api/master-data/customer-average-payment-days';
@@ -49,6 +50,7 @@ export default function CustomerDataTab() {
   const [globalTds, setGlobalTds] = useState('0.1');
   const [splitCustomer, setSplitCustomer] = useState(null);
   const payFile = useRef(null), contactsFile = useRef(null);
+  const canUpload = useCanUpload();
   const { toast } = useToast();
   const { role } = useNavAccess();
   const isAdmin = ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'].includes(String(role || '').toUpperCase());
@@ -198,10 +200,10 @@ export default function CustomerDataTab() {
       <span className="text-[11.5px] text-gray-500">{filtered.length.toLocaleString('en-IN')} customers</span>
       <div className="ml-auto flex gap-2">
         <button type="button" onClick={() => setPanel(panel === 'customer' ? '' : 'customer')} className={button}>+ Customer</button>
-        <button type="button" onClick={() => payFile.current?.click()} disabled={!!busy} className={primary} title="Customer plus any of: Avg Delay Days, Avg Early Days, TDS %, or a column you added">{busy === 'upload' ? 'Uploading…' : 'Upload file'}</button>
+        {canUpload && <button type="button" onClick={() => payFile.current?.click()} disabled={!!busy} className={primary} title="Customer plus any of: Avg Delay Days, Avg Early Days, TDS %, or a column you added">{busy === 'upload' ? 'Uploading…' : 'Upload file'}</button>}
         <MoreMenu items={[
           { label: 'Columns and TDS settings', onClick: () => setPanel('settings') },
-          { label: 'Import contacts', onClick: () => contactsFile.current?.click(), disabled: !!busy },
+          ...(canUpload ? [{ label: 'Import contacts', onClick: () => contactsFile.current?.click(), disabled: !!busy }] : []),
           { label: 'Export to Excel', onClick: exportRows, disabled: !filtered.length },
           { label: 'Refresh', onClick: load, disabled: loading },
         ]} />

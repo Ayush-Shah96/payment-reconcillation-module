@@ -6,11 +6,14 @@ import EmailOffer from './EmailOffer';
 import MyBoard from './MyBoard';
 import MyFormats from './MyFormats';
 import { mergeFormats, COLUMN_LABELS } from './defaultFormats';
-import { Modal, TemplateDialog, DetailsDialog, InstructionsDialog, ReviewDialog, btnGhost } from './Dialogs';
+import ProductInput from './ProductInput';
+import ReviewDay from './ReviewDay';
+import Meetings from './Meetings';
+import { Modal, DetailsDialog, InstructionsDialog, btnGhost } from './Dialogs';
 import { shortName, daysAgoText, shortDate } from './util';
 
 const FILTERS = [
-  ['all', 'All'], ['overdue', 'Overdue'], ['no15', 'No offer 15+ days'], ['no30', 'No offer 30+ days'], ['product', 'Search by product'],
+  ['all', 'All'], ['overdue', 'Overdue'], ['no15', 'No offer 15+ days'], ['no30', 'No offer 30+ days'],
 ];
 
 /* Oldest last offer first; never offered at the very top. Ignored customers are never flagged. */
@@ -37,7 +40,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [busyId, setBusyId] = useState('');
   const [mailFor, setMailFor] = useState(null);
   const [detailsFor, setDetailsFor] = useState(null);
-  const [showTemplate, setShowTemplate] = useState(false);
   const [showMyFormats, setShowMyFormats] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const [withdrawFor, setWithdrawFor] = useState(null);
@@ -46,6 +48,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [showTarget, setShowTarget] = useState(true); // opens on arrival, like the instructions did
   const undoStack = useRef([]);
   const [showIntro, setShowIntro] = useState(false);
+  const [yCrossed, setYCrossed] = useState({});
   const searchRef = useRef(null);
   const draftTimer = useRef(null);
   const undoRef = useRef(null);
@@ -86,12 +89,14 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     if (filter === 'overdue') list = list.filter((c) => c.overdue_offer && !c.offered_today);
     if (filter === 'no15') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 15));
     if (filter === 'no30') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 30));
-    if (filter === 'product' && productQ.trim()) {
-      const p = productQ.trim().toLowerCase();
-      list = list.filter((c) => (c.bought || []).some((x) => x.toLowerCase().includes(p)));
+    const p = productQ.trim().toLowerCase();
+    if (p) {
+      // A product code (IPA) also finds customers filed under the product's full name.
+      const names = (data.products || []).filter((x) => (x.code || '').toLowerCase() === p).map((x) => x.name.toLowerCase());
+      list = list.filter((c) => [...(c.bought || []), ...(c.sold_products || [])].some((x) => { const y = String(x).toLowerCase(); return y.includes(p) || names.includes(y); }));
     }
     return sortForVisit(list);
-  }, [data.customers, search, filter, productQ]);
+  }, [data.customers, data.products, search, filter, productQ]);
 
   const offeredCount = data.customers.filter((c) => c.offered_today).length;
   const confirmed = !!data.day_confirmed;
@@ -154,13 +159,13 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     setEditing(null);
   }
 
-  async function logMeeting(c) {
-    setBusyId(c.id);
-    try {
-      await salesApi('/meetings', { method: 'POST', body: { customer_id: c.id } });
-      notify(`Meeting saved: ${shortName(c.name)}`);
-      await reload();
-    } catch (e) { onError(e.message); } finally { setBusyId(''); }
+  const yday = data.offered_yesterday || { date: null, rows: [] };
+  const isCrossed = (r) => (r.customer_id in yCrossed ? yCrossed[r.customer_id] : r.crossed);
+  async function toggleCross(r) {
+    const next = !isCrossed(r);
+    setYCrossed((m) => ({ ...m, [r.customer_id]: next }));
+    try { await salesApi('/yesterday/dismiss', { method: 'POST', body: { customer_id: r.customer_id, entry_date: yday.date, dismissed: next } }); }
+    catch (e) { setYCrossed((m) => ({ ...m, [r.customer_id]: !next })); onError(e.message); }
   }
 
   async function dismissIntro(permanent) {
@@ -183,12 +188,11 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             {confirmed && <div className="text-sm text-[#1f8a5b]">✓ Today's entry is saved</div>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <button className="rounded-[10px] bg-[#315bd6] px-3 py-2 text-sm font-semibold text-white hover:bg-[#2748ad]" onClick={() => setShowTarget(true)}>My Leaderboard</button>
+            <button className="rounded-[10px] bg-[#315bd6] px-3 py-2 text-sm font-semibold text-white hover:bg-[#2748ad]" onClick={() => setShowTarget(true)}>Targets</button>
             <button className={btnGhost} onClick={() => setShowIntro(true)}>Instructions</button>
-            <button className={btnGhost} onClick={() => setShowTemplate(true)}>Offer template</button>
             <button className={btnGhost} onClick={() => setShowMyFormats(true)}>My formats</button>
             <button className="rounded-[10px] bg-[#1f8a5b] px-3 py-2 text-sm font-semibold text-white hover:bg-[#187049]" onClick={() => setShowReview(true)}>Review the Day</button>
-            <button className={btnGhost} onClick={() => setShowMeeting(true)}>+ Add meeting</button>
+            <button className={btnGhost} onClick={() => setShowMeeting(true)}>Meetings</button>
             <button className={btnGhost} onClick={() => undo()} title="Ctrl + Z">↶ Undo</button>
             <button className={btnGhost} disabled title="Coming soon">Edit past data (coming soon)</button>
           </div>
@@ -197,6 +201,9 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_260px]">
         <div className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-64">
+            <ProductInput value={productQ} products={data.products} onChange={setProductQ} placeholder="Customers who buy a product, e.g. IPA" />
+          </div>
           <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers (press /)" aria-label="Search customers"
             className="min-w-0 flex-1 rounded-[10px] border border-[#e4e9f1] bg-white px-3 py-2 text-sm" />
           <div className="flex flex-wrap gap-1" role="group" aria-label="Filter">
@@ -204,14 +211,12 @@ export default function SalespersonView({ data, reload, onError, notify }) {
               <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-3 py-1.5 text-xs ${filter === k ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>
             ))}
           </div>
-          {filter === 'product' && (
-            <>
-              <input list="sales-product-list" value={productQ} onChange={(e) => setProductQ(e.target.value)} placeholder="Product name or code" aria-label="Product" className="rounded-[10px] border border-[#e4e9f1] px-3 py-2 text-sm" />
-              <datalist id="sales-product-list">{data.products.map((p) => <option key={p.name} value={p.name}>{p.code}</option>)}</datalist>
-            </>
-          )}
         </div>
 
+        {productQ.trim() && (
+          <p className="text-xs text-[#4c5a71]"><b>{customers.length}</b> customer{customers.length === 1 ? '' : 's'} buy or were offered “{productQ.trim()}”.{' '}
+            <button className="text-[#315bd6] underline" onClick={() => setProductQ('')}>Clear</button></p>
+        )}
         <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
           <table className="w-full min-w-[760px] text-left text-sm">
             <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] tracking-wide text-[#77839a]">
@@ -252,7 +257,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <p className="text-xs text-[#77839a]">Rows in light red have no offer within the limit ({rules.offer_days} days; stars {rules.offer_days_star} days). Offering today clears the red. Ctrl + Z undoes the last tick.</p>
 
         </div>
-        <aside className="rounded-[14px] border border-[#e4e9f1] bg-white p-4 lg:sticky lg:top-4" aria-label="Offered today">
+        <div className="flex flex-col gap-4 lg:sticky lg:top-4">
+        <aside className="rounded-[14px] border border-[#e4e9f1] bg-white p-4" aria-label="Offered today">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#1b2943]">Offered today</h3>
             <span className="rounded-full bg-[#315bd6] px-2 py-0.5 text-xs font-bold text-white">{todayOffers.length}</span>
@@ -266,14 +272,32 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             </ol>
           ) : <p className="text-sm text-[#77839a]">No offers yet today.</p>}
         </aside>
+        <aside className="rounded-[14px] border border-[#e4e9f1] bg-white p-4" aria-label="Offered yesterday, not accepted">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}, not accepted</h3>
+            <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r)).length}</span>
+          </div>
+          <p className="mb-2 text-[11px] text-[#77839a]">No sale yet. Press ✕ to cross a customer out.</p>
+          {yday.rows.length ? (
+            <ul className="max-h-[40vh] space-y-1 overflow-auto text-sm">
+              {yday.rows.map((r) => (
+                <li key={r.customer_id} className="flex items-center justify-between gap-2">
+                  <button className={`min-w-0 truncate text-left hover:underline ${isCrossed(r) ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)}>{r.customer}</button>
+                  <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
+                    aria-label={`${isCrossed(r) ? 'Bring back' : 'Cross out'} ${r.customer}`} title={isCrossed(r) ? 'Bring back' : 'Cross out'}>{isCrossed(r) ? '↺' : '✕'}</button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-sm text-[#77839a]">Nothing pending.</p>}
+        </aside>
+        </div>
         </div>
 
 
       {showIntro && <InstructionsDialog onClose={() => dismissIntro(false)} onPermanent={() => dismissIntro(true)} />}
       {showMyFormats && <MyFormats formats={formats} onClose={() => setShowMyFormats(false)} onError={onError} notify={notify} reload={reload} />}
-      {showTemplate && <TemplateDialog template={data.template} onClose={() => setShowTemplate(false)} onError={onError}
-        onSaved={() => { setShowTemplate(false); notify('Template saved.'); reload(); }} />}
-      {showReview && <ReviewDialog offers={todayOffers} onClose={() => setShowReview(false)} onError={onError}
+      {showReview && <ReviewDay offers={todayOffers} me={data.me} serverLead={data.report_lead} today={data.today} scorecard={data.scorecard} target={data.target} companyAverage={data.company_average}
+        onClose={() => setShowReview(false)} onError={onError} onOpenTargets={() => setShowTarget(true)}
         onConfirmed={() => { setShowReview(false); notify('Today is saved. Thank you.'); reload(); }} />}
       {mailCustomer && (
         <EmailOffer customer={mailCustomer} offer={offerOf[mailCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
@@ -287,8 +311,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
           onClose={() => setWithdrawFor(null)} onError={onError} onCustomerChanged={() => reload()}
           onMarked={() => { setWithdrawFor(null); notify(`Offer withdrawn: ${shortName(withdrawCustomer.name)}`); reload(); }} />
       )}
-      {showMeeting && <MeetingDialog customers={data.customers} onClose={() => setShowMeeting(false)}
-        onPick={async (c) => { setShowMeeting(false); await logMeeting(c); }} />}
+      {showMeeting && <Modal title="Meetings" onClose={() => setShowMeeting(false)} width="max-w-5xl"><Meetings data={data} onError={onError} notify={notify} reload={reload} /></Modal>}
       {detailsCustomer && (
         <DetailsDialog customer={detailsCustomer} onClose={() => setDetailsFor(null)} onError={onError}
           onSaved={() => { setDetailsFor(null); notify('Saved to customer.'); reload(); }} />
@@ -312,8 +335,7 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
       <tr id={`cust-${c.id}`} className={`align-middle ${entry ? 'bg-[#f0faf4]' : isRed ? 'bg-[#fdf1f1]' : ''}`}>
         <td className="px-3 py-2">
           <div className="font-medium text-[#1b2943]">{entry && <span className="mr-1 font-bold text-[#1f8a5b]" title="Offered today">✓</span>}{c.name} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
-          {(c.bought || []).length > 0 && <div className="text-[11px] italic leading-4 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
-          {c.owner && <div className="text-xs text-[#9aa5b5]">{c.owner}</div>}
+          {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c.days_offer)}{c.last_offer && c.days_offer !== null && c.days_offer > 0 && <div className="text-xs text-[#9aa5b5]">{shortDate(c.last_offer)}</div>}</td>
         <td className="px-3 py-2 text-center">
@@ -352,22 +374,6 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
         </tr>
       )}
     </>
-  );
-}
-
-function MeetingDialog({ customers, onClose, onPick }) {
-  const [q, setQ] = useState('');
-  const list = customers.filter((c) => !q.trim() || c.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 12);
-  return (
-    <Modal title="Add meeting" onClose={onClose} width="max-w-lg">
-      <p className="mb-2 text-sm text-[#77839a]">Pick the customer you met today.</p>
-      <input autoFocus className="mb-2 w-full rounded-[10px] border border-[#e4e9f1] px-3 py-2 text-sm" placeholder="Type a customer name" value={q} onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && list[0]) onPick(list[0]); }} />
-      <ul className="max-h-72 overflow-auto rounded-[10px] border border-[#e4e9f1]">
-        {list.map((c) => <li key={c.id}><button className="w-full px-3 py-2 text-left text-sm hover:bg-[#f4f7ff]" onClick={() => onPick(c)}>{c.name}</button></li>)}
-        {!list.length && <li className="px-3 py-3 text-sm text-[#77839a]">No customer matches.</li>}
-      </ul>
-    </Modal>
   );
 }
 

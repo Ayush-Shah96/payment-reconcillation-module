@@ -532,6 +532,7 @@ const TAB_ACCESS_ITEMS = [
     { key: 'invoices', label: 'Invoices' },
     { key: 'credit-limit', label: 'Credit Limit' },
     { key: 'upload', label: 'Master Data' },
+    { key: 'sales', label: 'Offers' },
     { key: 'settings', label: 'Settings' },
 ];
 function UsersTab() {
@@ -957,7 +958,7 @@ function UsersTab() {
 const APP_ACCESS_COLUMNS = [
   ['dashboard','Dashboard'],['follow-up','Follow-ups'],['forecast','Forecast'],['reconciliation','Reconcillation'],
   ['discounting-option','Discount Option'],['payments','Payments'],['invoices','Invoices'],
-  ['credit-limit','Credit Limit'],['upload','Master Data'],['settings','Settings'],
+  ['credit-limit','Credit Limit'],['upload','Master Data'],['sales','Offers'],['settings','Settings'],
 ];
 function AppAccessTab({ currentUserId }) {
   const [users, setUsers] = useState([]);

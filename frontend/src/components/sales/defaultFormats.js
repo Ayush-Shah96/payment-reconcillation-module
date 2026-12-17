@@ -71,8 +71,8 @@ Remarks : D.O. will be issued only after receipt of the scan copy of your formal
   },
   {
     key: 'exworks', name: 'Ex Works', kind: 'offer', sort: 3, builtin: true, active: true,
-    hint: 'Ex stocks / ex port (as the Simalin email)',
-    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : EX-{{LOCATION_FROM_UPPER}}',
+    hint: 'Ex stocks: delivered from one place to another',
+    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : FROM {{LOCATION_FROM_UPPER}} TO {{LOCATION_TO_UPPER}}',
     columns: [], caption: '',
     delivery: 'Ready, Ex-Stocks',
     payment: 'IMMEDIATE after the lifting',
@@ -83,7 +83,7 @@ Our offer is valid only {{VALIDITY}} / Our below offer is strictly subject to fi
 Please find our offer as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% GST (9% CGST & 9% SGST), Ex-{{ITEM_FROM}}
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% GST (9% CGST & 9% SGST), Delivered from {{LOCATION_FROM}} to {{LOCATION_TO}}
 Quantity : {{ITEM_QTY}}
 Delivery : {{DELIVERY}}
 Payment Terms : {{PAYMENT_TERMS}}
@@ -91,11 +91,11 @@ Payment Terms : {{PAYMENT_TERMS}}
 {{/EACH_ITEM}}{{NOTES}}
 ${REVERT}
 
-*Remarks : Material to be lifted strictly within 04 days from the date of your confirmation/04 days from the date of arrival of the vessel (In case of the incoming consignment) OR after that it will be the seller’s option to give the balance quantity or not.${SIGN}`,
+*Remarks : Material to be lifted strictly within 04 days from the date of your confirmation OR after that it will be the seller’s option to give the balance quantity or not.${SIGN}`,
   },
   {
-    key: 'cipla', name: 'Cipla', kind: 'offer', sort: 4, builtin: true, active: true,
-    hint: 'Bulk tanker with the rate table per litre (as the Cipla email)',
+    key: 'cipla', name: 'Tabular', kind: 'offer', sort: 4, builtin: true, active: true,
+    hint: 'Rate table per litre (bulk tanker)',
     subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED BASIS',
     columns: ['tanker', 'qty_req', 'location', 'basic_ltr', 'freight_ltr', 'delivered_ltr'],
     caption: '{{PRODUCTS}} ( {{LOCATIONS}} ) ; Specific Gravity :{{INPUT:Specific gravity=0.78}}\nApproved Mfg : {{INPUT:Approved Mfg=TAIWAN}}',
@@ -161,6 +161,7 @@ export function mergeFormats(rows = [], includeHidden = false) {
     if (!r) return { ...d, overridden: false };
     const f = { ...d, overridden: true, active: r.active !== false };
     FIELDS.forEach((k) => { if (r[k] !== undefined && r[k] !== null) f[k] = r[k]; });
+    if (f.key === 'cipla' && /^cipla$/i.test(String(f.name || '').trim())) f.name = 'Tabular';   // the format was called Cipla before
     return f;
   });
   (rows || []).filter((r) => !BUILTIN_KEYS.includes(r.key)).forEach((r) => out.push({

@@ -5,9 +5,10 @@ import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from '
 import { LineChart } from './Scorecard';
 import { shortDate, crore, PLACES, daysAgoText, lineValue } from './util';
 import FormatsAdmin from './FormatsAdmin';
+import Meetings from './Meetings';
 import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
 
-const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['targets', 'Targets'], ['customers', 'Customers'], ['formats', 'Offer formats']];
+const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['targets', 'Targets'], ['customers', 'Customers'], ['meetings', 'Meetings'], ['formats', 'Offer formats']];
 
 export default function AdminView({ data, reload, onError, notify, tick = 0 }) {
   const [tab, setTab] = useState('offered');
@@ -21,8 +22,9 @@ export default function AdminView({ data, reload, onError, notify, tick = 0 }) {
       </div>
       {tab === 'offered' && <AdminOffered data={data} tick={tick} onError={onError} />}
       {tab === 'overdue' && <AdminOverdue data={data} reload={reload} onError={onError} notify={notify} />}
-      {tab === 'people' && <AdminPeople data={data} tick={tick} onError={onError} />}
+      {tab === 'people' && <AdminPeople data={data} tick={tick} onError={onError} notify={notify} />}
       {tab === 'targets' && <AdminTargets data={data} tick={tick} onError={onError} notify={notify} />}
+      {tab === 'meetings' && <Meetings data={data} onError={onError} notify={notify} reload={reload} />}
       {tab === 'formats' && <FormatsAdmin onError={onError} notify={notify} reload={reload} />}
       {tab === 'customers' && <AdminCustomers data={data} reload={reload} onError={onError} notify={notify} />}
     </div>
@@ -440,7 +442,7 @@ function AdminOverdue({ data, reload, onError, notify }) {
 /* ---------- Salespeople ---------- */
 const BUCKETS = [['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['quarter', 'Quarterly'], ['year', 'Annually'], ['since', 'Since start']];
 
-function AdminPeople({ data, tick, onError }) {
+function AdminPeople({ data, tick, onError, notify }) {
   const [period, setPeriod] = useState('week');
   const [series, setSeries] = useState(null);
   const [hidden, setHidden] = useState({});
@@ -695,8 +697,18 @@ function UploadList({ onClose, onApplied, onError }) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [fromMaster, setFromMaster] = useState(null);     // rows taken from the Customer Master, in place of a pasted list
+  async function useMaster() {
+    setBusy(true);
+    try {
+      const got = await salesApi('/customers/from-master');
+      if (!got.rows.length) { onError('No active customer in the Customer Master has a salesman who is a Sales Tracker salesperson'); return; }
+      setFromMaster(got);
+      setPreview(await salesApi('/customers/import', { method: 'POST', body: { rows: got.rows, apply: false } }));
+    } catch (e) { onError(e.message); } finally { setBusy(false); }
+  }
   async function run(apply) {
-    const rows = parseCsv(text);
+    const rows = fromMaster ? fromMaster.rows : parseCsv(text);
     if (!rows.length) { onError('Paste or choose a list with a header row first'); return; }
     setBusy(true);
     try {
@@ -712,8 +724,13 @@ function UploadList({ onClose, onApplied, onError }) {
   return (
     <Modal title="Upload or paste a customer list" onClose={onClose} width="max-w-4xl">
       <p className="mb-2 text-sm text-[#77839a]">The first row holds the column names. Needed: <b>Customer</b>, <b>Salesperson</b>. Optional: Email, CC, Dear, Payment, Deliver from, Star (Yes/No), Ignore (Yes/No).</p>
-      <input type="file" accept=".csv,text/csv" className="mb-2 text-sm" onChange={(e) => onFile(e.target.files?.[0])} />
-      <textarea rows={6} className={inputCls} value={text} onChange={(e) => { setText(e.target.value); setPreview(null); }} placeholder="Paste from Excel here (with the header row)" />
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <button className={btnGhost} disabled={busy} onClick={useMaster}>Assign from Customer Master</button>
+        <span className="text-xs text-[#77839a]">Each active customer goes to the salesman named in Master Data &gt; Customer Master. You see the changes before anything is saved.</span>
+      </div>
+      {fromMaster && fromMaster.skippedTotal > 0 && <p className="mb-2 text-xs text-[#9a6b1f]">Left out ({fromMaster.skippedTotal}): {fromMaster.skipped.slice(0, 6).map((k) => `${k.reason} ×${k.count}`).join('; ')}</p>}
+      <input type="file" accept=".csv,text/csv" className="mb-2 text-sm" onChange={(e) => { setFromMaster(null); onFile(e.target.files?.[0]); }} />
+      <textarea rows={6} className={inputCls} value={text} onChange={(e) => { setText(e.target.value); setPreview(null); setFromMaster(null); }} placeholder="Paste from Excel here (with the header row)" />
       {!preview && <div className="mt-3 flex justify-end"><button className={btnPrimary} disabled={busy || !text.trim()} onClick={() => run(false)}>Preview</button></div>}
       {preview && (
         <div className="mt-4">

@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useToast } from '@/lib/toast';
+import { useCanUpload } from '@/lib/useCanUpload';
 function toFiniteNumber(value) {
     if (value === null || value === undefined || value === '') return 0;
     const parsed = Number(String(value).replace(/[^0-9.-]/g, ''));
@@ -31,6 +32,7 @@ export default function CreditLimitPage() {
     const [usageBasis, setUsageBasis] = useState('original');
     const [basisSetByUser, setBasisSetByUser] = useState(false);
     const uploadRef = useRef(null);
+    const canUpload = useCanUpload();
     const { toast } = useToast();
     async function handleUpload(file) {
         const XLSX = await import('xlsx');
@@ -199,6 +201,7 @@ export default function CreditLimitPage() {
             <svg className="w-3.5 h-3.5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
             Export
           </button>
+          {canUpload && <>
           <button onClick={() => uploadRef.current?.click()} className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#c5c2ae] hover:bg-[#f4f3ef] text-gray-700 rounded-lg text-[12px] font-medium transition-colors" title="Upload Excel with Customer, Credit Limit, Original Credit Limit columns">
             <svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
             Upload Limits
@@ -207,6 +210,7 @@ export default function CreditLimitPage() {
         handleUpload(f);
         e.target.value = '';
     } }}/>
+          </>}
         </div>
       </div>
 

@@ -35,11 +35,14 @@ function stage(row) {
   return { key: 'REVIEW', label: 'To review', cls: 'pending' };
 }
 const bucketOf = row => (stage(row).key === 'UPDATED' ? 'PAID' : stage(row).key);
+const KIND_LABEL = { REGULAR: 'Bank transfer', CHEQUE: 'Cheque', ADVANCE: 'Advance', DISCOUNTING: 'Discounting', LC: 'LC', OTHER: 'Other' };
+const KIND_CLS = { REGULAR: 'bg-slate-100 text-slate-600', CHEQUE: 'bg-amber-50 text-amber-700', ADVANCE: 'bg-emerald-50 text-emerald-700', DISCOUNTING: 'bg-purple-50 text-purple-700', LC: 'bg-sky-50 text-sky-700', OTHER: 'bg-rose-50 text-rose-700' };
 const COLUMNS = [
   { key: 'bank', label: 'Bank', type: 'text', value: r => r.bank },
   { key: 'date', label: 'Date', type: 'date', value: r => r.receiptDate },
   { key: 'utr', label: 'UTR', type: 'text', value: r => r.utr || (r.chequeNo ? `Cheque ${r.chequeNo}` : ''), search: r => r.particulars },
   { key: 'customer', label: 'Customer', type: 'text', value: r => r.customerName || (r.companyName ? `Unmatched: ${r.companyName}` : 'Unmatched'), search: r => r.particulars },
+  { key: 'kind', label: 'Type', type: 'text', value: r => KIND_LABEL[r.kind] || 'Bank transfer' },
   { key: 'salesman', label: 'Salesman', type: 'text', value: r => r.salesman },
   { key: 'amount', label: 'Amount', type: 'number', value: r => r.amount },
   { key: 'invoices', label: 'Invoices', type: 'text', value: r => (r.allocations?.length ? 'Selected' : r.customerId ? 'Not selected' : 'Customer needed'),
@@ -143,7 +146,7 @@ export default function SalesReceipts() {
   // One click: the automatic choice is saved as it stands and the payment is marked paid.
   async function acceptSuggestion(row) {
     const choice = auto[row.id];
-    if (!choice || !choice.decided || !choice.invoices?.length) return;
+    if (!choice || !choice.decided || choice.oneClick === false || !choice.invoices?.length) return;
     setBusy(row.id); setError(''); setNotice('');
     try { await saveInvoices(row, choice.invoices, choice.method, true); }
     catch (err) { setError(err?.message || 'Could not save.'); }
@@ -160,7 +163,9 @@ export default function SalesReceipts() {
 
   const rows = useMemo(() => day?.rows || [], [day]);
   const table = useColumnTable(rows, COLUMNS, { filters: { status: { picked: [stage({}).label] } } });
-  const visible = table.rows;
+  const [onlyUnmapped, setOnlyUnmapped] = useState(false);
+  const unmappedCount = useMemo(() => rows.filter(r => !r.customerId && r.status !== 'APPROVED').length, [rows]);
+  const visible = isAdmin && onlyUnmapped ? table.rows.filter(r => !r.customerId) : table.rows;
   useEffect(() => { setLimit(PAGE_SIZE); }, [table.filters, table.sort]);
 
   // Best Case / FIFO / Manual is chosen automatically for the receipts on screen, a screenful at a time, after the table has appeared.
@@ -241,6 +246,8 @@ export default function SalesReceipts() {
       <div className="recon-table-caption"><strong>Payments received and the invoices they settle</strong><span>Choose the invoices, then mark the payment Paid, or report it as not paid.</span></div>
       <div className="flex flex-wrap items-center gap-2">
         <ActiveFilters table={table} />
+        {isAdmin && <button type="button" onClick={() => setOnlyUnmapped(v => !v)} aria-pressed={onlyUnmapped} title="Show only the payments with no customer, so you can map them and set their type"
+          className={`rounded-lg border px-3 py-1.5 text-[10px] font-bold ${onlyUnmapped ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>{onlyUnmapped ? '● Unmapped only' : '○ Unmapped only'} ({unmappedCount})</button>}
         {mappingRows.length > 0 && <div className="flex flex-col items-end gap-1">
           <span className="text-[9px] text-slate-500">Invoices saved for {mappedRows.length} of {mappingRows.length} payments{alreadySent.length ? ` · ${alreadySent.length} already emailed` : ''}</span>
           <button type="button" onClick={emailAccountsBatch} disabled={!readyForAccounts.length || busy === 'accounts-email'}
@@ -273,8 +280,11 @@ export default function SalesReceipts() {
                 <td>{row.customerName ? <><strong>{row.customerName}</strong>
                   {isAdmin && row.status !== 'APPROVED' && <button type="button" onClick={() => setAssigning(row)} className="text-[10px] font-semibold text-[#1b4f99] underline">Change customer</button>}</>
                   : <div className="flex flex-col items-start gap-1"><span className="recon-company-match is-unmatched">{row.companyName ? `Unmatched: ${row.companyName}` : 'Unmatched'}</span>
-                    {isAdmin && row.status !== 'APPROVED' && <div className="flex gap-3"><button type="button" onClick={() => setAssigning(row)} className="text-[10px] font-bold text-[#1b4f99] underline">Assign customer</button>
+                    {isAdmin && row.status !== 'APPROVED' && <div className="flex gap-3"><button type="button" onClick={() => setAssigning(row)} className="text-[10px] font-bold text-[#1b4f99] underline">Map customer &amp; type</button>
                       <button type="button" onClick={() => notCustomer(row)} className="text-[10px] font-semibold text-slate-500 underline">Not a customer payment</button></div>}</div>}</td>
+                <td className="whitespace-nowrap"><span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${KIND_CLS[row.kind] || KIND_CLS.REGULAR}`} title={row.kindWhy || (row.kindSource === 'remembered' ? 'Remembered from an earlier payment by this payer' : '')}>{KIND_LABEL[row.kind] || 'Bank transfer'}</span>
+                  {row.kindSource === 'suggested' && row.kindWhy && <small className="block text-[9px] text-slate-400">{row.kindWhy}</small>}
+                  {isAdmin && row.status !== 'APPROVED' && <button type="button" onClick={() => setAssigning(row)} className="block text-[10px] font-semibold text-[#1b4f99] underline">Set type</button>}</td>
                 <td>{row.salesman || '—'}</td>
                 <td className="whitespace-nowrap text-right font-semibold">₹{money(row.amount)}</td>
                 <td><InvoiceMenu row={row} auto={auto[row.id]} onPick={method => setPicker({ row, method })} onView={() => setViewing(row)} /></td>
@@ -282,7 +292,7 @@ export default function SalesReceipts() {
                 <td><span className={`recon-status ${st.cls}`}>{st.label}</span>
                   {!locked && <div className="mt-1 flex items-center gap-1.5 whitespace-nowrap">
                     <button type="button" disabled={working || !row.customerId} title="Edit invoice selection" aria-label="Edit invoice selection" onClick={() => setPicker({ row, method: row.allocations?.length ? (row.matchMethod || 'MANUAL') : 'AUTO' })} className="rounded-md border border-slate-200 px-2 py-1 text-[13px] font-bold text-blue-700 disabled:opacity-40">✎</button>
-                    <button type="button" disabled={working || (!row.allocations?.length && !(auto[row.id]?.decided)) || st.key === 'PAID'} title={row.allocations?.length ? 'Mark paid' : 'Save the suggested invoices and mark paid'} aria-label="Save and mark paid" onClick={() => (row.allocations?.length ? mark(row, 'accept') : acceptSuggestion(row))} className="rounded-md border border-green-200 bg-green-50 px-2 py-1 text-[13px] font-bold text-green-700 disabled:opacity-40">✓</button>
+                    <button type="button" disabled={working || (!row.allocations?.length && !(auto[row.id]?.decided && auto[row.id]?.oneClick !== false)) || st.key === 'PAID'} title={row.allocations?.length ? 'Mark paid' : 'Save the suggested invoices and mark paid'} aria-label="Save and mark paid" onClick={() => (row.allocations?.length ? mark(row, 'accept') : acceptSuggestion(row))} className="rounded-md border border-green-200 bg-green-50 px-2 py-1 text-[13px] font-bold text-green-700 disabled:opacity-40">✓</button>
                     <button type="button" disabled={working || !row.customerId} title="Change invoice selection" aria-label="Change invoice selection" onClick={() => setPicker({ row, method: 'MANUAL' })} className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[13px] font-bold text-red-600 disabled:opacity-40">×</button>
                   </div>}</td>
               </tr>;

@@ -6,6 +6,7 @@ Access model (enforced here, not only in the browser):
   super_admin  as admin, and also sees the real company average
 """
 import json
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -35,7 +36,7 @@ def role_for(db, user):
     if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN"):
         return {"role": "super_admin", "display_name": (r or {}).get("display_name") or user.get("name") or user.get("username") or user.get("email") or "Super admin"}
     if not r:
-        raise HTTPException(403, "Sales Tracker access has not been assigned")
+        raise HTTPException(403, "Offers is open to you, but an admin has not linked you to a salesperson profile yet. Ask an admin to add you to the Sales Tracker.")
     return dict(r)
 
 
@@ -141,6 +142,35 @@ def write_lines(db, oid, lines):
                     "d": l["deliver"], "pay": l["pay"], "f": l["freight"], "n": l["notes"]})
 
 
+def _share_emails_with_directory(db, cid, to, cc):
+    """Emails typed in the Email offer window become the customer's emails everywhere: the Customer Directory (Master data) is the
+    shared record, so the same To / CC are used by every salesperson, by Payments reminders and by the offers of other people."""
+    def split(v):
+        seen, out = set(), []
+        for x in str(v or "").replace(";", ",").split(","):
+            x = x.strip()
+            if x and x.lower() not in seen:
+                seen.add(x.lower())
+                out.append(x)
+        return out
+    to_list, cc_list = split(to), split(cc)
+    if not to_list and not cc_list:
+        return
+    try:
+        with db.begin_nested():
+            db.execute(text('''UPDATE public."Customer" SET
+                    emails = CASE WHEN :has_to THEN CAST(:to AS jsonb) ELSE emails END,
+                    "toMails" = CASE WHEN :has_to THEN CAST(:to AS jsonb) ELSE "toMails" END,
+                    email1 = CASE WHEN :has_to THEN :first ELSE email1 END,
+                    "ccMails" = CASE WHEN :has_cc THEN CAST(:cc AS jsonb) ELSE "ccMails" END,
+                    "updatedAt" = now()
+                WHERE lower(trim(name)) = (SELECT lower(trim(name)) FROM sales_customer WHERE id = :cid)'''),
+                       {"cid": cid, "has_to": bool(to_list), "has_cc": bool(cc_list), "to": json.dumps(to_list), "cc": json.dumps(cc_list),
+                        "first": to_list[0] if to_list else None})
+    except Exception:
+        pass        # the directory is optional (older databases): the customer's own emails are already saved
+
+
 def directory_contacts(db):
     """To/CC/phone from Master data > Customer Directory, by customer name. Offers uses them when it has none of its own."""
     try:
@@ -174,23 +204,36 @@ def customer_rows(db, r, uid, t, s):
                c.payment_terms, c.deliver_from, c.signature,
                COALESCE((SELECT jsonb_agg(cp.product ORDER BY cp.product)
                          FROM sales_customer_product cp WHERE cp.customer_id=c.id), '[]'::jsonb) AS bought,
+               COALESCE((SELECT jsonb_agg(DISTINCT l.product)
+                         FROM sales_offer o2 JOIN sales_offer_line l ON l.offer_id=o2.id
+                         WHERE o2.customer_id=c.id AND COALESCE(l.product,'')<>''), '[]'::jsonb) AS sold_products,
                (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id) AS last_offer,
                (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id AND o.entry_date<:t) AS prev_offer,
                (SELECT max(o.entry_date) FROM sales_offer o WHERE o.customer_id=c.id
                   AND EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id)) AS last_sale,
-               (SELECT max(m.meeting_date) FROM sales_meeting m WHERE m.customer_id=c.id) AS last_meeting,
+               (SELECT max(m.meeting_date) FROM sales_meeting m WHERE m.customer_id=c.id AND m.meeting_date<=:t) AS last_meeting,
                EXISTS (SELECT 1 FROM sales_offer o WHERE o.customer_id=c.id AND o.entry_date=:t) AS offered_today
         FROM sales_customer c LEFT JOIN sales_roles sr ON sr.user_id=c.salesperson_id
         WHERE c.active AND (:adm OR c.salesperson_id=:uid)
         ORDER BY c.name'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
     out = []
     directory = directory_contacts(db)
+    try:
+        from apps.customers.master import lookup as master_lookup_index, master_of
+        master = master_lookup_index(db)
+    except Exception:       # the master is a convenience here; never block the Sales screen
+        db.rollback()
+        master, master_of = {}, None
     for x in rows:
         c = dict(x)
+        m = master_of(master, c["name"]) if master_of else None
+        if m:
+            c.update({"master_terms": m["paymentTerms"] or None, "master_reviewer": m["reviewer"] or None, "master_status": m["status"],
+                      "master_avg_delay": m["avgDelay"], "master_avg_early": m["avgEarly"]})
         d = directory.get(str(c["name"] or "").strip().lower())
         if d:
-            c["email_to"] = c.get("email_to") or d["to"]
-            c["email_cc"] = c.get("email_cc") or d["cc"]
+            c["email_to"] = d["to"] or c.get("email_to")          # the global Customer Directory is the shared record
+            c["email_cc"] = d["cc"] or c.get("email_cc")
         c.update(R.customer_status(c, s, t))
         # Screen order uses the last offer BEFORE today, so ticking a customer does not move the row.
         c["days_prev"] = (t - c["prev_offer"]).days if c.get("prev_offer") else None
@@ -223,6 +266,30 @@ def today_offers(db, r, uid, t):
     return [offer_payload(x) for x in rows]
 
 
+def offered_not_accepted(db, uid, t):
+    """The salesperson's last offer day before today: customers offered then with no sale, not sold since,
+    each flagged if the salesperson crossed it out."""
+    try:
+        day = db.execute(text("SELECT max(entry_date) FROM sales_offer WHERE salesperson_id=:u AND entry_date<:t"),
+                         {"u": uid, "t": t}).scalar()
+        if not day:
+            return {"date": None, "rows": []}
+        rows = db.execute(text('''
+            SELECT o.customer_id, c.name AS customer,
+                   EXISTS (SELECT 1 FROM sales_offer_dismissal d WHERE d.salesperson_id=o.salesperson_id
+                           AND d.customer_id=o.customer_id AND d.entry_date=o.entry_date) AS crossed
+            FROM sales_offer o JOIN sales_customer c ON c.id=o.customer_id
+            WHERE o.salesperson_id=:u AND o.entry_date=:d
+              AND NOT EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id)
+              AND NOT EXISTS (SELECT 1 FROM sales_offer o2 JOIN sales_offer_line l2 ON l2.offer_id=o2.id
+                              WHERE o2.customer_id=o.customer_id AND o2.entry_date>o.entry_date)
+            ORDER BY c.name'''), {"u": uid, "d": day}).mappings().all()
+        return {"date": day.isoformat(), "rows": [dict(x) for x in rows]}
+    except Exception:
+        db.rollback()   # table not migrated yet: the list is simply empty
+        return {"date": None, "rows": []}
+
+
 def template_for(db, uid):
     row = db.execute(text("SELECT subject, cc, body, signature FROM sales_template WHERE salesperson_id=:u"),
                      {"u": uid}).mappings().first()
@@ -250,15 +317,21 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
     # Individual/team scorecards are an admin-only view. The salesperson boot
     # response deliberately contains no scorecard data.
     scorecard = None
-    if r["role"] == "salesperson" and confirmed:
-        # After the day is sent to the team lead the salesperson sees own numbers and the company
-        # average, never other people's numbers or the ranking.
+    if r["role"] == "salesperson":
+        # The salesperson sees own numbers and the company average from the moment the app opens,
+        # never other people's numbers or the ranking.
         scorecard = R.person_scorecard(ctx, user["id"])
         scorecard.pop("rank", None)
         scorecard.pop("of", None)
+    try:
+        with db.begin_nested():
+            lead = db.execute(text("SELECT lead_name, lead_email, lead_cc FROM sales_roles WHERE user_id=:u"), {"u": user["id"]}).mappings().first()
+    except Exception:           # columns not added yet: the draft falls back to what this device remembers
+        lead = None
     return {
         "today": t.isoformat(),
         "now": datetime.now(R.TZ).strftime("%H:%M"),
+        "report_lead": {"name": (lead or {}).get("lead_name") or "", "to": (lead or {}).get("lead_email") or "", "cc": (lead or {}).get("lead_cc") or ""},
         "me": {"id": user["id"], "name": r["display_name"], "role": r["role"], "email": user.get("email")},
         "is_admin": is_admin(r["role"]),
         "is_super_admin": is_super,
@@ -272,13 +345,13 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
         # Company averages are an admin-only reporting metric. Salesperson targets
         # are still calculated server-side, but the underlying average is not exposed.
         "my_target": (_target_row(db, {"id": user["id"], "name": r["display_name"]}, t)["target"] if r["role"] == "salesperson" else None),
-        "company_average": ({"offers": ctx["average_offers"], "sales": ctx["average_sales"]}
-                            if (is_admin(r["role"]) or confirmed) else None),
+        "company_average": {"offers": ctx["average_offers"], "sales": ctx["average_sales"]},
         "scorecard": scorecard,
         "customers": customers,
         "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]] if is_admin(r["role"]) else [],
         "products": products,
         "offers_today": today_offers(db, r, user["id"], t),
+        "offered_yesterday": (offered_not_accepted(db, user["id"], t) if r["role"] in ("salesperson", "super_admin") else {"date": None, "rows": []}),
         "day_confirmed": confirmed.isoformat() if confirmed else None,
         "template": template_for(db, user["id"]),
         "format_rows": format_rows(db, user["id"]),
@@ -306,9 +379,6 @@ def series(period: str = Query("week", pattern="^(week|month|quarter|year|since)
     if is_admin(r["role"]):
         return R.series(db, ctx, period)
     need_salesperson(r)
-    if not db.execute(text("SELECT 1 FROM sales_day WHERE salesperson_id=:u AND entry_date=:t AND confirmed_at IS NOT NULL"),
-                      {"u": user["id"], "t": R.today()}).scalar():
-        raise HTTPException(403, "Your trend charts open after you review and send the day.")
     out = R.series(db, ctx, period)
     me = user["id"]
     # Own line and the company average only: other people's lines are removed.
@@ -316,6 +386,62 @@ def series(period: str = Query("week", pattern="^(week|month|quarter|year|since)
         out[k] = {me: out[k].get(me, [])}
     out["names"] = {me: out["names"].get(me, "")}
     return out
+
+
+@router.get("/sales/calendar")
+def calendar_month(month: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """One calendar month of the caller's own offers and sales against the daily targets (the Targets screen). Own numbers only."""
+    r = role_for(db, user)
+    s, t = R.settings(db), R.today()
+    ctx = R.context(db, s, t, r["role"] == "super_admin")
+    try:
+        y, m = (int(month[:4]), int(month[5:7])) if month else (t.year, t.month)
+        first = date(y, m, 1)
+    except ValueError:
+        raise HTTPException(400, "month must look like 2026-12")
+    if first > t.replace(day=1):
+        first = t.replace(day=1)
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    to, ts = ctx["target_offers"], ctx["target_sales"]
+    days, so_far = [], {"days": 0, "met": 0, "offered": 0, "sold": 0}
+    for d in R.daterange(first, last):
+        o, sold = ctx["counts"].get((user["id"], d), (0, 0))
+        working = R.is_working(d) and d >= s["history_start"]
+        status = "off" if not working else "future" if d > t else "today" if d == t else "done"
+        days.append({"date": d.isoformat(), "working": working, "status": status, "offered": o, "sold": sold,
+                     "met": bool(working and d <= t and o >= to)})
+        if working and d <= t and d != t:           # today is still in progress: it counts once it is over
+            so_far["days"] += 1
+            so_far["met"] += 1 if o >= to else 0
+            so_far["offered"] += o
+            so_far["sold"] += sold
+    prev_ok = first > s["history_start"].replace(day=1)
+    nxt = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return {"month": first.strftime("%Y-%m"), "label": first.strftime("%B %Y"), "target_offers": to, "target_sales": ts, "days": days,
+            "first_weekday": first.weekday(), "prev": (first - timedelta(days=1)).strftime("%Y-%m") if prev_ok else None,
+            "next": nxt.strftime("%Y-%m") if nxt <= t else None,
+            "summary": {**so_far, "target_offers_total": so_far["days"] * to, "target_sales_total": so_far["days"] * ts}}
+
+
+@router.post("/sales/yesterday/dismiss")
+def dismiss_yesterday(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Cross a customer out of 'offered yesterday, not accepted' (or bring it back with dismissed=false)."""
+    r = role_for(db, user)
+    need_salesperson(r)
+    cid = str(body.get("customer_id") or "")
+    try:
+        d = date.fromisoformat(str(body.get("entry_date") or ""))
+    except ValueError:
+        raise HTTPException(400, "entry_date must be a date")
+    may_touch_customer(db, r, user, cid)
+    if body.get("dismissed", True):
+        db.execute(text('''INSERT INTO sales_offer_dismissal(salesperson_id, customer_id, entry_date)
+            VALUES (:u, :c, :d) ON CONFLICT DO NOTHING'''), {"u": user["id"], "c": cid, "d": d})
+    else:
+        db.execute(text("DELETE FROM sales_offer_dismissal WHERE salesperson_id=:u AND customer_id=:c AND entry_date=:d"),
+                   {"u": user["id"], "c": cid, "d": d})
+    db.commit()
+    return {"success": True}
 
 
 # ---------- salesperson actions ----------
@@ -594,15 +720,145 @@ def save_draft(body: dict, db: Session = Depends(get_db), user=Depends(_require_
     return {"success": True}
 
 
+def _meeting_row(x):
+    return {"id": x["id"], "date": x["meeting_date"].isoformat(), "customer_id": x["customer_id"], "customer": x["customer"], "place": x["place"] or "",
+            "notes": x["notes"] or "", "salesperson_id": x["salesperson_id"], "salesperson": x["sp"], "saved_at": x["saved_at"].isoformat() if x["saved_at"] else None,
+            "updated_at": x["updated_at"].isoformat() if x["updated_at"] else None, "history": x["history"] or []}
+
+
+MEETING_SELECT = '''SELECT m.id, m.meeting_date, m.customer_id, c.name AS customer, m.place, m.notes, m.salesperson_id, m.saved_at, m.updated_at, m.history,
+        COALESCE(sr.display_name, (SELECT u.name FROM public."User" u WHERE u.id=m.salesperson_id)) AS sp
+    FROM sales_meeting m JOIN sales_customer c ON c.id=m.customer_id LEFT JOIN sales_roles sr ON sr.user_id=m.salesperson_id'''
+
+
+def _meeting_date(v, default=None):
+    if v in (None, ""):
+        return default
+    try:
+        d = date.fromisoformat(str(v)[:10])
+    except ValueError:
+        raise HTTPException(400, "Meeting date is not a valid date") from None
+    t = R.today()
+    if d < t.replace(year=t.year - 3) or d > t + timedelta(days=366):
+        raise HTTPException(400, "Meeting date is too far from today")
+    return d
+
+
+def _meeting_for(db, r, user, mid):
+    m = db.execute(text("SELECT id, salesperson_id, customer_id, meeting_date, place, notes, history FROM sales_meeting WHERE id=:i"), {"i": mid}).mappings().first()
+    if not m:
+        raise HTTPException(404, "Meeting not found")
+    if not is_admin(r["role"]) and m["salesperson_id"] != user["id"]:
+        raise HTTPException(403, "You can change only your own meetings")
+    return dict(m)
+
+
+@router.get("/sales/meetings")
+def list_meetings(customer_id: Optional[str] = Query(None), q: Optional[str] = Query(None), frm: Optional[date] = Query(None, alias="from"),
+                  to: Optional[date] = Query(None), limit: int = Query(500, ge=1, le=2000),
+                  db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Meetings, newest first. A salesperson sees their own; an admin sees everyone's."""
+    r = role_for(db, user)
+    where, params = ["(:adm OR m.salesperson_id=:uid)"], {"adm": is_admin(r["role"]), "uid": user["id"], "lim": limit}
+    if customer_id:
+        where.append("m.customer_id=:cid"); params["cid"] = customer_id
+    if q and q.strip():
+        where.append("(c.name ILIKE :q OR COALESCE(m.place,'') ILIKE :q OR COALESCE(m.notes,'') ILIKE :q)"); params["q"] = f"%{q.strip()}%"
+    if frm:
+        where.append("m.meeting_date>=:frm"); params["frm"] = frm
+    if to:
+        where.append("m.meeting_date<=:to"); params["to"] = to
+    rows = db.execute(text(f"{MEETING_SELECT} WHERE {' AND '.join(where)} ORDER BY m.meeting_date DESC, m.id DESC LIMIT :lim"), params).mappings().all()
+    return {"meetings": [_meeting_row(x) for x in rows]}
+
+
+def _meeting_event(user, r, what):
+    return {"at": datetime.now(R.TZ).isoformat(timespec="seconds"), "by": r["display_name"], "what": what}
+
+
 @router.post("/sales/meetings")
 def log_meeting(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Add a meeting: date (today when left out), customer, place, notes."""
     r = role_for(db, user)
     cid = str(body.get("customer_id") or "")
     may_touch_customer(db, r, user, cid)
-    db.execute(text('''INSERT INTO sales_meeting(meeting_date, customer_id, salesperson_id)
-        VALUES (:d, :c, :u) ON CONFLICT DO NOTHING'''), {"d": R.today(), "c": cid, "u": user["id"]})
+    d = _meeting_date(body.get("date"), R.today())
+    place, notes = str(body.get("place") or "").strip()[:200] or None, str(body.get("notes") or "").strip()[:MAX_TEXT] or None
+    mid = db.execute(text('''INSERT INTO sales_meeting(meeting_date, customer_id, salesperson_id, place, notes, history)
+        VALUES (:d, :c, :u, :p, :n, CAST(:h AS jsonb)) RETURNING id'''),
+                     {"d": d, "c": cid, "u": user["id"], "p": place, "n": notes, "h": json.dumps([_meeting_event(user, r, "Added")])}).scalar_one()
+    db.commit()
+    row = db.execute(text(f"{MEETING_SELECT} WHERE m.id=:i"), {"i": mid}).mappings().first()
+    return {"success": True, "meeting": _meeting_row(row)}
+
+
+@router.put("/sales/meetings/{mid}")
+def update_meeting(mid: int, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    r = role_for(db, user)
+    m = _meeting_for(db, r, user, mid)
+    d = _meeting_date(body.get("date"), m["meeting_date"]) if "date" in body else m["meeting_date"]
+    place = (str(body.get("place") or "").strip()[:200] or None) if "place" in body else m["place"]
+    notes = (str(body.get("notes") or "").strip()[:MAX_TEXT] or None) if "notes" in body else m["notes"]
+    changes = []
+    if d != m["meeting_date"]:
+        changes.append(f"Date {m['meeting_date'].isoformat()} to {d.isoformat()}")
+    if (place or "") != (m["place"] or ""):
+        changes.append(f"Place \"{m['place'] or ''}\" to \"{place or ''}\"")
+    if (notes or "") != (m["notes"] or ""):
+        changes.append("Notes changed" + (f" (was: {(m['notes'] or '')[:80]})" if m["notes"] else " (were empty)"))
+    if not changes:
+        return {"success": True, "meeting": None}
+    hist = list(m["history"] or []) + [_meeting_event(user, r, "; ".join(changes))]
+    db.execute(text("UPDATE sales_meeting SET meeting_date=:d, place=:p, notes=:n, history=CAST(:h AS jsonb), updated_at=now(), saved_at=now() WHERE id=:i"),
+               {"d": d, "p": place, "n": notes, "h": json.dumps(hist), "i": mid})
+    db.commit()
+    row = db.execute(text(f"{MEETING_SELECT} WHERE m.id=:i"), {"i": mid}).mappings().first()
+    return {"success": True, "meeting": _meeting_row(row)}
+
+
+@router.delete("/sales/meetings/{mid}")
+def delete_meeting(mid: int, db: Session = Depends(get_db), user=Depends(_require_user)):
+    r = role_for(db, user)
+    m = _meeting_for(db, r, user, mid)
+    _audit(db, user, "SALES_MEETING_DELETED", f"{m['customer_id']} {m['meeting_date']} {m['place'] or ''} {(m['notes'] or '')[:200]}")
+    db.execute(text("DELETE FROM sales_meeting WHERE id=:i"), {"i": mid})
     db.commit()
     return {"success": True}
+
+
+# ---------- team lead for the day report ----------
+def _clean_lead(body):
+    emails = lambda v: ", ".join(dict.fromkeys(x.strip() for x in str(v or "").replace(";", ",").split(",") if x.strip()))[:400] or None  # noqa: E731
+    return {"n": str(body.get("name") or "").strip()[:120] or None, "e": emails(body.get("to")), "c": emails(body.get("cc"))}
+
+
+@router.put("/sales/report-lead")
+def save_report_lead(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The team lead's name and emails for my day report, kept on the server so they appear on every device."""
+    role_for(db, user)
+    db.execute(text("UPDATE sales_roles SET lead_name=:n, lead_email=:e, lead_cc=:c WHERE user_id=:u"), {**_clean_lead(body), "u": user["id"]})
+    db.commit()
+    return {"success": True}
+
+
+@router.get("/sales/admin/leads")
+def get_leads(db: Session = Depends(get_db), user=Depends(_require_user)):
+    need_admin(role_for(db, user))
+    rows = db.execute(text("SELECT user_id, display_name, lead_name, lead_email, lead_cc FROM sales_roles WHERE role='salesperson' ORDER BY display_name")).mappings().all()
+    return {"people": [{"id": x["user_id"], "name": x["display_name"], "lead": x["lead_name"] or "", "to": x["lead_email"] or "", "cc": x["lead_cc"] or ""} for x in rows]}
+
+
+@router.put("/sales/admin/leads")
+def set_leads(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admin sets the team lead for one salesperson (ids: [id]) or for several / all at once."""
+    need_admin(role_for(db, user))
+    ids = [str(i) for i in (body.get("ids") or [])]
+    if not ids:
+        raise HTTPException(400, "Choose at least one salesperson")
+    res = db.execute(text("UPDATE sales_roles SET lead_name=:n, lead_email=:e, lead_cc=:c WHERE role='salesperson' AND user_id = ANY(:ids)"), {**_clean_lead(body), "ids": ids})
+    _audit(db, user, "SALES_REPORT_LEAD_SET", f"{res.rowcount} salespeople")
+    db.commit()
+    return {"success": True, "updated": res.rowcount}
 
 
 @router.put("/sales/template")
@@ -647,7 +903,9 @@ def customer_details(cid: str, body: dict, db: Session = Depends(get_db), user=D
         "deliver": str(body.get("deliver") or "").strip() or None,
         "sig": str(body.get("signature") or "")[:MAX_TEXT] or None,
     })
+    _share_emails_with_directory(db, cid, body.get("to"), body.get("cc"))
     db.commit()
+    _to_master(db, user, [cid])
     return {"success": True}
 
 
@@ -688,6 +946,8 @@ def add_customer(body: dict, db: Session = Depends(get_db), user=Depends(_requir
         raise HTTPException(409, "A customer with this name already exists")
     _audit(db, user, "SALES_CUSTOMER_ADDED", name)
     db.commit()
+    _share_emails_with_directory(db, cid, body.get("email_to"), body.get("email_cc")); db.commit()
+    _to_master(db, user, [cid])
     return {"success": True, "id": cid}
 
 
@@ -711,11 +971,52 @@ def edit_customer(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
         raise HTTPException(404, "Customer not found")
     _audit(db, user, "SALES_CUSTOMER_UPDATED", cid)
     db.commit()
+    if "email_to" in params or "email_cc" in params:
+        c = db.execute(text("SELECT email_to, email_cc FROM sales_customer WHERE id=:i"), {"i": cid}).mappings().first()
+        if c:
+            _share_emails_with_directory(db, cid, c["email_to"], c["email_cc"]); db.commit()
+    _to_master(db, user, [cid])
     return {"success": True}
+
+
+def _to_master(db, user, ids):
+    """What an admin sets on an Offers customer is saved in the global Customer Master too. Never blocks the Offers save."""
+    try:
+        push_offers_to_master(db, user, ids)
+    except Exception:
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).exception("Offers -> Customer Master sync failed")
 
 
 def _yes(v):
     return str(v or "").strip().lower() in ("yes", "y", "true", "1")
+
+
+from apps.sales.sync import match_salesperson, push_offers_to_master      # noqa: E402  (shared with the Customer Master sync)
+
+
+@router.get("/sales/customers/from-master")
+def customers_from_master(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Customer Master -> Offers: for every ACTIVE customer in the master whose Salesman is a Sales Tracker salesperson, one row of the same
+    shape as a customer-list upload (Customer, Salesperson). The screen previews it through /sales/customers/import before anything is saved."""
+    r = role_for(db, user)
+    need_admin(r)
+    from apps.customers.master import master_rows
+    people = R.salespeople(db)
+    rows, skipped = [], {}
+    for m in master_rows(db):
+        if m["status"] != "Active":
+            skipped["Not active"] = skipped.get("Not active", 0) + 1
+            continue
+        who = match_salesperson(m["salesman"], people)
+        if not who:
+            why = f'Salesman "{m["salesman"]}" is not a Sales Tracker salesperson' if m["salesman"] else "No salesman in the master"
+            skipped[why] = skipped.get(why, 0) + 1
+            continue
+        rows.append({"Customer": m["name"], "Salesperson": who["name"]})
+    return {"rows": rows, "skipped": [{"reason": k, "count": v} for k, v in sorted(skipped.items(), key=lambda x: -x[1])][:40],
+            "skippedTotal": sum(skipped.values())}
 
 
 @router.post("/sales/customers/import")
@@ -788,6 +1089,10 @@ def import_customers(body: dict, db: Session = Depends(get_db), user=Depends(_re
                                        "deliver": d["deliver_from"], "by": user["id"], "id": it["id"]})
         _audit(db, user, "SALES_CUSTOMERS_IMPORTED", json.dumps(counts))
         db.commit()
+        names = [it["customer"] for it in plan if it["action"] in ("new", "moved", "updated")]
+        if names:
+            ids = [x[0] for x in db.execute(text("SELECT id FROM sales_customer WHERE name = ANY(:n)"), {"n": names}).all()]
+            _to_master(db, user, ids)
     for it in plan:
         it.pop("details", None)
     return {"applied": bool(body.get("apply")), "counts": counts, "plan": plan}
