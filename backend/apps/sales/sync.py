@@ -10,6 +10,7 @@ Nothing here deletes a customer anywhere.
 from __future__ import annotations
 
 import re
+from apps.customers.salesman_alias import NONE_LABEL, canonical
 
 from sqlalchemy import text
 
@@ -20,7 +21,7 @@ MAX_NAME_WORDS = 6
 
 def match_salesperson(name: str, people: list[dict]) -> dict | None:
     """A master "Salesman" text -> one Sales Tracker salesperson: the exact name, or one name's words all inside the other's when only one person fits."""
-    words = lambda v: [w for w in re.split(r"[^a-z0-9]+", str(v or "").lower()) if w]  # noqa: E731
+    words = lambda v: [w for w in re.split(r"[^a-z0-9]+", str(v or "").lower()) if w and w != "bulk"]  # noqa: E731
     mine = words(name)
     if not mine or len(mine) > MAX_NAME_WORDS or str(name or "").strip().lower() in ("market", "unassigned", "none", "na", "n/a", "-"):
         return None
@@ -28,7 +29,10 @@ def match_salesperson(name: str, people: list[dict]) -> dict | None:
     if len(exact) == 1:
         return exact[0]
     fits = [p for p in people if set(mine) <= set(words(p["name"])) or set(words(p["name"])) <= set(mine)]
-    return fits[0] if len(fits) == 1 else None
+    if len(fits) == 1:
+        return fits[0]
+    first = [p for p in people if words(p["name"])[:1] == mine[:1]]     # same first name, when only one person has it
+    return first[0] if len(first) == 1 else None
 
 
 def _people(db) -> list[dict]:
@@ -106,7 +110,7 @@ def push_offers_to_master(db, user, customer_ids: list[str]) -> int:
         keep_text = cur and c["owner"] and (m := match_salesperson(cur["salesman"], people)) and m["name"] == c["owner"]
         want = {"name": c["name"],
                 "paymentTerms": (cur or {}).get("paymentTerms") or terms_to_master(c["payment_terms"]) or "",
-                "salesman": (cur["salesman"] if keep_text else (c["owner"] or (cur or {}).get("salesman") or "")),
+                "salesman": (cur["salesman"] if keep_text else ((canonical(c["owner"]) if c["owner"] else None) or (cur or {}).get("salesman") or NONE_LABEL)),
                 "reviewer": (cur or {}).get("reviewer") or "", "avgEarly": (cur or {}).get("avgEarly"), "avgDelay": (cur or {}).get("avgDelay"),
                 "status": "Active" if c["active"] else "Not Active"}
         if cur and all((cur.get(a) or "") == (want[b] or "") for a, b in (("paymentTerms", "paymentTerms"), ("salesman", "salesman"), ("status", "status"))):

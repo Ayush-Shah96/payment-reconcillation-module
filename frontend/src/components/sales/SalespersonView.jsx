@@ -334,7 +334,7 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
     <>
       <tr id={`cust-${c.id}`} className={`align-middle ${entry ? 'bg-[#f0faf4]' : isRed ? 'bg-[#fdf1f1]' : ''}`}>
         <td className="px-3 py-2">
-          <div className="font-medium text-[#1b2943]">{entry && <span className="mr-1 font-bold text-[#1f8a5b]" title="Offered today">✓</span>}{c.name} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
+          <div className="font-medium text-[#1b2943]">{entry && <span className="mr-1 font-bold text-[#1f8a5b]" title="Offered today">✓</span>}{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
           {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c.days_offer)}{c.last_offer && c.days_offer !== null && c.days_offer > 0 && <div className="text-xs text-[#9aa5b5]">{shortDate(c.last_offer)}</div>}</td>

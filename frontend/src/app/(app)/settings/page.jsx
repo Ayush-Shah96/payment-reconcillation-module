@@ -522,6 +522,10 @@ function SidebarTab() {
 }
 // ── Users Tab ─────────────────────────────────────────────────────────────────
 const STAFF_ROLES = new Set(['SALESMAN']);
+// The Users table has two groups: SYSTEM USERS (Superadmin, Admin) and STAFF ACCOUNTS (Salesman, Accountant).
+const GROUP_OF = (role) => (role === 'SALESMAN' || role === 'ACCOUNTANT' ? 'STAFF ACCOUNTS' : 'SYSTEM USERS');
+const ROLE_ORDER = ['SUPER_ADMIN', 'SUPERADMIN', 'ADMIN', 'SALESMAN', 'ACCOUNTANT'];
+const roleRank = (role) => { const i = ROLE_ORDER.indexOf(role); return i < 0 ? ROLE_ORDER.length : i; };
 const TAB_ACCESS_ITEMS = [
     { key: 'dashboard', label: 'Dashboard' },
     { key: 'follow-up', label: 'Follow-ups' },
@@ -551,13 +555,12 @@ function UsersTab() {
     const [showRoleInfo, setShowRoleInfo] = useState(false);
     const [syncingStaff, setSyncingStaff] = useState(false);
     const [syncResult, setSyncResult] = useState(null);
-    const [staffTab, setStaffTab] = useState(false);
     const infoRef = useRef(null);
-    const filteredUsers = users.filter(u => staffTab ? STAFF_ROLES.has(u.role) : !STAFF_ROLES.has(u.role));
+    const [showInactive, setShowInactive] = useState(false);
+    const filteredUsers = [...users].filter((u) => showInactive || u.isActive !== false).sort((a, b) => (GROUP_OF(a.role) === GROUP_OF(b.role) ? 0 : GROUP_OF(a.role) === 'SYSTEM USERS' ? -1 : 1) || roleRank(a.role) - roleRank(b.role) || String(a.name || a.username || '').localeCompare(String(b.name || b.username || '')));
     const loadUsers = useCallback(() => {
-        const tab = staffTab ? 'staff' : 'system';
-        fetchJson(`/api/users?tab=${tab}`, undefined, []).then(setUsers);
-    }, [staffTab]);
+        fetchJson('/api/users?tab=all', undefined, []).then(setUsers);
+    }, []);
     useEffect(() => { loadUsers(); }, [loadUsers]);
     // Salesman mapping (Staff Accounts only): which salesmen's invoices,
     // forecast and companies each staff login can see. Keyed by login id.
@@ -575,7 +578,30 @@ function UsersTab() {
             setMappingsByUser(next);
         });
     }, []);
-    useEffect(() => { if (staffTab) loadMappings(); }, [staffTab, loadMappings]);
+    // Map OS: the OS-sheet Salesman entries, and which entries each login may see (ticked by an administrator).
+    const [osLabels, setOsLabels] = useState([]);
+    const [osMap, setOsMap] = useState({});
+    const [savingOsFor, setSavingOsFor] = useState('');
+    const loadOs = useCallback(() => {
+        fetchJson('/api/users/os-salesmen', { cache: 'no-store' }, { labels: [], map: {} }).then((d) => {
+            setOsLabels(Array.isArray(d.labels) ? d.labels : []);
+            setOsMap(d.map && typeof d.map === 'object' ? d.map : {});
+        });
+    }, []);
+    useEffect(() => { loadMappings(); loadOs(); }, [loadMappings, loadOs]);
+    async function saveOsMap(target, labels) {
+        const previous = osMap[target.id] || [];
+        setOsMap((cur) => ({ ...cur, [target.id]: labels }));
+        setSavingOsFor(target.id);
+        const res = await fetch('/api/users/os-salesmen', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: target.id, labels }) });
+        const data = await safeJson(res, {});
+        setSavingOsFor('');
+        if (!res.ok) {
+            setOsMap((cur) => ({ ...cur, [target.id]: previous }));
+            alert(data.detail || data.error || 'Failed to save Map OS');
+        }
+    }
+    const osOptions = osLabels.map((x) => ({ value: x.label, label: `${x.label}${x.kind === 'broker' ? ' (broker)' : x.kind === 'in-house' ? ' (in-house)' : ''}` }));
     // Every salesman login except the row itself. Inactive (left/on leave)
     // salesmen stay selectable, because that is the handover case.
     function salesmanOptionsFor(self) {
@@ -742,20 +768,16 @@ function UsersTab() {
         }
     }
     const roles = canManageAll
-        ? ['SUPER_ADMIN', 'ADMIN', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD']
-        : ['USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'SALESMAN', 'OPS_HEAD'];
+        ? ['SUPER_ADMIN', 'ADMIN', 'SALESMAN', 'ACCOUNTANT', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'OPS_HEAD']
+        : ['SALESMAN', 'ACCOUNTANT', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'OPS_HEAD'];
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]';
     return (<div className="space-y-4">
-      {/* Subtabs */}
+      {/* One table: SYSTEM USERS and STAFF ACCOUNTS */}
       <div className="flex items-center gap-2">
-        <button onClick={() => setStaffTab(false)} className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${!staffTab ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-500 border border-[#c5c2ae] hover:border-[#1b4f99]'}`}>
-          System Users
-        </button>
-        <button onClick={() => setStaffTab(true)} className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${staffTab ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-500 border border-[#c5c2ae] hover:border-[#1b4f99]'}`}>
-          Staff Accounts
-        </button>
+        <p className="text-[12px] text-gray-500">System users (Superadmin, Admin) and staff accounts (Salesman, Accountant) in one list. <b>Map OS</b> chooses which OS-sheet salesman entries a salesman login can see.</p>
         <div className="flex-1"/>
-        {!staffTab && (<button onClick={() => setShowForm(!showForm)} className="flex items-center gap-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white px-4 py-2 rounded-lg text-[12.5px] font-medium">
+        <label className="flex items-center gap-1.5 text-[12px] text-gray-600 cursor-pointer"><input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="h-3.5 w-3.5 accent-[#1b4f99]"/>Show inactive ({users.filter((u) => u.isActive === false).length})</label>
+        {(<button onClick={() => setShowForm(!showForm)} className="flex items-center gap-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white px-4 py-2 rounded-lg text-[12.5px] font-medium">
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
             Add User
           </button>)}
@@ -789,7 +811,7 @@ function UsersTab() {
       {/* Action buttons */}
       <div className="flex items-center gap-2">
 
-        {staffTab && <button onClick={async () => {
+        {(userRole === 'ADMIN' || canManageAll) && <button onClick={async () => {
                 setSyncingStaff(true);
                 setSyncResult(null);
                 const res = await fetch('/api/users/sync-staff', { method: 'POST' });
@@ -900,15 +922,15 @@ function UsersTab() {
         <table className="w-full text-[13px]">
           <thead>
             <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', ...(staffTab ? ['Mapped Salesmen'] : []), 'Actions'].map((h) => (<th key={h} className={`px-3 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em] ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>))}
+              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', 'Mapped Salesmen', 'Map OS', 'Actions'].map((h) => (<th key={h} className={`px-3 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em] ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>))}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#f0efe9]">
             {filteredUsers.length === 0 ? (<tr>
-                <td colSpan={staffTab ? 8 : 7} className="px-4 py-8 text-center text-[13px] text-gray-400">
-                  {staffTab ? 'No staff accounts yet. Use "Sync Staff" to auto-create from people directory, or "Add User" to create manually.' : 'No system users found.'}
+                <td colSpan={9} className="px-4 py-8 text-center text-[13px] text-gray-400">
+                  No users found. Use "Add User" to create one, or "Sync Staff" to create salesman logins from the people directory.
                 </td>
-              </tr>) : filteredUsers.map((u) => (<tr key={u.id} className={`hover:bg-[#fafaf7] ${confirmDelete === u.id ? 'bg-red-50' : ''}`}>
+              </tr>) : filteredUsers.flatMap((u, i) => [(i === 0 || GROUP_OF(filteredUsers[i - 1].role) !== GROUP_OF(u.role)) ? (<tr key={`g-${u.id}`} className="bg-[#e9e7de]"><td colSpan={9} className="px-3 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-gray-600">{GROUP_OF(u.role)}</td></tr>) : null, (<tr key={u.id} className={`hover:bg-[#fafaf7] ${confirmDelete === u.id ? 'bg-red-50' : ''}`}>
                 <td className="whitespace-nowrap px-3 py-2 font-medium text-gray-900">{u.name || '–'}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-gray-500 text-[12.5px]">{u.username || '–'}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-gray-500 text-[12.5px]">{u.alias || '–'}</td>
@@ -921,9 +943,12 @@ function UsersTab() {
                     {u.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
-                {staffTab && (<td className="px-3 py-2 min-w-[200px]">
-                  <SalesmanMultiSelect options={salesmanOptionsFor(u)} selected={mappingsByUser[u.id]?.mappedSalesmenIds || []} onChange={(ids) => saveSalesmanMapping(u, ids)} disabled={savingMappingFor === u.id}/>
-                </td>)}
+                <td className="px-3 py-2 min-w-[180px]">
+                  {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={salesmanOptionsFor(u)} selected={mappingsByUser[u.id]?.mappedSalesmenIds || []} onChange={(ids) => saveSalesmanMapping(u, ids)} disabled={savingMappingFor === u.id}/> : <span className="text-gray-300">–</span>}
+                </td>
+                <td className="px-3 py-2 min-w-[220px]">
+                  {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={osOptions} selected={osMap[u.id] || []} onChange={(labels) => saveOsMap(u, labels)} disabled={savingOsFor === u.id}/> : <span className="text-[11px] text-gray-400">{GROUP_OF(u.role) === 'SYSTEM USERS' ? 'sees all' : 'not needed'}</span>}
+                </td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   {editingUser?.id === u.id ? (<div className="flex flex-nowrap items-center justify-end gap-1.5">
                       <button onClick={saveEdit} disabled={saving} className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] text-white hover:bg-blue-700">Save</button>
@@ -947,11 +972,11 @@ function UsersTab() {
                       <button onClick={() => setConfirmDelete(u.id)} title={canManageAll ? 'Delete this user from the whole system' : 'Deactivate this login'} className="rounded-md border border-red-200 px-2.5 py-1 text-[11px] text-red-600 hover:bg-red-50">{canManageAll ? 'Delete' : 'Deactivate'}</button>
                     </div>)}
                 </td>
-              </tr>))}
+              </tr>)])}
           </tbody>
         </table>
       </div>
-      <p className="text-[11px] text-gray-400">{staffTab ? 'Staff Accounts' : 'System Users'} — {filteredUsers.length} user(s)</p>
+      <p className="text-[11px] text-gray-400">{filteredUsers.length} user(s)</p>
     </div>);
 }
 // ── App Access Tab ────────────────────────────────────────────────────────────

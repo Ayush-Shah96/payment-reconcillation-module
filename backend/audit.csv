@@ -1,0 +1,50 @@
+id,name,username,alias,email,role,active,group,invoices,companies,other,action,labels
+cmp6u9rf7000004l8xpjwpirb,ADMIN,Admin,Admin,admin@admin.com,ADMIN,True,no match,all,all,,REMOVE (nothing attached),
+cmpckoe43000004joqmq4azm0,Admin1,ADMIN1,Admin1,admin1@admin1.com,ADMIN,True,no match,all,all,,REMOVE (nothing attached),
+cmp6pbxiu000004l4hql8tppw,Dharmesh Macchar,DM,Dharmesh Macchar,dharmeshnm@chemnine9.com,ADMIN,True,ADMIN,all,all,Action=33; Snapshot=75,KEEP as ADMIN,
+c68f8377264f2468b9caba283,Falguni Shah,FALGUNI,,falguni@chemnine9.com,ADMIN,True,ADMIN,all,all,,KEEP as ADMIN,
+cmp6y58zd000004l45s6d9du1,DEVENDRA,DEV,SHRUTI,devendra@chemnine9.com,COLLECTION_HEAD,True,ADMIN,all,all,Action=3,KEEP as ADMIN (role COLLECTION_HEAD -> ADMIN),
+cmw4i2kai0b7i3k7brpcz4yl1,AARTI KATKE,aarti.katke,AARTI KATKE,,SALESMAN,True,SALESMAN in-house,894,23,SalesmanMapping=2,KEEP as SALESMAN in-house,"aarti katke, aarti katke- bulk"
+cmwbolax90111i07b8sdjqmu3,AARTI KATKE- BULK,aarti.katke.bulk,AARTI KATKE- BULK,,SALESMAN,True,SALESMAN in-house,894,23,SalesmanMapping=2,KEEP as SALESMAN in-house,"aarti katke, aarti katke- bulk"
+cmughpl6900ww04l6na4md1xw,AMIT VORA BULK,amit.vora.bulk,AMIT VORA BULK,,SALESMAN,True,SALESMAN in-house,2572,66,,KEEP as SALESMAN in-house,amit vora bulk
+cmrnkq7p0000e04jrjcrnurc3,ATUL GANDHI,atul.gandhi,ATUL GANDHI,,SALESMAN,True,SALESMAN broker,3668,123,SalesmanMapping=2; sales_customer=7,"BROKER: becomes data, no login - migrate its invoices",atul gandhi
+cmrnkq8b0000g04jr17mtv5i9,B.K.M,b.k.m,B.K.M,,SALESMAN,True,SALESMAN broker,172,39,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",b.k.m
+cmuzb7ong01jl04junghd7ebn,BHAIRAV SHETH,bhairav.sheth,BHAIRAV SHETH,,SALESMAN,True,SALESMAN broker,1,1,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",bhairav sheth
+cmrsu942l01no04kynolw5wmf,BHARAT H MEHTA,BHARAT H MEHTA,BHARAT H MEHTA,,SALESMAN,True,SALESMAN broker,65,10,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",bharat h mehta
+cmv6bltq8008l04l975yfy2x4,BHAVANA KENNY-BULK,bhavana.kennybulk,BHAVANA KENNY-BULK,,SALESMAN,True,no match,1107,93,Action=11; SalesmanMapping=2,"MIGRATE (has data, not in your list)","bhavana kenny-bulk, keval kamdar - bulk, nidhi sharma -bulk"
+cmrnkq8m4000h04jr0g2grsw9,BHAVESH SHETH,bhavesh.sheth,BHAVESH SHETH,,SALESMAN,True,SALESMAN broker,54,11,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",bhavesh sheth
+cmwx59o8y0k3ev87bg0tz08pi,DHARMESH M-BULK,dharmesh.mbulk,DHARMESH M-BULK,,SALESMAN,True,ADMIN,1,1,,KEEP as ADMIN (role SALESMAN -> ADMIN),dharmesh m-bulk
+cmrnkq7zp000f04jr1y91lyks,DHAVAL VORA,Dhaval Vora,DHAVAL VORA,,SALESMAN,True,no match,172,30,SalesmanMapping=2,"MIGRATE (has data, not in your list)",dhaval vora
+cmrnkq6tp000b04jrho6o2vkq,DHIREN THAKKER,dhiren.thakker,DHIREN THAKKER,,SALESMAN,True,no match,134,10,SalesmanMapping=2,"MIGRATE (has data, not in your list)",dhiren thakker
+cmrnkq749000c04jrw0aho6v7,DIRECT,direct,DIRECT,,SALESMAN,True,SALESMAN broker,81,16,SalesmanMapping=1,"BROKER: becomes data, no login - migrate its invoices",direct
+cmw32yop001wz3k7bokfmc6x5,HARDIK MAKWANA,hardik.makwana,HARDIK MAKWANA,,SALESMAN,True,SALESMAN broker,0,0,,"BROKER: becomes data, no login",hardik makwana
+cmrnkq7eq000d04jr0d006olm,HITEN VITHALANI - BULK,Hiten,HITEN VITHALANI - BULK,,SALESMAN,True,no match,1521,45,Action=1; sales_customer=40,"MIGRATE (has data, not in your list)",hiten vithalani - bulk
+cmrnkq51x000504jrub9k3gt3,JINESH BHARAT SHAH,jinesh.bharat.shah,JINESH BHARAT SHAH,,SALESMAN,True,SALESMAN broker,284,33,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",jinesh bharat shah
+cmrnkq45c000204jr9ivhxybc,KEVAL KAMDAR - BULK,KEVAL KAMDAR - BULK,KEVAL KAMDAR - BULK,kevalkamdar@chemnine9.com,SALESMAN,True,no match,856,89,Action=16; SalesmanMapping=1; sales_customer=40,"MIGRATE (has data, not in your list)",keval kamdar - bulk
+cmrnkq4qv000404jrgi7t6vu8,MIHIR SANGHVI,mihir.sanghvi,MIHIR SANGHVI,,SALESMAN,True,no match,406,38,SalesmanMapping=1,"MIGRATE (has data, not in your list)",mihir sanghvi
+cmrnkq5c4000604jrb5fvlbja,NEEL SHAH-BULK,NEEL SHAH-BULK,NEEL SHAH-BULK,neel@chemnine9.com,SALESMAN,True,no match,323,74,sales_customer=40,"MIGRATE (has data, not in your list)",neel shah-bulk
+cmv6bm1tp00t504l9bft8v4l6,NIDHI SHARMA -BULK,nidhi.sharma.bulk,NIDHI SHARMA -BULK,,SALESMAN,True,SALESMAN broker,142,21,SalesmanMapping=1,"BROKER: becomes data, no login - migrate its invoices",nidhi sharma -bulk
+cmrvr93ku00mf04jubho2x4qj,NO BROKER,no.broker,NO BROKER,,SALESMAN,True,no match,2,1,,"MIGRATE (has data, not in your list)",no broker
+cmsslm2kn00sf04l8n94mj1yd,PARAKH DOSHI - BULK,PARAKH DOSHI - BULK,PARAKH DOSHI - BULK,,SALESMAN,True,no match,0,0,,REMOVE (nothing attached),parakh doshi - bulk
+cmrnkq3j5000004jrf9hvfp5e,PRACHI M. - BULK,PRACHI M. - BULK,PRACHI M. - BULK,prachi.mayekar@chemnine9.com,SALESMAN,True,SALESMAN in-house,1464,63,Action=10; sales_customer=39,KEEP as SALESMAN in-house,prachi m. - bulk
+cmv6blrh3003l04l93jh432fb,RAGINI MISHRA-BULK,ragini.mishrabulk,RAGINI MISHRA-BULK,,SALESMAN,True,SALESMAN in-house,1298,68,Action=16; SalesmanMapping=5,KEEP as SALESMAN in-house,"ragini mishra-bulk, xxxxx, xxxxxyogesh malekar-bulk, yogesh, yogesh malekar-bulk"
+cmssllz8a00ka04l821u4nhoe,RAJESH D -BULK,rajesh.d.bulk,RAJESH D -BULK,,SALESMAN,True,no match,2,2,SalesmanMapping=1,"MIGRATE (has data, not in your list)",rajesh d -bulk
+cmrnkq5n5000704jr1o8yf6ud,RASHISH AASHAR,rashish.aashar,RASHISH AASHAR,,SALESMAN,True,SALESMAN broker,19,1,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",rashish aashar
+cmvujzsdh00vgqk7b040hlc3f,REENA DAS-BULK,reena.dasbulk,REENA DAS-BULK,,SALESMAN,True,SALESMAN in-house,372,76,Action=2,KEEP as SALESMAN in-house,reena das-bulk
+ce0cea558cea44976b428cade,Rajesh Dholakia,RAJESH- SALES,,r_dholakia@chemnine9.com,SALESMAN,True,SALESMAN in-house,7234,225,SalesmanMapping=16,KEEP as SALESMAN in-house,"atul gandhi, b.k.m, bhairav sheth, bharat h mehta, bhavesh sheth, dhaval vora, dhiren thakker, direct, jinesh bharat shah, mihir sanghvi, rajesh d -bulk, rajesh dholakia, rashish aashar, sanjay bavisi, sayer, sunil c. mehta, tushar-bulk"
+cmwx5afy70p90v87b2lbzat7h,SAMIK,samik,SAMIK,,SALESMAN,True,SALESMAN in-house,554,40,SalesmanMapping=2,KEEP as SALESMAN in-house,"samik, samik -bulk"
+cmrnkq5xw000804jr0ejhx5ac,SANJAY BAVISI,sanjay.bavisi,SANJAY BAVISI,,SALESMAN,True,no match,39,10,SalesmanMapping=2,"MIGRATE (has data, not in your list)",sanjay bavisi
+cmrnkq4g1000304jrfrl3cc54,SAYER,sayer,SAYER,,SALESMAN,True,no match,6729,208,SalesmanMapping=12; sales_customer=5,"MIGRATE (has data, not in your list)","atul gandhi, b.k.m, bhairav sheth, bharat h mehta, bhavesh sheth, dhaval vora, dhiren thakker, jinesh bharat shah, rashish aashar, sanjay bavisi, sayer, sunil c. mehta"
+cmrnkq6j5000a04jrjtmilri5,SHEETAL KAMBLE - BULK,SHEETAL KAMBLE - BULK,SHEETAL KAMBLE - BULK,sheetal.kamble@chemnine9.com,SALESMAN,True,no match,422,50,Action=6; sales_customer=2,"MIGRATE (has data, not in your list)",sheetal kamble - bulk
+cmrnkq68k000904jrm1k33cjs,SUNIL C. MEHTA,SUNIL C. MEHTA,SUNIL C. MEHTA,,SALESMAN,True,SALESMAN broker,81,25,SalesmanMapping=2,"BROKER: becomes data, no login - migrate its invoices",sunil c. mehta
+cc9f98a1890ef4364bfb40bd0,Samik ,SAMIK -BULK,SAMIK -BULK,samik@chemnine9.com,SALESMAN,True,SALESMAN in-house,554,40,SalesmanMapping=2,KEEP as SALESMAN in-house,"samik, samik -bulk"
+cmrsu8vzh012804ky3g3ukyzd,TUSHAR-BULK,tusharbulk,TUSHAR-BULK,,SALESMAN,True,no match,16,3,SalesmanMapping=1,"MIGRATE (has data, not in your list)",tushar-bulk
+cmrnkq3uk000104jr3o7z7w4z,UMANG - BULK,Umang,UMANG - BULK,,SALESMAN,True,SALESMAN in-house,5893,96,Action=72; Reminder=2; sales_customer=40; sales_day=2; sales_meeting=3; sales_offer=5,KEEP as SALESMAN in-house,umang - bulk
+cmts8cloa010b04l7li3kl6kf,XXXXX,xxxxx,XXXXX,,SALESMAN,True,no match,0,0,SalesmanMapping=2,"MIGRATE (has data, not in your list)",xxxxx
+cmtqqrf7s011o04l4dqi0u5ka,XXXXXYOGESH MALEKAR-BULK,xxxxxyogesh.malekarbulk,XXXXXYOGESH MALEKAR-BULK,,SALESMAN,True,no match,0,0,SalesmanMapping=2,"MIGRATE (has data, not in your list)",xxxxxyogesh malekar-bulk
+cmt1cr6xh000104jrdw01tf2j,YOGESH,yogesh,YOGESH,,SALESMAN,True,no match,0,0,SalesmanMapping=2; sales_customer=6,"MIGRATE (has data, not in your list)",yogesh
+cmsrbn2mm03o904jsoonhevxe,YOGESH MALEKAR-BULK,yogesh.malekarbulk,YOGESH MALEKAR-BULK,,SALESMAN,True,no match,1298,68,Action=13; SalesmanMapping=5,"MIGRATE (has data, not in your list)","ragini mishra-bulk, xxxxx, xxxxxyogesh malekar-bulk, yogesh, yogesh malekar-bulk"
+cmt1cr6mv000004jrlmc0skkd,YOU,you,YOU,,SALESMAN,False,no match,0,0,,REMOVE (nothing attached),
+cmp43s0r30000tkrdylrnuie6,SUPER ADMIN,SUPERADMIN,SUPER ADMIN,superadmin@collections-app-hb.vercel.app,SUPER_ADMIN,True,SUPERADMIN,all,all,Action=101; Snapshot=2; sales_customer=1,KEEP,
+cmp6y6286000104l45wisnws6,RECEIVABLE,RECEIVABLE,RECEIVABLE,receivables@chemnine9.com,USER,True,no match,all,all,Snapshot=29,"MIGRATE (has data, not in your list)",
+cmvesu9du12hd2k7bf38t4fbg,SHRUTI,shruti,,shruti@chemnine9.com,USER,True,ADMIN,all,all,,KEEP as ADMIN (role USER -> ADMIN),

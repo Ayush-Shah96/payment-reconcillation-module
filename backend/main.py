@@ -74,6 +74,20 @@ async def lifespan(app: FastAPI):
                 logging.getLogger(__name__).exception("App access default check failed")
         with SessionLocal() as _db:
             try:
+                from apps.users.osmap import ensure_schema as _ensure_os_map
+                _ensure_os_map(_db)
+                _db.commit()
+                from apps.users.osmap import ensure_role_value as _ensure_role, role_value_present as _role_there
+                _why = None if _role_there(_db) else _ensure_role(_db.get_bind())      # only tries when the role is missing
+                if _why:
+                    import logging
+                    logging.getLogger(__name__).warning("Could not add the ACCOUNTANT role value: %s. Run once as the database owner: ALTER TYPE public.\"UserRole\" ADD VALUE IF NOT EXISTS 'ACCOUNTANT';", _why)
+            except Exception:
+                _db.rollback()
+                import logging
+                logging.getLogger(__name__).exception("Map OS table check failed")
+        with SessionLocal() as _db:
+            try:
                 from apps.sales.sync import ensure_sales_schema
                 ensure_sales_schema(_db)
                 _db.commit()

@@ -8,7 +8,7 @@ from infrastructure import response_cache
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Users'])
-CREATABLE_ROLES = {"SUPER_ADMIN","ADMIN","USER","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","SALESMAN","OPS_HEAD"}
+CREATABLE_ROLES = {"SUPER_ADMIN","ADMIN","USER","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","SALESMAN","OPS_HEAD","ACCOUNTANT"}
 
 
 def _may_manage_tab_access(db, actor, target_id):
@@ -89,7 +89,9 @@ def update_user_tab_access(target_id: str, body: dict, db: Session = Depends(get
 @router.get("/users")
 def list_users(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
     tab=request.query_params.get("tab","system")
-    if user["role"] in ("SUPER_ADMIN","SUPERADMIN"): clause="TRUE"; params={}
+    if tab=="all" and user["role"] in ("SUPER_ADMIN","SUPERADMIN"): clause="TRUE"; params={}
+    elif tab=="all" and user["role"]=="ADMIN": clause="role::text<>'SUPER_ADMIN'"; params={}
+    elif user["role"] in ("SUPER_ADMIN","SUPERADMIN"): clause="TRUE"; params={}
     elif user["role"]=="ADMIN" and tab=="staff": clause="role::text='SALESMAN'"; params={}
     elif user["role"]=="ADMIN": clause='("createdById"=:uid OR "createdById" IS NULL) AND role::text NOT IN (\'SUPER_ADMIN\',\'SALESMAN\')'; params={"uid":user["id"]}
     else: clause='"createdById"=:uid'; params={"uid":user["id"]}
@@ -141,7 +143,7 @@ def edit_user(body: dict, db: Session = Depends(get_db), user=Depends(_require_u
     final_role=body.get("role") or target["role"]
     if "alias" in body and final_role!="SALESMAN": sets.append('alias=:alias'); params["alias"]=body["alias"] or None
     if "role" in body:
-        valid_roles={"ADMIN","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","OPS_HEAD","SUPER_ADMIN","SALESMAN","USER"}
+        valid_roles={"ADMIN","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","OPS_HEAD","SUPER_ADMIN","SALESMAN","USER","ACCOUNTANT"}
         if body["role"] not in valid_roles: raise HTTPException(400,"Unsupported user role")
         if body["role"] in ("SUPER_ADMIN","ADMIN") and user["role"]!="SUPER_ADMIN": raise HTTPException(403,"Cannot assign administrator role")
         sets.append('role=CAST(:role AS public."UserRole")'); params["role"]=body["role"]
@@ -215,6 +217,29 @@ def deactivate_user(request: Request, db: Session = Depends(get_db), user=Depend
     r=db.execute(text('UPDATE public."User" SET "isActive"=false,"updatedAt"=now() WHERE id=:id'),{"id":uid})
     if not r.rowcount: raise HTTPException(404,"User not found")
     _audit(db,user,"PROFILE_UPDATE",f"Deactivated user {uid}"); db.commit(); response_cache.clear_access(uid); return {"ok":True,"deactivated":True}
+
+@router.get("/users/os-salesmen")
+def get_os_salesmen(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Map OS: every OS Salesman entry, and which entries each login has been given."""
+    _admin(user)
+    from apps.users import osmap
+    return {"labels": osmap.os_labels(db), "map": osmap.get_map(db)}
+
+@router.put("/users/os-salesmen")
+def put_os_salesmen(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    _admin(user)
+    from apps.users import osmap
+    uid=str(body.get("userId") or "")
+    labels=body.get("labels") if isinstance(body.get("labels"),list) else []
+    target=_one(db,'SELECT id,role::text AS role FROM public."User" WHERE id=:id',{"id":uid})
+    if not target or target["role"] in ("SUPER_ADMIN","SUPERADMIN"): raise HTTPException(404,"User not found")
+    known={x["label"].lower() for x in osmap.os_labels(db)}
+    unknown=[x for x in labels if str(x).strip().lower() not in known]
+    if unknown: raise HTTPException(400,"Not an OS salesman entry: "+", ".join(str(x) for x in unknown[:5]))
+    saved=osmap.set_labels(db,uid,labels)
+    _audit(db,user,"OS_SALESMAN_MAP_UPDATED",f"User {uid}: {len(saved)} OS salesman entr{'y' if len(saved)==1 else 'ies'}")
+    db.commit(); response_cache.clear_access(uid)
+    return {"ok":True,"userId":uid,"labels":saved}
 
 @router.get("/users/mappings")
 def get_mappings(db: Session = Depends(get_db), user=Depends(_require_user)):

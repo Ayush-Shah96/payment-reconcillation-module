@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from apps.analytics.payment_days import normalize_customer_name
+from apps.customers.salesman_alias import LABELS, NONE_LABEL, canonical
 from apps.legacy_api.common import _audit, _id, _json, _one, _require_user, _rows, _upload_admin, get_db
 
 router = APIRouter(tags=["Customers"])
@@ -96,7 +97,7 @@ def clean_row(body: dict) -> dict:
     return {
         "name": name[:200], "nameKey": normalize_customer_name(name),
         "paymentTerms": (str(pick("paymentTerms", "Payment Terms") or "").strip() or None),
-        "salesman": (str(pick("salesman", "Salesman") or "").strip()[:120] or None),
+        "salesman": canonical(pick("salesman", "Salesman")) or NONE_LABEL,   # only the salesman list; other text becomes NONE
         "reviewer": (str(pick("reviewer", "Reviewer") or "").strip()[:120] or None),
         "avgEarly": _number(pick("avgEarly", "Average Early Days"), "Average early days"),
         "avgDelay": _number(pick("avgDelay", "Average Delay Days"), "Average delay days"),
@@ -296,7 +297,7 @@ def replace_master(db, user, rows: list[dict], *, audit_text: str) -> None:
 def _summary(db) -> dict:
     rows = master_rows(db)
     return {"rows": rows, "headers": HEADERS, "count": len(rows),
-            "options": {"salesman": sorted({r["salesman"] for r in rows if r["salesman"]}), "reviewer": sorted({r["reviewer"] for r in rows if r["reviewer"]}),
+            "options": {"salesman": LABELS, "reviewer": sorted({r["reviewer"] for r in rows if r["reviewer"]}),
                         "paymentTerms": sorted({r["paymentTerms"] for r in rows if r["paymentTerms"]}), "status": list(STATUSES)}}
 
 
@@ -376,6 +377,9 @@ def parse_master_sheet(raw: list[list[Any]]) -> tuple[list[dict], list[str], lis
             if str(get("name") or "").strip():
                 problems.append(f"Row {n} ({str(get('name'))[:40]}): {exc}")
             continue
+        said = str(get("salesman") or "").strip()
+        if said and canonical(said) is None:
+            problems.append(f"Row {n} ({row['name'][:40]}): salesman \"{said[:40]}\" is not on the salesman list, saved as NONE.")
         if row["nameKey"] in seen:
             problems.append(f"Row {n} ({row['name'][:40]}) repeats an earlier customer; the later row is used.")
         seen[row["nameKey"]] = row

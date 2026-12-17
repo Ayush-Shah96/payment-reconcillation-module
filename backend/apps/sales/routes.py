@@ -54,12 +54,25 @@ def need_admin(r):
         raise HTTPException(403, "Admin access required")
 
 
+# A customer nobody owns (no salesperson, and no owner name, or NONE / Unassigned / Market) is open to every salesperson.
+UNOWNED_SQL = ("(c.salesperson_id IS NULL AND (c.owner_label IS NULL OR upper(trim(c.owner_label)) IN ('', 'NONE', 'UNASSIGNED', 'MARKET')))")
+
+
+def _labels_sql(db, uid_param):
+    """Customers filed under an OS salesman entry that an administrator ticked for this login (Settings > Users > Map OS): a broker's customers
+    for the person who handles brokers. Empty when the Map OS table is not on this database."""
+    if not db.execute(text("SELECT to_regclass('public.\"UserOsSalesman\"') IS NOT NULL")).scalar():
+        return ""
+    norm = "upper(regexp_replace(COALESCE({}, ''), '[^A-Za-z0-9]', '', 'g'))"
+    return (f" OR {norm.format('c.owner_label')} IN (SELECT {norm.format('label')} FROM public.\"UserOsSalesman\" WHERE \"userId\"=:{uid_param})")
+
+
 def may_touch_customer(db, r, user, cid):
     """Salesperson: own customers. Admin: any active customer."""
     if is_admin(r["role"]):
         row = db.execute(text("SELECT 1 FROM sales_customer WHERE id=:c AND active"), {"c": cid}).first()
     else:
-        row = db.execute(text("SELECT 1 FROM sales_customer WHERE id=:c AND active AND salesperson_id=:u"),
+        row = db.execute(text("SELECT 1 FROM sales_customer c WHERE c.id=:c AND (c.salesperson_id=:u OR " + UNOWNED_SQL + _labels_sql(db, "u") + ")"),
                          {"c": cid, "u": user["id"]}).first()
     if not row:
         raise HTTPException(403, "Customer is not accessible to you")
@@ -198,7 +211,7 @@ def customer_rows(db, r, uid, t, s):
     """Customers the viewer may see, with overdue flags already worked out on the server."""
     adm = is_admin(r["role"])
     rows = db.execute(text('''
-        SELECT c.id, c.name, c.salesperson_id, c.owner_label,
+        SELECT c.id, c.name, c.salesperson_id, c.owner_label, c.active,
                COALESCE(sr.display_name, c.owner_label, 'Unassigned') AS owner,
                c.is_star, c.is_ignored, c.email_to, c.email_cc, c.contact_name,
                c.payment_terms, c.deliver_from, c.signature,
@@ -214,7 +227,7 @@ def customer_rows(db, r, uid, t, s):
                (SELECT max(m.meeting_date) FROM sales_meeting m WHERE m.customer_id=c.id AND m.meeting_date<=:t) AS last_meeting,
                EXISTS (SELECT 1 FROM sales_offer o WHERE o.customer_id=c.id AND o.entry_date=:t) AS offered_today
         FROM sales_customer c LEFT JOIN sales_roles sr ON sr.user_id=c.salesperson_id
-        WHERE c.active AND (:adm OR c.salesperson_id=:uid)
+        WHERE (:adm AND c.active) OR (NOT :adm AND (c.salesperson_id=:uid OR ''' + UNOWNED_SQL + _labels_sql(db, "uid") + '''))
         ORDER BY c.name'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
     out = []
     directory = directory_contacts(db)
@@ -235,6 +248,9 @@ def customer_rows(db, r, uid, t, s):
             c["email_to"] = d["to"] or c.get("email_to")          # the global Customer Directory is the shared record
             c["email_cc"] = d["cc"] or c.get("email_cc")
         c.update(R.customer_status(c, s, t))
+        if not c.get("active"):                       # a salesman sees not-active customers too, but they are never chased
+            for k in ("offer", "sale", "meet"):
+                c[f"overdue_{k}"] = False
         # Screen order uses the last offer BEFORE today, so ticking a customer does not move the row.
         c["days_prev"] = (t - c["prev_offer"]).days if c.get("prev_offer") else None
         out.append(c)
@@ -998,25 +1014,31 @@ from apps.sales.sync import match_salesperson, push_offers_to_master      # noqa
 
 @router.get("/sales/customers/from-master")
 def customers_from_master(db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Customer Master -> Offers: for every ACTIVE customer in the master whose Salesman is a Sales Tracker salesperson, one row of the same
-    shape as a customer-list upload (Customer, Salesperson). The screen previews it through /sales/customers/import before anything is saved."""
+    """Customer Master -> Offers: EVERY customer in the master, active or not, as rows of a customer-list upload. The screen previews them through
+    /sales/customers/import before anything is saved.
+      * a salesman with a Sales Tracker profile        -> that salesperson's customer
+      * a broker (an OS salesman entry without a login) -> filed under the broker's name; whoever has that entry ticked in Map OS sees it
+      * NONE, blank, or a salesman without a profile    -> nobody's: every salesperson sees it"""
     r = role_for(db, user)
     need_admin(r)
     from apps.customers.master import master_rows
+    from apps.customers.salesman_alias import NONE_LABEL, canonical, kind
     people = R.salespeople(db)
-    rows, skipped = [], {}
+    rows, groups = [], {"salespeople": 0, "brokers": 0, "unassigned": 0}
     for m in master_rows(db):
-        if m["status"] != "Active":
-            skipped["Not active"] = skipped.get("Not active", 0) + 1
-            continue
         who = match_salesperson(m["salesman"], people)
-        if not who:
-            why = f'Salesman "{m["salesman"]}" is not a Sales Tracker salesperson' if m["salesman"] else "No salesman in the master"
-            skipped[why] = skipped.get(why, 0) + 1
-            continue
-        rows.append({"Customer": m["name"], "Salesperson": who["name"]})
-    return {"rows": rows, "skipped": [{"reason": k, "count": v} for k, v in sorted(skipped.items(), key=lambda x: -x[1])][:40],
-            "skippedTotal": sum(skipped.values())}
+        label = canonical(m["salesman"])
+        owner_label = ""
+        if who:
+            groups["salespeople"] += 1
+        elif label and kind(label) == "broker":
+            owner_label = label
+            groups["brokers"] += 1
+        else:
+            groups["unassigned"] += 1
+        rows.append({"Customer": m["name"], "Salesperson": who["name"] if who else "", "Owner label": owner_label,
+                     "Active": "Yes" if m["status"] == "Active" else "No"})
+    return {"rows": rows, "skipped": [], "skippedTotal": 0, "groups": groups}
 
 
 @router.post("/sales/customers/import")
@@ -1043,22 +1065,30 @@ def import_customers(body: dict, db: Session = Depends(get_db), user=Depends(_re
             plan.append({**item, "action": "skipped", "reason": "Listed twice in this file"})
             continue
         seen.add(key)
+        from_master = "owner label" in row           # rows built from the Customer Master: broker / unassigned customers and not-active ones are allowed
         owner = people.get(row.get("salesperson", "").lower())
-        if not owner:
+        owner_label = (row.get("owner label") or "").strip() or None
+        if not owner and not from_master:
             plan.append({**item, "action": "skipped", "reason": "Unknown salesperson"})
             continue
-        existing = db.execute(text('''SELECT id, salesperson_id, email_to, email_cc, contact_name, payment_terms,
-            deliver_from FROM sales_customer WHERE name_key=:k AND active'''), {"k": key}).mappings().first()
+        want_active = _yes(row.get("active")) if from_master else None
+        if from_master:
+            item["salesperson"] = (row.get("salesperson") or owner_label or "Unassigned (every salesperson)") + ("" if want_active else " (not active)")
+        existing = db.execute(text('''SELECT id, salesperson_id, owner_label, active, email_to, email_cc, contact_name, payment_terms,
+            deliver_from FROM sales_customer WHERE name_key=:k ORDER BY active DESC LIMIT 1'''), {"k": key}).mappings().first()
         details = {
             "email_to": row.get("email") or None, "email_cc": row.get("cc") or None,
             "contact_name": row.get("dear") or None, "payment_terms": row.get("payment") or None,
             "deliver_from": row.get("deliver from") or None,
         }
-        item.update(details=details, owner=owner, star=_yes(row.get("star")), ignore=_yes(row.get("ignore")))
+        item.update(details=details, owner=owner, star=_yes(row.get("star")), ignore=_yes(row.get("ignore")),
+                    label=owner_label, master=from_master, active=want_active)
         if not existing:
             item["action"] = "new"
-        elif existing["salesperson_id"] != owner:
+        elif existing["salesperson_id"] != owner or (from_master and not owner and (existing["owner_label"] or None) != owner_label):
             item.update(action="moved", id=existing["id"])
+        elif from_master and bool(existing["active"]) != bool(want_active):
+            item.update(action="updated", id=existing["id"])
         else:
             changed = any(v and v != (existing[k] or None) for k, v in details.items())
             item.update(action="updated" if changed else "same", id=existing["id"])
@@ -1073,18 +1103,19 @@ def import_customers(body: dict, db: Session = Depends(get_db), user=Depends(_re
                 continue
             d = it["details"]
             if it["action"] == "new":
-                db.execute(text('''INSERT INTO sales_customer(name, salesperson_id, email_to, email_cc,
+                db.execute(text('''INSERT INTO sales_customer(name, salesperson_id, owner_label, active, email_to, email_cc,
                     contact_name, payment_terms, deliver_from, is_star, is_ignored, updated_by)
-                    VALUES (:n, :o, :to, :cc, COALESCE(:contact, 'Sir/Madam'), :pay, :deliver, :star, :ign, :by)'''),
-                           {"n": it["customer"], "o": it["owner"], "to": d["email_to"], "cc": d["email_cc"],
+                    VALUES (:n, :o, :lab, :act, :to, :cc, COALESCE(:contact, 'Sir/Madam'), :pay, :deliver, :star, :ign, :by)'''),
+                           {"n": it["customer"], "o": it["owner"], "lab": it["label"], "act": True if it["active"] is None else it["active"], "to": d["email_to"], "cc": d["email_cc"],
                             "contact": d["contact_name"], "pay": d["payment_terms"], "deliver": d["deliver_from"],
                             "star": it["star"], "ign": it["ignore"], "by": user["id"]})
             else:
                 db.execute(text('''UPDATE sales_customer SET salesperson_id=:o,
+                    owner_label=CASE WHEN :m THEN :lab ELSE owner_label END, active=CASE WHEN :m THEN :act ELSE active END,
                     email_to=COALESCE(:to, email_to), email_cc=COALESCE(:cc, email_cc),
                     contact_name=COALESCE(:contact, contact_name), payment_terms=COALESCE(:pay, payment_terms),
                     deliver_from=COALESCE(:deliver, deliver_from), updated_at=now(), updated_by=:by
-                    WHERE id=:id'''), {"o": it["owner"], "to": d["email_to"], "cc": d["email_cc"],
+                    WHERE id=:id'''), {"o": it["owner"], "m": bool(it["master"]), "lab": it["label"], "act": bool(it["active"]), "to": d["email_to"], "cc": d["email_cc"],
                                        "contact": d["contact_name"], "pay": d["payment_terms"],
                                        "deliver": d["deliver_from"], "by": user["id"], "id": it["id"]})
         _audit(db, user, "SALES_CUSTOMERS_IMPORTED", json.dumps(counts))

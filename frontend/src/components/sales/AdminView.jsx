@@ -596,6 +596,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
         ))}
         <div className="ml-auto flex gap-2">
           <button className={btnGhost} onClick={downloadList}>Download list</button>
+          <button className={btnGhost} onClick={() => setUploading('master')} title="Give every active customer of the Customer Master to the salesman named there (you preview first)">Assign from Customer Master</button>
           <button className={btnGhost} onClick={() => setUploading(true)}>Upload or paste a list</button>
           <button className={btnPrimary} onClick={() => setAdding(true)}>Add customer</button>
         </div>
@@ -628,7 +629,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
       {editing && <DetailsDialog customer={editing} onClose={() => setEditing(null)} onError={onError}
         onSaved={() => { setEditing(null); notify('Customer saved.'); reload(); }} />}
       {adding && <AddCustomer people={data.people} onClose={() => setAdding(false)} onError={onError} onAdded={() => { setAdding(false); notify('Customer added.'); reload(); }} />}
-      {uploading && <UploadList onClose={() => setUploading(false)} onError={onError} onApplied={(msg) => { setUploading(false); notify(msg); reload(); }} />}
+      {uploading && <UploadList autoMaster={uploading === 'master'} onClose={() => setUploading(false)} onError={onError} onApplied={(msg) => { setUploading(false); notify(msg); reload(); }} />}
     </div>
   );
 }
@@ -693,7 +694,7 @@ export function parseCsv(text) {
   return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? '').trim()])));
 }
 
-function UploadList({ onClose, onApplied, onError }) {
+function UploadList({ onClose, onApplied, onError, autoMaster = false }) {
   const [text, setText] = useState('');
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -702,11 +703,12 @@ function UploadList({ onClose, onApplied, onError }) {
     setBusy(true);
     try {
       const got = await salesApi('/customers/from-master');
-      if (!got.rows.length) { onError('No active customer in the Customer Master has a salesman who is a Sales Tracker salesperson'); return; }
+      if (!got.rows.length) { onError('The Customer Master has no customers yet'); return; }
       setFromMaster(got);
       setPreview(await salesApi('/customers/import', { method: 'POST', body: { rows: got.rows, apply: false } }));
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
+  useEffect(() => { if (autoMaster) useMaster(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   async function run(apply) {
     const rows = fromMaster ? fromMaster.rows : parseCsv(text);
     if (!rows.length) { onError('Paste or choose a list with a header row first'); return; }
@@ -726,8 +728,9 @@ function UploadList({ onClose, onApplied, onError }) {
       <p className="mb-2 text-sm text-[#77839a]">The first row holds the column names. Needed: <b>Customer</b>, <b>Salesperson</b>. Optional: Email, CC, Dear, Payment, Deliver from, Star (Yes/No), Ignore (Yes/No).</p>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <button className={btnGhost} disabled={busy} onClick={useMaster}>Assign from Customer Master</button>
-        <span className="text-xs text-[#77839a]">Each active customer goes to the salesman named in Master Data &gt; Customer Master. You see the changes before anything is saved.</span>
+        <span className="text-xs text-[#77839a]">Every customer, active or not, goes to the salesman named in Master Data &gt; Customer Master. Brokers' customers and unassigned ones are filed as such. You see the changes before anything is saved.</span>
       </div>
+      {fromMaster?.groups && <p className="mb-2 text-xs text-[#4c5a71]">From the Customer Master: <b>{fromMaster.groups.salespeople}</b> to a salesperson, <b>{fromMaster.groups.brokers}</b> filed under a broker (seen by whoever has that entry in Map OS), <b>{fromMaster.groups.unassigned}</b> unassigned (seen by every salesperson). Active and not-active customers are both included.</p>}
       {fromMaster && fromMaster.skippedTotal > 0 && <p className="mb-2 text-xs text-[#9a6b1f]">Left out ({fromMaster.skippedTotal}): {fromMaster.skipped.slice(0, 6).map((k) => `${k.reason} ×${k.count}`).join('; ')}</p>}
       <input type="file" accept=".csv,text/csv" className="mb-2 text-sm" onChange={(e) => { setFromMaster(null); onFile(e.target.files?.[0]); }} />
       <textarea rows={6} className={inputCls} value={text} onChange={(e) => { setText(e.target.value); setPreview(null); setFromMaster(null); }} placeholder="Paste from Excel here (with the header row)" />

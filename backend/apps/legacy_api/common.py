@@ -225,6 +225,14 @@ def _visible_salesman_names(db, user):
     by_id = {str(row["id"]): row for row in users}
     if not by_id.get(str(user["id"]), {}).get("is_active"):
         return []
+    # Map OS: when an administrator has ticked OS salesman entries for this login, exactly those entries are visible.
+    try:
+        with db.begin_nested():
+            ticked = [str(r["label"]).strip().lower() for r in _rows(db, 'SELECT label FROM public."UserOsSalesman" WHERE "userId"=:u', {"u": str(user["id"])})]
+    except Exception:
+        ticked = []
+    if ticked:
+        return sorted(set(ticked))
 
     def identity_name(row):
         if not row:
