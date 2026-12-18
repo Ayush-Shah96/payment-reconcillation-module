@@ -138,3 +138,29 @@ def ensure_sales_schema(db) -> None:
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_cc text",
     ):
         db.execute(text(stmt))
+
+
+def _pretty_name(name) -> str:
+    words = [w for w in re.split(r"[^A-Za-z0-9.]+", str(name or "")) if w and w.upper() != "BULK"]
+    return " ".join(w.capitalize() for w in words).strip()
+
+
+def provision_profiles(db) -> int:
+    """Give every ACTIVE salesman / admin login that has no Offers profile one (SALESMAN -> salesperson, ADMIN -> admin).
+    Idempotent and cheap; existing profiles are never changed. Returns how many were created. Caller commits."""
+    db.execute(text("SELECT pg_advisory_xact_lock(724003)"))
+    taken = {str(r[0]).lower() for r in db.execute(text("SELECT display_name FROM sales_roles"))}
+    users = db.execute(text('''SELECT u.id, u.name, u.username, u.email, u.role::text AS role FROM public."User" u
+        WHERE u."isActive" AND u.role::text IN ('SALESMAN','ADMIN') AND NOT EXISTS (SELECT 1 FROM sales_roles r WHERE r.user_id=u.id)
+        ORDER BY lower(COALESCE(u.name,u.username))''')).mappings().all()
+    made = 0
+    for u in users:
+        base = _pretty_name(u["name"] or u["username"] or u["email"]) or str(u["username"] or u["id"])
+        display = base if base.lower() not in taken else f"{base} ({u['username'] or str(u['id'])[:6]})"
+        if display.lower() in taken:
+            continue
+        db.execute(text("INSERT INTO sales_roles(user_id, display_name, role) VALUES (:u,:d,:r) ON CONFLICT DO NOTHING"),
+                   {"u": u["id"], "d": display, "r": "salesperson" if u["role"] == "SALESMAN" else "admin"})
+        taken.add(display.lower())
+        made += 1
+    return made

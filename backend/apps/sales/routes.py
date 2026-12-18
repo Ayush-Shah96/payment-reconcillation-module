@@ -32,6 +32,17 @@ ADMIN_ROLES = ("admin", "super_admin")
 def role_for(db, user):
     r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"),
                    {"u": user["id"]}).mappings().first()
+    # Any user who can open Offers gets a profile automatically, so every login (new or restructured) sees all salespeople and works as before.
+    if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN", "ADMIN") or not r:
+        try:
+            from .sync import provision_profiles
+            if provision_profiles(db):
+                db.commit()
+                r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"), {"u": user["id"]}).mappings().first()
+            else:
+                db.rollback()
+        except Exception:
+            db.rollback()
     # A Super Admin of the application can always use every part of the Offers screen, with or without an assigned role.
     if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN"):
         return {"role": "super_admin", "display_name": (r or {}).get("display_name") or user.get("name") or user.get("username") or user.get("email") or "Super admin"}
