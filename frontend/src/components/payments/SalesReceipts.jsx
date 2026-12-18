@@ -5,7 +5,7 @@ import InvoiceMenu from '@/components/reconciliation/InvoiceMenu';
 import { SelectedInvoicesModal } from '@/components/reconciliation/InvoiceModal';
 import AssignCustomer from '@/components/reconciliation/AssignCustomer';
 import VoucherModal from '@/components/payments/VoucherModal';
-import { voucherHtml, voucherText, emlDraft } from '@/components/payments/voucher';
+import AccountsEmail from '@/components/payments/AccountsEmail';
 import { useSession } from 'next-auth/react';
 import { useEffectiveSession } from '@/lib/effective-session';
 import { dateLabel, inr, money, responseError } from '@/components/reconciliation/format';
@@ -203,38 +203,13 @@ export default function SalesReceipts() {
   const mappedRows = mappingRows.filter(r => r.customerId && (r.allocations || []).length > 0 && r.status !== 'APPROVED');
   const alreadySent = mappedRows.filter(r => sentIds.has(r.id));
   const readyForAccounts = includeSent ? mappedRows : mappedRows.filter(r => !sentIds.has(r.id));
-  async function emailAccountsBatch() {
-    if (!readyForAccounts.length) return;
-    const to = window.prompt('Accounts team email address:');
-    if (!to || !to.trim()) return;
-    setBusy('accounts-email'); setError(''); setNotice('');
-    try {
-      const vouchers = await Promise.all(readyForAccounts.map(async r => {
-        const response = await apiFetch(`/api/reconciliation/sales/receipts/${r.id}/voucher`, { cache: 'no-store' });
-        if (!response.ok) throw await responseError(response, `Could not load voucher for ${r.customerName || r.id}`);
-        return response.json();
-      }));
-      const meta = { company: 'CHEMNINE LLP', preparedBy: me.name || me.username || 'Sales', message: '' };
-      const html = `<h1>Receipt Vouchers</h1>${vouchers.map(v => voucherHtml(v, v.lines || [], meta)).join('<div style="page-break-after:always;margin:28px 0"></div>')}`;
-      const textBody = vouchers.map(v => voucherText(v, v.lines || [], meta)).join('\n\n========================================\n\n');
-      const subject = vouchers.length === 1 ? `UTR Invoice Mapping - ${vouchers[0].customerName || 'receipt'}` : `UTR Invoice Mappings - ${vouchers.length} receipts`;
-      const response = await apiFetch('/api/email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: to.trim(), subject, text: textBody, html, automationType: 'EMAIL_SENT' }) });
-      if (!response.ok) throw await responseError(response, 'Could not prepare the Accounts email');
-      const result = await response.json();
-      if (result.provider === 'smtp') setNotice(`${vouchers.length} receipt voucher${vouchers.length === 1 ? '' : 's'} emailed to Accounts.`);
-      else {
-        const eml = emlDraft({ to: to.trim(), subject, html, text: textBody });
-        const href = URL.createObjectURL(new Blob([eml], { type: 'message/rfc822' }));
-        const a = Object.assign(document.createElement('a'), { href, download: 'Receipt_Vouchers.eml' });
-        document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(href);
-        setNotice(`One email draft containing ${vouchers.length} voucher${vouchers.length === 1 ? '' : 's'} was downloaded.`);
-      }
-      const next = new Set(sentIds);
-      readyForAccounts.forEach(r => next.add(r.id));
-      setSentIds(next); writeSent(next);
-    } catch (err) { setError(err?.message || 'Could not email Accounts.'); }
-    finally { setBusy(''); }
+  const [accountsMail, setAccountsMail] = useState(false);
+  function accountsMailDone() {
+    const next = new Set(sentIds);
+    readyForAccounts.forEach(r => next.add(r.id));
+    setSentIds(next); writeSent(next); setAccountsMail(false);
   }
+  const emailAccountsBatch = () => { if (readyForAccounts.length) setAccountsMail(true); };
 
   return <div className="flex flex-col gap-[11px]">
     <div className="recon-kpi-grid kpi-scroll-row">
@@ -250,10 +225,10 @@ export default function SalesReceipts() {
           className={`rounded-lg border px-3 py-1.5 text-[10px] font-bold ${onlyUnmapped ? 'border-rose-300 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>{onlyUnmapped ? '● Unmapped only' : '○ Unmapped only'} ({unmappedCount})</button>}
         {mappingRows.length > 0 && <div className="flex flex-col items-end gap-1">
           <span className="text-[9px] text-slate-500">Invoices saved for {mappedRows.length} of {mappingRows.length} payments{alreadySent.length ? ` · ${alreadySent.length} already emailed` : ''}</span>
-          <button type="button" onClick={emailAccountsBatch} disabled={!readyForAccounts.length || busy === 'accounts-email'}
+          <button type="button" onClick={emailAccountsBatch} disabled={!readyForAccounts.length}
             title={readyForAccounts.length ? 'Email the payments whose invoices are saved to Accounts' : mappedRows.length ? 'Everything saved has already been emailed' : 'Save the invoices of at least one payment first'}
             className="rounded-lg bg-[#1b4f99] px-3 py-2 text-[10px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
-            {busy === 'accounts-email' ? 'Preparing email…' : readyForAccounts.length ? `✉ Email Accounts (${readyForAccounts.length} saved)` : '✉ Email Accounts - save a payment’s invoices first'}
+            {readyForAccounts.length ? `✉ Email Accounts (${readyForAccounts.length} saved)` : '✉ Email Accounts - save a payment’s invoices first'}
           </button>
           {alreadySent.length > 0 && <label className="flex items-center gap-1 text-[9px] text-slate-500"><input type="checkbox" checked={includeSent} onChange={e => setIncludeSent(e.target.checked)} />Include the {alreadySent.length} already emailed</label>}
         </div>}
@@ -302,6 +277,7 @@ export default function SalesReceipts() {
         </div>}
     {visible.length > limit && <button type="button" onClick={() => setLimit(n => n + PAGE_SIZE)} className="forecast-control self-center font-bold">Show more ({visible.length - limit} remaining)</button>}
     {picker && <VoucherModal row={picker.row} method={picker.method} userName={me.name || me.username} onClose={() => setPicker(null)} onSave={(items, method, paid) => saveInvoices(picker.row, items, method, paid)} />}
+    {accountsMail && <AccountsEmail rows={readyForAccounts} me={me} onDone={accountsMailDone} onNotice={setNotice} onClose={() => setAccountsMail(false)} />}
     {assigning && <AssignCustomer row={assigning} onClose={() => setAssigning(null)} onDone={message => { setAssigning(null); setNotice(message); load(true); }} />}
     {viewing && <SelectedInvoicesModal row={viewing} onClose={() => setViewing(null)} />}
   </div>;

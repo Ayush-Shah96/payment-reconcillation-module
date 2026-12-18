@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
-import { phoneLinks, wholeEmailText } from './email';
+import { phoneLinks, wholeEmailText, copyRich } from './email';
 import { isPhone, shortName, todayIsoLocal } from './util';
 import { ScoreTiles } from './Scorecard';
 import {
@@ -15,6 +15,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
   const [step, setStep] = useState('day');
   const [busy, setBusy] = useState(false);
   const [, setDownloaded] = useState(false);
+  const [copied, setCopied] = useState('');
   /* The team lead's name and emails come from the server (set by an admin, or saved by this person on any device), so they are already filled in. */
   const [settings, setSettings] = useState(() => {
     const local = loadReportSettings(me.id);
@@ -179,7 +180,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
         dangerouslySetInnerHTML={{ __html: report.html.replace(/^<html><body[^>]*>|<\/body><\/html>$/g, '') }} />
       <p className="mt-3 text-xs text-[#77839a]">
         {phone ? 'Opens a filled-in email for you to check and send. Phones send the table as plain lines.'
-          : 'Downloads the email as a draft. Open the file, check it in Outlook and press Send.'}
+          : 'Copy email pastes it into Outlook with the table; Download .eml saves a draft to open in Outlook.'}
       </p>
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <button className={btnGhost} onClick={() => setStep('day')}>← Back to the day</button>
@@ -190,8 +191,12 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
             <a className={btnPrimary} href={links.outlook} target="_blank" rel="noopener noreferrer" onClick={sentToLead}>Open in Outlook</a>
           </>
         ) : (
+          <>
+            <button className={btnGhost} onClick={async () => { const ok = await copyRich({ html: report.html.replace(/^<html><body[^>]*>|<\/body><\/html>$/g, ''), text: report.text }); setCopied(ok ? 'ok' : 'failed'); setTimeout(() => setCopied(''), 2000); if (ok) sentToLead(); }}>{copied === 'ok' ? 'Copied ✓' : copied === 'failed' ? 'Copy blocked' : 'Copy email'}</button>
+            <button className={btnGhost} onClick={async () => { const ok = await copyRich({ html: report.subject.replace(/&/g, '&amp;').replace(/</g, '&lt;'), text: report.subject }); setCopied(ok ? 'ok' : 'failed'); setTimeout(() => setCopied(''), 2000); }}>Copy subject</button>
           <button className={btnPrimary} disabled={noTo}
-            onClick={() => { downloadDayDraft({ to: settings.to, cc: settings.cc, report, name: me.name, todayIso }); setDownloaded(true); sentToLead(); }}>Download draft</button>
+            onClick={() => { downloadDayDraft({ to: settings.to, cc: settings.cc, report, name: me.name, todayIso }); setDownloaded(true); sentToLead(); }}>Download .eml</button>
+          </>
         )}
       </div>
     </Modal>
