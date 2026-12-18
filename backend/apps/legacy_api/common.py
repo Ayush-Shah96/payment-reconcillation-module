@@ -193,7 +193,8 @@ def _customer_payload(db, c):
 
 def _salesman_identity_key(value):
     """Normalise a salesperson label for matching User identities to Staff."""
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+    key = re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())     # quotes, spaces, dashes do not matter
+    return key[:-4] if key.endswith("bulk") and len(key) > 4 else key   # 'AARTI KATKE- BULK' and '"AARTI KATKE"' are the same person
 
 
 def _visible_salesman_names(db, user):

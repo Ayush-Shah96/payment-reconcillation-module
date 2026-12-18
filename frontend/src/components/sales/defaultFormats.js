@@ -60,8 +60,8 @@ Our offer is valid {{VALIDITY}} / Subject to stocks remaining unsold.
 We are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST, Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
-Delivery : {{DELIVERY}}
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST), Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
+Delivery : {{ITEM_DELIVERY}}
 Quantity : {{ITEM_QTY_TBD}}
 Payment Terms : {{PAYMENT_TERMS}}
 
@@ -86,22 +86,22 @@ Our offer is valid only {{VALIDITY}} / Our below offer is strictly subject to fi
 Please find our offer as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% GST (9% CGST & 9% SGST){{IF:LOCATION_FROM,LOCATION_TO}}, Delivered from {{LOCATION_FROM}} to {{LOCATION_TO}}{{/IF}}{{IF:LOCATION_FROM,!LOCATION_TO}}, Ex {{LOCATION_FROM}}{{/IF}}{{IF:LOCATION_TO,!LOCATION_FROM}}, Delivered to {{LOCATION_TO}}{{/IF}}
-Quantity : {{ITEM_QTY}}
-Delivery : {{DELIVERY}}
-Payment Terms : {{PAYMENT_TERMS}}
-
-{{/EACH_ITEM}}{{NOTES}}
-${REVERT}
-
-*Remarks : Material to be lifted strictly within 04 days from the date of your confirmation OR after that it will be the seller’s option to give the balance quantity or not.${SIGN}`,
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST){{IF:ITEM_FROM,LOCATION_TO}}, Delivered from {{ITEM_FROM}} to {{LOCATION_TO}}{{/IF}}{{IF:ITEM_FROM,!LOCATION_TO}}, Ex {{ITEM_FROM}}{{/IF}}{{IF:LOCATION_TO,!ITEM_FROM}}, Delivered to {{LOCATION_TO}}{{/IF}}
+{{IF:ITEM_QTY}}Quantity : {{ITEM_QTY}}
+{{/IF}}Delivery : {{ITEM_DELIVERY}}
+------------------------------------------------------------------------------------------------------------------------
+{{/EACH_ITEM}}{{IF:!ANY_QTY}}Quantity : QTY TO BE DISCUSSED - AS PER MUTUAL UNDERSTANDING
+{{/IF}}[storage period for all above product is up to 60 days after that seller's option to cancel the order but if we decided to extend delivery period you have to lift]
+{{NOTES}}
+Payment : {{PAYMENT_TERMS}}
+${REVERT}`,
   },
   {
     key: 'cipla', name: 'Tabular', kind: 'offer', sort: 4, builtin: true, active: true,
-    hint: 'Rate table per litre (bulk tanker)',
+    hint: 'Rate table per litre (bulk tanker). Type rate and freight per KG; they are converted to litres by density',
     subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED BASIS',
     columns: ['tanker', 'qty_req', 'location', 'basic_ltr', 'freight_ltr', 'delivered_ltr'],
-    caption: '{{PRODUCTS}}{{IF:LOCATIONS}} ( {{LOCATIONS}} ){{/IF}} ; Specific Gravity :{{INPUT:Specific gravity=0.78}}\nApproved Mfg : {{INPUT:Approved Mfg=TAIWAN}}',
+    caption: '{{PRODUCTS}}{{IF:LOCATIONS}} ( {{LOCATIONS}} ){{/IF}} ; Specific Gravity : {{SPECIFIC_GRAVITY}}\nApproved Mfg : {{INPUT:Approved Mfg=TAIWAN}}',
     delivery: '( As per mutual understanding )',
     payment: '90 DAYS',
     body: `Dear {{CONTACT}},

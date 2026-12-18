@@ -11,7 +11,7 @@ import {
 } from './dayReport';
 
 /* Step 1: the day's updates (and Confirm and save). Step 2: the draft email to the team lead. */
-export default function ReviewDay({ offers, me, serverLead, today, scorecard, target, companyAverage, onConfirmed, onClose, onError, onOpenTargets }) {
+export default function ReviewDay({ offers, me, serverLead, today, scorecard, target, companyAverage, onConfirmed, onClose, onError, onOpenTargets, onEdited }) {
   const [step, setStep] = useState('day');
   const [busy, setBusy] = useState(false);
   const [, setDownloaded] = useState(false);
@@ -31,13 +31,27 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
   }, []);
   const todayIso = today || todayIsoLocal();
   const rows = reportRows(offers).filter((r) => r.status === 'Sold');
+  const cleanLine = (l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: l.notes || '' });
+  /* Edit a sold line right here: product, MT, rate or base freight. Saved when you leave the box. */
+  async function saveCell(r, key, raw) {
+    const value = String(raw).trim();
+    const o = offers.find((x) => x.id === r.offerId);
+    if (!o || String(r[key] ?? '') === value) return;
+    if ((key === 'qty' || key === 'rate') && value !== '' && !(Number(value) >= 0)) { onError(`${key === 'qty' ? 'MT' : '₹/kg'} must be a number.`); return; }
+    setBusy(true);
+    try {
+      const lines = o.lines.map((l, i) => cleanLine(i === r.lineIndex ? { ...l, [key]: value } : l));
+      await salesApi('/entries', { method: 'POST', body: { customer_id: o.customer_id, offered: true, lines, note: '' } });
+      await (onEdited ? onEdited() : Promise.resolve());
+    } catch (e) { onError(e.message); } finally { setBusy(false); }
+  }
   const sentRows = offersSentRows(offers);
   const totals = reportTotals(offers);
   const phone = isPhone();
 
   const blanks = offers.filter((o) => o.sold).flatMap((o) => o.lines.map((l) => ({
     who: shortName(o.customer),
-    missing: ['product', 'qty', 'rate', 'deliver', 'pay', 'freight'].filter((k) => l[k] === null || l[k] === '' || l[k] === undefined),
+    missing: ['product', 'qty', 'rate'].filter((k) => l[k] === null || l[k] === '' || l[k] === undefined),
   }))).filter((x) => x.missing.length);
 
   const set = (k, v) => {
@@ -94,7 +108,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     return (
       <Modal title="Review day" onClose={onClose} width="max-w-6xl">
         <p className="mb-3 text-sm text-[#4c5a71]">
-          <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b>.
+          <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b> (total price = ₹/kg + freight, × MT). Click a product, MT, ₹/kg, freight or dispatch to edit it here; the total and value update.
         </p>
         {blanks.length > 0 && (
           <p role="alert" className="mb-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">
@@ -102,18 +116,26 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
           </p>
         )}
         <div className="max-h-[55vh] overflow-auto rounded-[10px] border border-[#e4e9f1]">
-          <table className="w-full min-w-[820px] text-left text-sm">
+          <table className="w-full min-w-[960px] text-left text-sm">
             <thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
               <tr>{COLUMNS.map((c) => <th key={c.key} className={`px-3 py-2 ${c.num ? 'text-right' : '!text-left'}`}>{c.label}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-[#f0f2f6]">
               {rows.map((r) => (
                 <tr key={r.id}>
-                  {COLUMNS.map((c) => (
-                    <td key={c.key} className={`px-3 py-2 ${c.num ? 'text-right tabular-nums' : ''} ${c.key === 'date' ? 'whitespace-nowrap' : ''} ${c.key === 'status' && r.status === 'Sold' ? 'text-[#1f8a5b]' : ''}`}>
-                      {r.missing.includes(c.key) ? <span className="text-[#c0392b]">blank</span> : r[c.key]}
-                    </td>
-                  ))}
+                  {COLUMNS.map((c) => {
+                    const editable = ['product', 'qty', 'rate', 'freight', 'deliver'].includes(c.key);
+                    return (
+                      <td key={c.key} className={`px-3 py-1.5 ${c.num ? 'text-right tabular-nums' : ''} ${c.key === 'date' ? 'whitespace-nowrap' : ''} ${c.key === 'status' ? 'text-[#1f8a5b]' : ''} ${c.key === 'value' ? 'font-semibold' : ''}`}>
+                        {editable ? (
+                          <input key={`${r.id}-${c.key}-${r[c.key]}`} defaultValue={r[c.key]} disabled={busy} inputMode={c.key === 'product' || c.key === 'deliver' ? 'text' : 'decimal'}
+                            aria-label={`${c.label} for ${r.customer}`} placeholder={r.missing.includes(c.key) ? 'blank' : c.key === 'freight' ? 'E / ₹' : ''}
+                            onBlur={(e) => saveCell(r, c.key, e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                            className={`w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-sm hover:border-[#d8dde8] focus:border-[#315bd6] focus:bg-white focus:outline-none ${c.num ? 'text-right' : ''} ${r.missing.includes(c.key) ? 'bg-[#fdf1f1] placeholder:text-[#c0392b]' : ''} ${c.key === 'product' ? 'min-w-[140px]' : c.key === 'deliver' ? 'min-w-[100px]' : c.key === 'freight' ? 'min-w-[70px]' : 'min-w-[60px]'}`} />
+                        ) : (r[c.key] === '' ? '' : r[c.key])}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))}
               {!rows.length && <tr><td colSpan={COLUMNS.length} className="px-3 py-8 text-center text-[#77839a]">No sales recorded today yet.</td></tr>}

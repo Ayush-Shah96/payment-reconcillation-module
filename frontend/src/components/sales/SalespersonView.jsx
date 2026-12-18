@@ -62,12 +62,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     return () => clearTimeout(draftTimer.current);
   }, [drafts]);
 
-  // Restored draft: open the first unsaved editor.
-  useEffect(() => {
-    const first = Object.keys(data.draft || {})[0];
-    if (first && !editing) setEditing(first);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // A saved draft is kept, but the Sold box opens only when Sold is pressed.
 
   useEffect(() => {
     function onKey(e) {
@@ -159,6 +154,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     setEditing(null);
   }
 
+  const editCustomer = editing ? data.customers.find((c) => c.id === editing) : null;
   const yday = data.offered_yesterday || { date: null, rows: [] };
   const isCrossed = (r) => (r.customer_id in yCrossed ? yCrossed[r.customer_id] : r.crossed);
   async function toggleCross(r) {
@@ -224,7 +220,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                 <th className="px-3 py-2 !text-left">Customer</th>
                 <th className="px-3 py-2 text-right">Last offer (days ago)</th>
                 <th className="px-3 py-2 text-center">Email</th>
-                <th className="px-3 py-2 text-center">Offered</th>
                 <th className="px-3 py-2 text-center">Sold</th>
                 <th className="px-3 py-2 text-center">Details</th>
               </tr>
@@ -250,11 +245,11 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     savingEditor={busyId === c.id} />
                 );
               })}
-              {!customers.length && <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-[#77839a]">No customers match.</td></tr>}
+              {!customers.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-[#77839a]">No customers match.</td></tr>}
             </tbody>
           </table>
         </div>
-        <p className="text-xs text-[#77839a]">Rows in light red have no offer within the limit ({rules.offer_days} days; stars {rules.offer_days_star} days). Offering today clears the red. Ctrl + Z undoes the last tick.</p>
+        <p className="text-xs text-[#77839a]">Blue ✓ = offered today, green ✓ = sold, red = not offered yet, white = not active in the Customer Master. Offer limit: {rules.offer_days} days (stars {rules.offer_days_star}). Ctrl + Z undoes the last tick.</p>
 
         </div>
         <div className="flex flex-col gap-4 lg:sticky lg:top-4">
@@ -297,8 +292,16 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       {showIntro && <InstructionsDialog onClose={() => dismissIntro(false)} onPermanent={() => dismissIntro(true)} />}
       {showMyFormats && <MyFormats formats={formats} onClose={() => setShowMyFormats(false)} onError={onError} notify={notify} reload={reload} />}
       {showReview && <ReviewDay offers={todayOffers} me={data.me} serverLead={data.report_lead} today={data.today} scorecard={data.scorecard} target={data.target} companyAverage={data.company_average}
-        onClose={() => setShowReview(false)} onError={onError} onOpenTargets={() => setShowTarget(true)}
+        onClose={() => setShowReview(false)} onError={onError} onEdited={() => reload()} onOpenTargets={() => setShowTarget(true)}
         onConfirmed={() => { setShowReview(false); notify('Today is saved. Thank you.'); reload(); }} />}
+      {editCustomer && (
+        <Modal title={`Sold · ${shortName(editCustomer.name)}`} onClose={() => setEditing(null)} width="max-w-[760px]">
+          <EntryEditor customerName={editCustomer.name} lines={drafts[editCustomer.id]?.lines || [emptyLine()]} note="" products={data.products} busy={busyId === editCustomer.id}
+            onChange={({ lines }) => setDrafts((d) => ({ ...d, [editCustomer.id]: { lines } }))}
+            onSave={() => saveEntry(editCustomer, drafts[editCustomer.id]?.lines || [emptyLine()])}
+            onCancel={() => cancelEditor(editCustomer)} />
+        </Modal>
+      )}
       {mailCustomer && (
         <EmailOffer customer={mailCustomer} offer={offerOf[mailCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setMailFor(null)} onError={onError}
@@ -332,18 +335,14 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
   const sold = !!entry?.sold;
   return (
     <>
-      <tr id={`cust-${c.id}`} className={`align-middle ${entry ? 'bg-[#f0faf4]' : isRed ? 'bg-[#fdf1f1]' : ''}`}>
+      <tr id={`cust-${c.id}`} className={`align-middle ${entry ? 'bg-[#e3f5ea]' : c.active === false ? 'bg-white' : 'bg-[#fdeaea]'}`}>
         <td className="px-3 py-2">
-          <div className="font-medium text-[#1b2943]">{entry && <span className="mr-1 font-bold text-[#1f8a5b]" title="Offered today">✓</span>}{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
+          <div className="font-medium text-[#1b2943]">{entry && <span className={`mr-1 font-bold ${entry.sold ? 'text-[#1f8a5b]' : 'text-[#315bd6]'}`} title={entry.sold ? 'Sold today' : 'Offered today'}>✓</span>}{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
           {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c.days_offer)}{c.last_offer && c.days_offer !== null && c.days_offer > 0 && <div className="text-xs text-[#9aa5b5]">{shortDate(c.last_offer)}</div>}</td>
         <td className="px-3 py-2 text-center">
           <button className={`rounded-[9px] border px-2 py-1 text-sm ${!c.email_to ? 'opacity-60' : ''}`} onClick={onEmail} aria-label={`Email offer to ${c.name}`} title="Email offer (O)">✉</button>
-        </td>
-        <td className="px-3 py-2 text-center">
-          <input type="checkbox" aria-label={`Offered ${c.name}`} className="h-4 w-4" checked={!!entry} disabled={busy}
-            onChange={(e) => onOffered(e.target.checked)} />
           {entry && (
             <div className="mt-1 flex flex-col items-center gap-1">
               <select aria-label={`Type of deal for ${c.name}`} value={entry.quote?.deal_type || ''} onChange={(e) => e.target.value && onDeal(e.target.value)}
@@ -363,16 +362,6 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
         </td>
         <td className="px-3 py-2 text-center"><button onClick={onDetails} className="rounded-[9px] border px-2 py-1 text-xs border-[#e2e8f0]">Details</button></td>
       </tr>
-      {editing && (
-        <tr>
-          <td colSpan={6} className="px-3 pb-3">
-            <EntryEditor customerName={c.name} lines={draftLines || [emptyLine()]} note="" products={products} busy={savingEditor}
-              onChange={({ lines }) => onEditorChange(lines)}
-              onSave={() => onSave(draftLines || [emptyLine()])}
-              onCancel={onCancel} />
-          </td>
-        </tr>
-      )}
     </>
   );
 }

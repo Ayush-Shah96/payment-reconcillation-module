@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from apps.legacy_api.common import (_require_user, get_db, _rows, _one, _num, _iso, _customer, _customer_payload,
-                                    _customer_scope_sql, _customer_visible, _visible_salesman_names)
+                                    _customer_scope_sql, _customer_visible, _visible_salesman_names, _salesman_identity_key as _salesman_key)
 from apps.reconciliation.store import TABLE, table_exists
 from config.tab_access import TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 
@@ -43,7 +43,8 @@ def _receipt_scope(db, user):
         return "TRUE", {}
     if not names:
         return "FALSE", {}
-    return "lower(COALESCE(r.salesman,'')) = ANY(:names)", {"names": [n.lower() for n in names]}
+    key = "regexp_replace(regexp_replace(lower(COALESCE(r.salesman,'')),'[^a-z0-9]+','','g'),'(.)bulk$','\\1')"
+    return f"{key} = ANY(:names)", {"names": sorted({_salesman_key(n) for n in names} - {""})}
 
 
 def _stage(row) -> str:

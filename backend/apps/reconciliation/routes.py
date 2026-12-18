@@ -62,18 +62,27 @@ def _visible_salesman_names(user):
     return sorted({str(user.get(k) or "").strip() for k in ("name", "alias", "username")} - {""})
 
 
+def _skey(value) -> str:
+    """Same person whatever the quotes, spaces, dashes or the word BULK: '"AARTI KATKE"' == 'AARTI KATKE- BULK'."""
+    key = re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+    return key[:-4] if key.endswith("bulk") and len(key) > 4 else key
+
+
+_SKEY_SQL = "regexp_replace(regexp_replace(lower(COALESCE(r.salesman,'')),'[^a-z0-9]+','','g'),'(.)bulk$','\\1')"
+
+
 def _scope(names):
     """SQL limiting receipts to the salesmen this login can see. None means everything."""
     if names is None:
         return "TRUE", {}
     if not names:
         return "FALSE", {}
-    return "lower(COALESCE(r.salesman,'')) = ANY(:names)", {"names": [n.lower() for n in names]}
+    return f"{_SKEY_SQL} = ANY(:names)", {"names": sorted({_skey(n) for n in names} - {""})}
 
 
 def _assert_scope(user, salesman):
     names = _visible_salesman_names(user)
-    if names is not None and not (salesman and salesman.lower() in [n.lower() for n in names]):
+    if names is not None and not (salesman and _skey(salesman) in {_skey(n) for n in names}):
         raise HTTPException(403, "This receipt belongs to a salesman outside your scope.")
 
 

@@ -2,7 +2,7 @@
    {{TOKENS}} are replaced; {{EACH_ITEM}}...{{/EACH_ITEM}} repeats for every product; {{OFFER_TABLE}} becomes a table
    (only formats that have a table use it); [b] [u] [red] [hl] style the text. Typed values are wrapped in marks so the
    preview can highlight them; the downloaded email is clean, as the team's own emails are. */
-import { validityText } from './util';
+import { validityText, densityFor } from './util';
 
 export const OPEN = '\u0001';
 export const CLOSE = '\u0002';
@@ -16,7 +16,7 @@ export const plain = (s) => String(s)
 
 /* The red [bracket] placeholders. Other square brackets in a format are ordinary text. */
 export const PLACEHOLDERS = ['product', 'qty', 'rate', 'payment terms', 'location from', 'location to', 'location', 'tanker size',
-  'rate + freight', 'freight', 'delivery', 'place', 'validity', 'contact', 'PRODUCT', 'PLACE'];
+  'rate + freight', 'freight', 'delivery', 'place', 'validity', 'contact', 'density', 'PRODUCT', 'PLACE'];
 export const PLACEHOLDER_SOURCE = `\\[(?:${PLACEHOLDERS.map((p) => p.replace(/[+]/g, '\\+')).join('|')})\\]`;
 
 export const TOKEN_HELP = [
@@ -29,7 +29,8 @@ export const TOKEN_HELP = [
   ['{{OFFER_TABLE}}', 'A table (columns chosen below)'], ['{{NOTES}}', 'Extra note typed by the salesperson'],
   ['{{EACH_ITEM}}', 'Start of a block repeated per product'], ['{{/EACH_ITEM}}', 'End of that block'],
   ['{{ITEM}}', 'Product (with its note)'], ['{{ITEM_RATE}}', 'Rate'], ['{{ITEM_QTY}}', 'Quantity'], ['{{ITEM_QTY_FULL}}', 'Quantity / To be discussed / As per mutual understanding'],
-  ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_NOTE}}', 'Note on the product'],
+  ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
+  ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{ITEM_NOTE}}', 'Note on the product'],
   ['{{INPUT:Label=default}}', 'A box for the salesperson'],
   ['{{REASON}}', 'Withdrawal reason'], ['{{OFFERED_AT}}', 'When the offer was sent'],
   ['{{SALESPERSON}}', 'Salesperson name'], ['{{DATE}}', 'Today'], ['{{SIGNATURE}}', 'Signature'],
@@ -66,7 +67,7 @@ export function validityPhrase(validity, todayIso) {
    A line holding an optional token (location, payment terms, delivery, quantity, a box ...) with no value is dropped,
    unless the same line carries something required (product, rate, validity), then only the empty token vanishes. */
 export const OPTIONAL_TOKENS = new Set(['LOCATION_FROM', 'LOCATION_TO', 'LOCATION_FROM_UPPER', 'LOCATION_TO_UPPER', 'LOCATIONS', 'PAYMENT_TERMS', 'DELIVERY',
-  'ITEM_NOTE', 'ITEM_QTY', 'ITEM_QTY_FULL', 'ITEM_QTY_TBD', 'ITEM_FROM']);
+  'ITEM_NOTE', 'ITEM_QTY', 'ITEM_QTY_FULL', 'ITEM_QTY_TBD', 'ITEM_FROM', 'ITEM_DELIVERY', 'SPECIFIC_GRAVITY']);
 const REQUIRED_RE = /\{\{\s*(?:ITEM|ITEM_RATE|PRODUCTS|PRODUCTS_UPPER|CUSTOMER_NAME|CUSTOMER_CODE|SALUTATION|CONTACT|VALIDITY|OFFERED_AT|OFFER_TABLE)\s*\}\}/;
 export const isBlank = (v) => v === undefined || v === null || String(v).replace(/[\u0001\u0002\s]/g, '') === '';
 
@@ -92,6 +93,8 @@ export function dropBlankLines(s, map, inputVal = () => '') {
 const tidy = (s) => String(s || '').replace(/\(\s*\)/g, '').replace(/[ \t]+([,.;])/g, '$1').replace(/Ex-\s*(?=[,.\n]|$)/g, '');
 const OPTIONAL_COLUMNS = new Set(['loc_from', 'loc_ex', 'loc_to', 'location', 'tanker', 'freight_ltr', 'delivered_ltr', 'delivery', 'payment']);
 
+const densityOf = (row) => (num(row.density) !== null && Number(row.density) > 0 ? Number(row.density) : densityFor(row.product));
+
 function cellFor(col, row, c) {
   const { form, format, vPhrase, payText } = c;
   const typed = (v, blank) => (v ? mark(v) : blank);
@@ -108,13 +111,25 @@ function cellFor(col, row, c) {
     case 'tanker': return typed(row.tanker, '');
     case 'qty_req': return row.qty ? mark(`${row.qty} MT`) : 'To Be Discussed - As per mutual Understanding';
     case 'location': return typed(row.location, '');
-    case 'basic_ltr': return row.rate ? mark(`Rs. ${row.rate}/-`) : '[rate]';
-    case 'freight_ltr': return row.freight ? mark(`Rs. ${row.freight}/-`) : '';
+    // Rates and freight are typed per KG; the table shows them per LITRE (x density).
+    case 'basic_ltr': {
+      const d = densityOf(row);
+      if (!row.rate) return '[rate]';
+      return d === null ? '[density]' : mark(`Rs. ${(Math.round((Number(row.rate) * d + Number.EPSILON) * 100) / 100).toFixed(2)}/-`);
+    }
+    case 'freight_ltr': {
+      const d = densityOf(row);
+      if (!row.freight) return '';
+      return d === null ? '[density]' : mark(`Rs. ${(Math.round((Number(row.freight) * d + Number.EPSILON) * 100) / 100).toFixed(2)}/-`);
+    }
     case 'delivered_ltr': {
+      const d = densityOf(row);
       const a = num(row.rate); const b = num(row.freight);
       if (a === null || b === null) return '';
+      if (d === null) return '[density]';
       const where = row.city || row.location;
-      return mark(`Rs. ${(a + b).toFixed(2)}/- Delivered${where ? ` to ${where}` : ''}${fromOf ? ` from ${fromOf}` : ''}`);
+      const r2 = (x) => Math.round((x + Number.EPSILON) * 100) / 100;   // add the two printed figures so the table always adds up
+      return mark(`Rs. ${(r2(a * d) + r2(b * d)).toFixed(2)}/- Delivered${where ? ` to ${where}` : ''}${fromOf ? ` from ${fromOf}` : ''}`);
     }
     default: return '';
   }
@@ -149,6 +164,12 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
     PRODUCTS_UPPER: names.length ? up(names.join(' / ')) : '[PRODUCT]',
     LOCATION_FROM: froms.length ? froms.map(mark).join(' / ') : '',
     LOCATION_TO: loc(form.deliverTo, ''),
+    ANY_QTY: list.some((i) => i.qty) ? '1' : '',
+    SPECIFIC_GRAVITY: (() => {
+      const per = uniq(list.map((i) => i.product)).map((n) => [n, densityOf(list.find((i) => i.product === n))]).filter(([, d]) => d !== null);
+      if (!per.length) return '';
+      return per.every(([, d]) => d === per[0][1]) ? mark(per[0][1]) : per.map(([n, d]) => `${n} ${mark(d)}`).join(' / ');
+    })(),
     LOCATION_FROM_UPPER: froms.length ? up(froms.join(' / ')) : '',
     LOCATION_TO_UPPER: form.deliverTo ? up(form.deliverTo) : '',
     LOCATIONS: locs.length ? locs.map(mark).join(', ') : '',
@@ -192,6 +213,12 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
       ITEM_QTY_FULL: q ? `${q} / To be discussed / As Per Mutual understanding` : '',
       ITEM_QTY_TBD: q ? `${q} - To be discussed` : '',
       ITEM_FROM: (r.from || form.deliver) ? mark(r.from || form.deliver) : '',
+      ITEM_DELIVERY: (() => {
+        if (r.delivery) return mark(r.delivery);
+        if (form.delivery) return mark(form.delivery);
+        const f = r.from || form.deliver;                    // the format's default delivery text, with THIS product's dispatch point
+        return tidy(tpl(format.delivery, { ...global, LOCATION_FROM: f ? mark(f) : '', LOCATION_FROM_UPPER: f ? up(f) : '' })).trim();
+      })(),
     };
     const map = { ...global, ...row };
     return simple(dropBlankLines(applyIf(block, map, inVal), map, inVal), map);

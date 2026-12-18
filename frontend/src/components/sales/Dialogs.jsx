@@ -37,8 +37,8 @@ export function Modal({ title, onClose, children, width = 'max-w-xl', full = fal
     );
   }
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
+    <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`my-auto w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
           <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-[#77839a] hover:bg-[#f1f2f5]">×</button>

@@ -70,12 +70,28 @@ export function lineValue(qty, rate) {
   return (Number(qty) * 1000 * Number(rate)) / 1e7;
 }
 
+/* Densities (kg per litre): the salesman types rates and freight per KG, the Tabular format shows them per LITRE. */
+export const DENSITIES = [
+  { name: 'Methanol', value: 0.785, match: /methanol|methyl\s*alcohol/i },
+  { name: 'Acetone', value: 0.78, match: /acetone/i },
+  { name: 'IPA', value: 0.79, match: /\bipa\b|isopropyl|iso\s*propyl/i },
+  { name: 'Toluene', value: 0.867, match: /toluene/i },
+  { name: 'NBA', value: 0.81, match: /\bnba\b|n[-\s]*butyl\s*alcohol|n[-\s]*butanol/i },
+];
+export const densityFor = (product) => DENSITIES.find((d) => d.match.test(String(product || '')))?.value ?? null;
+
 export function payFrom(text) {
   const v = String(text || '').trim();
   if (!v) return '';
   if (/^a$/i.test(v)) return 'Advance';
   if (/^l$/i.test(v)) return 'LC';
   if (/^\d+$/.test(v)) return `${v} days`;
+  const al = v.match(/^([al])\s*[-–]\s*(\d{1,3})$/i);            // A-30 -> Advance - 30 days, L-90 -> LC - 90 days
+  if (al) return `${al[1].toUpperCase() === 'A' ? 'Advance' : 'LC'} - ${al[2]} days`;
+  const c = v.match(/^c\s*[-–]?\s*(\d{1,3})?$/i);            // C-30 -> Credit - 30 days (loan type)
+  if (c) return c[1] ? `Credit - ${c[1]} days` : 'Credit';
+  const i = v.match(/^immediate\s*[-–]\s*(\d{1,3})$/i);       // Immediate-3 -> Immediate - 3 days
+  if (i) return `Immediate - ${i[1]} days`;
   return v;
 }
 

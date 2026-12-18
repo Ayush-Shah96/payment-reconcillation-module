@@ -8,7 +8,7 @@ import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { inputFields, markedToHtml } from './offerFormats';
 import { COLUMN_LABELS } from './defaultFormats';
 import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, copyRich, markedToHtml as emailHtml } from './email';
-import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal } from './util';
+import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal, densityFor } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
 function loadValidity() {
@@ -29,7 +29,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const seed = savedLines.length ? savedLines : [{}];
   const [step, setStep] = useState('form');
   const [form, setForm] = useState({
-    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '' })),
+    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
     extra: {},
     deliverTo: '',
     deliver: seed[0]?.deliver || customer.deliver_from || '',
@@ -58,7 +58,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const [copied, setCopied] = useState('');
 
   const setItem = (i, k, v) => setForm((f) => ({ ...f, items: f.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
-  const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '' }] }));
+  const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' }] }));
   const removeItem = (i) => setForm((f) => ({ ...f, items: f.items.filter((_, j) => j !== i) }));
   const saveValidity = (v) => { setValidity(v); try { localStorage.setItem(VALID_KEY, JSON.stringify(v)); } catch { /* private mode */ } };
 
@@ -136,8 +136,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   if (step === 'form') {
     const ci = `${inputCls} !min-h-[30px] !py-1`;          // compact inputs and labels so the whole form fits without scrolling
     const lc = `${labelCls} !mb-1.5`;
-    const perProductFrom = usesToken('ITEM_FROM');          // BT order: dispatch point is asked on each product row
-    const extraRow = uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
+    const perProductFrom = usesToken('ITEM_FROM') || form.items.length > 1;   // several products are usually dispatched from different places, so each row asks for its own
+    const extraRow = uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || usesToken('ITEM_DELIVERY') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
     return (
       <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
         <div className="mb-2.5 rounded-lg border border-[#cfd9ee] bg-[#f6f9ff] px-3 py-2">
@@ -191,7 +191,9 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             {uses('tanker') && <label className={`${lc} sm:col-span-2`}>Tanker size<input className={ci} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
             {uses('location') && <label className={`${lc} sm:col-span-3`}>Location (depot code)<input className={ci} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
             {uses('delivered_ltr') && <label className={`${lc} sm:col-span-3`}>Delivered to (city)<input className={ci} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
-            {uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight per ltr (Rs)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
+            {uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight (₹/kg)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
+            {(uses('basic_ltr') || uses('delivered_ltr') || uses('freight_ltr')) && <label className={`${lc} sm:col-span-2`}>Density (kg/ltr)<input className={ci} inputMode="decimal" value={it.density} onChange={(e) => setItem(i, 'density', e.target.value)} placeholder={densityFor(it.product) ?? 'needed'} title="Rate and freight are typed per KG and shown per litre (× density)" /></label>}
+            {usesToken('ITEM_DELIVERY') && <label className={`${lc} col-span-2 sm:col-span-5`}>Delivery (this product)<input className={ci} value={it.delivery} onChange={(e) => setItem(i, 'delivery', e.target.value)} placeholder={form.delivery || String(format?.delivery || '').replace(/\{\{[^}]*\}\}/g, '').replace(/\(\s*\)/g, '').trim() || 'blank = format default'} /></label>}
             {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && (
               <label className={`${lc} col-span-2 ${i > 0 ? 'sm:col-span-11' : 'sm:col-span-12'}`}>Note on this product (optional)<input className={ci} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>
             )}
@@ -214,7 +216,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             <div className={`${lc} sm:col-span-2`}>Payment terms
               <PayInput value={form.pay} onChange={(v) => setForm((f) => ({ ...f, pay: v }))} />
             </div>
-            <label className={lc}>Delivery (blank = format default)<input className={ci} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
+            <label className={lc}>Delivery (all products)<input className={ci} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
             {extraFields.map((x) => (
               <label key={x.label} className={lc}>{x.label}
                 <input className={ci} value={form.extra[x.label] ?? ''} placeholder={x.def} onChange={(e) => setForm({ ...form, extra: { ...form.extra, [x.label]: e.target.value } })} />
