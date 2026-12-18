@@ -24,7 +24,7 @@ export default function BankStatementUpload() {
     const fileRef = useRef(null);
     const canUpload = useCanUpload();
     const [uploading, setUploading] = useState(false);
-    const [period, setPeriod] = useState({ start: '', end: '' });
+    const [statementDate, setStatementDate] = useState('');
     const [report, setReport] = useState(null);
     const [downloading, setDownloading] = useState(false);
     const [error, setError] = useState('');
@@ -46,8 +46,8 @@ export default function BankStatementUpload() {
     async function upload(event) {
         const files = Array.from(event.target.files || []);
         if (!files.length) return;
-        if (period.start && period.end && period.start > period.end) {
-            setError('The "from" date is after the "to" date.');
+        if (!statementDate) {
+            setError('Choose the statement date first. Only transactions of that one date are taken from the files.');
             event.target.value = '';
             return;
         }
@@ -55,8 +55,9 @@ export default function BankStatementUpload() {
         try {
             const fd = new FormData();
             files.forEach(file => fd.append('files', file));
-            if (period.start) fd.append('start', period.start);
-            if (period.end) fd.append('end', period.end);
+            // One day only: the files may also hold the next day's lines (morning / afternoon / evening uploads); those are left out.
+            fd.append('start', statementDate);
+            fd.append('end', statementDate);
             const res = await apiFetch('/api/reconciliation/upload/statements', { method: 'POST', body: fd });
             if (!res.ok) throw await errorOf(res, 'Upload failed');
             setReport((await res.json()).summary);
@@ -125,14 +126,14 @@ export default function BankStatementUpload() {
         <h3 className="font-semibold text-[13px] text-gray-900 mb-1">Bank Statements</h3>
         <p className="text-[12px] text-gray-500 mb-4">Select all the bank statements together - several files at once are fine (.xlsx / .xls; .csv and ZIP also work) for YES, Kotak, RBL, ICICI and HSBC. The bank is identified from the contents, never from the file name. Every line is kept for Reconciliation → Bank Statement; debits and transfers between our own accounts are filtered out, and the remaining credits go to the salesmen (Payments → Bank receipts) and to the administrators' consolidated Excel.</p>
         <fieldset className="mb-3 flex flex-wrap items-end gap-3 border-0 p-0">
-          <legend className="mb-1 text-[11px] font-semibold text-gray-700">Transaction dates to take from these statements</legend>
-          {[['start', 'From'], ['end', 'To']].map(([key, label]) => <label key={key} className="flex flex-col text-[10px] text-gray-500">{label}
-            <input type="date" value={period[key]} onChange={e => setPeriod(p => ({ ...p, [key]: e.target.value }))} className="rounded-lg border border-[#d8d5cc] px-2 py-1.5 text-[12px] text-gray-800" /></label>)}
-          <span className="pb-2 text-[11px] text-gray-500">{period.start || period.end ? 'Only these dates are imported; the Bank Statement and closing balance show them.' : 'Leave empty to take every date in the files.'}</span>
+          <legend className="mb-1 text-[11px] font-semibold text-gray-700">Statement date (one day)</legend>
+          <label className="flex flex-col text-[10px] text-gray-500">Date
+            <input type="date" required value={statementDate} onChange={e => setStatementDate(e.target.value)} className="rounded-lg border border-[#d8d5cc] px-2 py-1.5 text-[12px] text-gray-800" /></label>
+          <span className="pb-2 text-[11px] text-gray-500">{statementDate ? 'Only this date is imported. Lines of other dates in the same files are left out, so you can upload again later the same day.' : 'Choose the date first, then upload all the bank files together.'}</span>
         </fieldset>
         {canUpload ? <>
         <input ref={fileRef} type="file" multiple accept=".zip,.csv,.xls,.xlsx,.xlsm" onChange={upload} className="hidden" id="bank-statement-upload" />
-        <label htmlFor="bank-statement-upload" className={`${button} ${uploading ? 'opacity-60 pointer-events-none' : ''}`}>
+        <label htmlFor="bank-statement-upload" className={`${button} ${uploading || !statementDate ? 'opacity-60 pointer-events-none' : ''}`} aria-disabled={!statementDate}>
           {uploading ? 'Reading statements…' : 'Upload bank statements (the 5 Excel files, or a ZIP)'}
         </label></> : <p className="text-[12px] text-gray-500">Bank statements are uploaded by administrators. You can see what was uploaded below.</p>}
         {error && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
@@ -145,7 +146,7 @@ export default function BankStatementUpload() {
             <li><strong>Invoice:</strong> {report.matchedToInvoice} have a unique evidence-backed invoice suggestion (invoice number, exact amount / invoice run or TDS-adjusted match); {report.customerOnly} are customer-only and need Sales review.</li>
             {report.customerInvoiceConflicts > 0 && <li className="text-amber-800 list-none">{report.customerInvoiceConflicts} credit(s) had a mismatch between the remitter name and the customer owning an invoice reference. These remain unmatched for administrator review.</li>}
             <li>{report.imported} credits imported, {report.alreadyPresent} already present.</li>
-            {(report.period?.start || report.period?.end) && <li><strong>Dates:</strong> {report.period.start || 'start'} to {report.period.end || 'end'} only; {report.outsidePeriod} transaction line{report.outsidePeriod === 1 ? '' : 's'} outside these dates left out.</li>}
+            {(report.period?.start || report.period?.end) && <li><strong>Date:</strong> {report.period.start === report.period.end ? report.period.start : `${report.period.start || 'start'} to ${report.period.end || 'end'}`} only; {report.outsidePeriod} transaction line{report.outsidePeriod === 1 ? '' : 's'} outside these dates left out.</li>}
             {!report.invoicesAvailable && <li className="text-amber-800 list-none">The system has no open invoices yet, so credits cannot be matched to invoices. Upload them in the Outstanding Invoices tab.</li>}
             {!report.rulesConfigured && <li className="text-amber-800 list-none">No exclusion rules are set yet, so loan drawdowns and partner funding are still counted (internal transfers are caught by UTR only). Add your patterns below.</li>}
           </ol>

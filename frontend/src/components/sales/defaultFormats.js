@@ -5,7 +5,10 @@
    Tokens:     {{CUSTOMER_NAME}} {{SALUTATION}} {{CONTACT}} {{PRODUCTS}} {{PRODUCTS_UPPER}} {{LOCATION_FROM}} {{LOCATION_TO}} {{LOCATIONS}}
                {{PAYMENT_TERMS}} {{DELIVERY}} {{VALIDITY}} {{OFFER_TABLE}} {{NOTES}} {{SIGNATURE}} ...
    Repeated per product:  {{EACH_ITEM}} ... {{/EACH_ITEM}} using {{ITEM}} {{ITEM_RATE}} {{ITEM_QTY}} {{ITEM_FROM}} ...
-   Box the salesperson fills in:  {{INPUT:Label=default}} */
+   Box the salesperson fills in:  {{INPUT:Label=default}}
+   Optional part, kept only when its value was given:  {{IF:LOCATION_TO}} to {{LOCATION_TO}}{{/IF}}
+     several conditions: {{IF:A,B}} needs both; {{IF:A,!B}} needs A and no B.
+   A line whose optional value (location, payment terms, delivery, quantity, a box ...) was left empty is left out of the email. */
 export const COLUMN_LABELS = {
   item: 'Item', qty: 'Quantity', rate: 'Rate (Rs/Kg)', loc_from: 'Location From', loc_to: 'Location To', loc_ex: 'Ex Location',
   delivery: 'Delivery', payment: 'Payment Terms', validity: 'Validity', tanker: 'Tanker size', qty_req: 'Qty requirement',
@@ -19,7 +22,7 @@ export const BUILTIN_FORMATS = [
   {
     key: 'bt', name: 'BT order', kind: 'offer', sort: 1, builtin: true, active: true,
     hint: 'Bond transfer basis, one block per product (as the Alivus email)',
-    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : EX {{LOCATION_FROM_UPPER}} : BOND TRANSFER BASIS',
+    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}}{{IF:LOCATION_FROM}} : EX {{LOCATION_FROM_UPPER}}{{/IF}} : BOND TRANSFER BASIS',
     columns: [], caption: '',
     delivery: 'From our incoming vessel ( As per mutual understanding )',
     payment: 'Licence to be submitted/Duty to pay at the time of clearance & balance within sharp 90 days from the date of BT',
@@ -30,7 +33,7 @@ Our offer is valid {{VALIDITY}} / Our below offer is strictly subject to final r
 As required by you, we are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* CIF on B/T basis against your advance licence, Ex-{{ITEM_FROM}}, Including survey, clearance, storage for 60 days, wharfage, supervision of cargo handling Etc.......
+Rate : @Rs.{{ITEM_RATE}}/Kg* CIF on B/T basis against your advance licence{{IF:ITEM_FROM}}, Ex-{{ITEM_FROM}}{{/IF}}, Including survey, clearance, storage for 60 days, wharfage, supervision of cargo handling Etc.......
 Quantity : {{ITEM_QTY_FULL}}
 -----------------------------------------------------------------------------------------------------------------------------------
 {{/EACH_ITEM}}
@@ -46,9 +49,9 @@ ${REVERT}${SIGN}`,
   {
     key: 'delivered', name: 'Delivered', kind: 'offer', sort: 2, builtin: true, active: true,
     hint: 'Delivered to the buyer plant (as the Deccan email)',
-    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED TO {{LOCATION_TO_UPPER}}',
+    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED{{IF:LOCATION_TO}} TO {{LOCATION_TO_UPPER}}{{/IF}}',
     columns: [], caption: '',
-    delivery: 'Delivered to your {{LOCATION_TO}} (from {{LOCATION_FROM}})',
+    delivery: 'Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}{{IF:LOCATION_FROM}} (from {{LOCATION_FROM}}){{/IF}}',
     payment: 'Within 90 Days from the date of dispatch',
     body: `Dear {{SALUTATION}},
 
@@ -57,7 +60,7 @@ Our offer is valid {{VALIDITY}} / Subject to stocks remaining unsold.
 We are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST, Delivered to your {{LOCATION_TO}}
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST, Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
 Delivery : {{DELIVERY}}
 Quantity : {{ITEM_QTY_TBD}}
 Payment Terms : {{PAYMENT_TERMS}}
@@ -72,7 +75,7 @@ Remarks : D.O. will be issued only after receipt of the scan copy of your formal
   {
     key: 'exworks', name: 'Ex Works', kind: 'offer', sort: 3, builtin: true, active: true,
     hint: 'Ex stocks: delivered from one place to another',
-    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : FROM {{LOCATION_FROM_UPPER}} TO {{LOCATION_TO_UPPER}}',
+    subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}}{{IF:LOCATION_FROM}} : FROM {{LOCATION_FROM_UPPER}}{{/IF}}{{IF:LOCATION_TO}} : TO {{LOCATION_TO_UPPER}}{{/IF}}',
     columns: [], caption: '',
     delivery: 'Ready, Ex-Stocks',
     payment: 'IMMEDIATE after the lifting',
@@ -83,7 +86,7 @@ Our offer is valid only {{VALIDITY}} / Our below offer is strictly subject to fi
 Please find our offer as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% GST (9% CGST & 9% SGST), Delivered from {{LOCATION_FROM}} to {{LOCATION_TO}}
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% GST (9% CGST & 9% SGST){{IF:LOCATION_FROM,LOCATION_TO}}, Delivered from {{LOCATION_FROM}} to {{LOCATION_TO}}{{/IF}}{{IF:LOCATION_FROM,!LOCATION_TO}}, Ex {{LOCATION_FROM}}{{/IF}}{{IF:LOCATION_TO,!LOCATION_FROM}}, Delivered to {{LOCATION_TO}}{{/IF}}
 Quantity : {{ITEM_QTY}}
 Delivery : {{DELIVERY}}
 Payment Terms : {{PAYMENT_TERMS}}
@@ -98,7 +101,7 @@ ${REVERT}
     hint: 'Rate table per litre (bulk tanker)',
     subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED BASIS',
     columns: ['tanker', 'qty_req', 'location', 'basic_ltr', 'freight_ltr', 'delivered_ltr'],
-    caption: '{{PRODUCTS}} ( {{LOCATIONS}} ) ; Specific Gravity :{{INPUT:Specific gravity=0.78}}\nApproved Mfg : {{INPUT:Approved Mfg=TAIWAN}}',
+    caption: '{{PRODUCTS}}{{IF:LOCATIONS}} ( {{LOCATIONS}} ){{/IF}} ; Specific Gravity :{{INPUT:Specific gravity=0.78}}\nApproved Mfg : {{INPUT:Approved Mfg=TAIWAN}}',
     delivery: '( As per mutual understanding )',
     payment: '90 DAYS',
     body: `Dear {{CONTACT}},
@@ -132,6 +135,32 @@ NOTE:
    • Delivery : [u]subject to availability of tankers on time[/u]${SIGN}`,
   },
   {
+    key: 'direct', name: 'Direct', kind: 'offer', sort: 5, builtin: true, active: true,
+    hint: 'Direct import offer (CIF, service charges); only what you fill in is shown',
+    subject: '{{CUSTOMER_CODE}} : DIRECT IMPORT OFFER : {{PRODUCTS_UPPER}}{{IF:LOCATION_FROM}} : CIF EX {{LOCATION_FROM_UPPER}}{{/IF}}',
+    columns: [], caption: '', delivery: '', payment: '',
+    body: `Dear {{SALUTATION}},
+
+Below direct import offer is strictly valid {{VALIDITY}} / Below direct import offer is subject to final reconfirmation from our supplier's end / Subject to our supplier's stocks remaining unsold.
+
+As required by you, we are pleased to offer you as under:-
+
+{{EACH_ITEM}}Item : {{ITEM}}
+Rate : {{INPUT:Rate (USD per mt, e.g. USD $ 1360 Per mt CIF Ex-Jnpt)}}
+Shipment : {{INPUT:Shipment (e.g. December-2026 shipment from China)}}
+Payment : {{PAYMENT_TERMS}}
+{{IF:ITEM_QTY}}Quantity : {{ITEM_QTY}}{{/IF}}{{IF:!ITEM_QTY}}Quantity : To be discussed{{/IF}}
+
+{{/EACH_ITEM}}Plus
+
+Our Service charges will be Rs.{{INPUT:Service charges (Rs per kg)=2.50}} per kg plus GST as applicable for arranging indent, survey, clearance, storage for 60 days, wharfage, Supervision of cargo handling etc.... Additional storage over and above 30 days will be charged @ Rs 1/- per kg per month + GST
+{{NOTES}}
+Note: On direct import all the losses to your A/c [All losses means – receipted loss, handling and operational loss during storage].
+Demurrage (If any) will be to our A/c.
+
+Please revert with your interest/order within the validity of the offer.${SIGN}`,
+  },
+  {
     key: 'withdraw', name: 'Offer withdrawn', kind: 'withdraw', sort: 90, builtin: true, active: true,
     hint: 'Sent when an offer is withdrawn',
     subject: '{{CUSTOMER_CODE}} : OFFER WITHDRAWN : {{PRODUCTS_UPPER}}',
@@ -140,7 +169,7 @@ NOTE:
 
 With reference to our offer sent {{OFFERED_AT}} for:
 
-{{EACH_ITEM}}• {{ITEM}} @Rs.{{ITEM_RATE}}/Kg* · {{ITEM_QTY}}
+{{EACH_ITEM}}• {{ITEM}} @Rs.{{ITEM_RATE}}/Kg*{{IF:ITEM_QTY}} · {{ITEM_QTY}}{{/IF}}
 {{/EACH_ITEM}}
 We hereby withdraw the said offer with immediate effect. Please treat it as cancelled; no order against it will be accepted.
 {{REASON}}

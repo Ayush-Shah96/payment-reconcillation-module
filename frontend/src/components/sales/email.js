@@ -152,6 +152,21 @@ export function downloadEml(filename, content) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Copies the email body with its formatting (bold, tables, colours) so it pastes into Outlook as it looks here; plain text where rich copy is not allowed. */
+export async function copyRich({ html, text }) {
+  const doc = `<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${html}</body></html>`;
+  try {
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([doc], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      })]);
+      return true;
+    }
+  } catch { /* fall back to plain text */ }
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
 /* ---- phone links (plain text; phones do not carry bold through these links) ---- */
 export function phoneLinks({ to, cc, subject, text }) {
   const q = (s) => encodeURIComponent(s);

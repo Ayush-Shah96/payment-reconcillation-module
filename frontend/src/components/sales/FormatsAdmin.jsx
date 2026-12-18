@@ -6,7 +6,7 @@ import { Marked } from './EmailOffer';
 import { renderFormat, TOKEN_HELP, blankFields } from './offerFormats';
 import { mergeFormats, COLUMN_LABELS } from './defaultFormats';
 
-const SAMPLE = {
+export const SAMPLE = {
   customer: { name: 'Cipla Ltd' }, user: { name: 'Umang' },
   items: [{ product: 'Acetone', qty: '', rate: '95.16', tanker: '16 MT', location: 'BNG', city: 'Bangalore', freight: '7', from: 'Kandla', note: '' },
     { product: 'Toluene', qty: '100-200', rate: '90', tanker: '10 MT', location: 'KKB-D-7', city: 'Kurkumbh', freight: '5.25', from: 'Hazira', note: 'valid poison licence mandatory' }],
@@ -148,6 +148,21 @@ export function FormatEditor({ format, columns, onClose, onSave }) {
         <button className={btnGhost} onClick={onClose}>Cancel</button>
         <button className={btnPrimary} onClick={() => onSave(f)}>Save format</button>
       </div>
+    </Modal>
+  );
+}
+
+/* Read-only view of a format as the salesperson's email will look, with sample values. */
+export function FormatPreview({ format, onClose }) {
+  const preview = useMemo(() => renderFormat(format, { ...SAMPLE, columns: COLUMN_LABELS, items: SAMPLE.items.map((i) => ({ ...i })) }), [format]);
+  return (
+    <Modal title={`Preview · ${format.name}`} onClose={onClose} width="max-w-3xl">
+      <p className="mb-2 text-xs text-[#77839a]">Sample values. In a real email, anything you leave empty is left out.</p>
+      <div className="max-h-[65vh] overflow-auto rounded-[10px] border border-[#e4e9f1] bg-[#f8f9fb] p-4 text-sm leading-6">
+        <div className="mb-2 border-b border-[#e4e9f1] pb-2"><b>Subject:</b> {preview.subject}</div>
+        <Marked text={preview.body} />
+      </div>
+      <div className="mt-3 flex justify-end"><button className={btnGhost} onClick={onClose}>Close</button></div>
     </Modal>
   );
 }

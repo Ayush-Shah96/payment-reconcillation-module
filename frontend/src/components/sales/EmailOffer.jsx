@@ -7,7 +7,7 @@ import PayInput from './PayInput';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { inputFields, markedToHtml } from './offerFormats';
 import { COLUMN_LABELS } from './defaultFormats';
-import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText } from './email';
+import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, copyRich, markedToHtml as emailHtml } from './email';
 import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
@@ -55,6 +55,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const [editing, setEditing] = useState(false);
   const [emails, setEmails] = useState({ to: customer.email_to || '', cc: customer.email_cc || '' });
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState('');
 
   const setItem = (i, k, v) => setForm((f) => ({ ...f, items: f.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
   const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '' }] }));
@@ -98,6 +99,14 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
+  async function copyEmail(what) {
+    const ok = what === 'subject'
+      ? await copyRich({ html: email.subject.replace(/&/g, '&amp;').replace(/</g, '&lt;'), text: email.subject })
+      : await copyRich({ html: emailHtml(email.marked), text: email.text });
+    setCopied(ok ? what : 'failed');
+    setTimeout(() => setCopied(''), 2000);
+  }
+
   async function saveEmails() {
     setBusy(true);
     try {
@@ -125,106 +134,104 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const links = phoneLinks({ to, cc, subject: email.subject, text: email.text });
 
   if (step === 'form') {
+    const ci = `${inputCls} !min-h-[30px] !py-1`;          // compact inputs and labels so the whole form fits without scrolling
+    const lc = `${labelCls} !mb-1.5`;
+    const perProductFrom = usesToken('ITEM_FROM');          // BT order: dispatch point is asked on each product row
+    const extraRow = uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
     return (
-      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[980px]">
-        <div className="mb-4 rounded-[10px] border border-[#cfd9ee] bg-[#f6f9ff] p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-[#1b2943]">Send to</span>
-            <span className="text-[11px] text-[#77839a]">Saved for this customer, for everyone, when you press Preview email.</span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <label className={labelCls}>To (email IDs, comma separated)
-              <input className={`${inputCls} ${to.trim() ? '' : 'border-[#e0a3a3] bg-[#fff8f8]'}`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
+      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
+        <div className="mb-2.5 rounded-lg border border-[#cfd9ee] bg-[#f6f9ff] px-3 py-2">
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+            <label className={lc}>To (email IDs, comma separated)
+              <input className={`${ci} ${to.trim() ? '' : '!border-[#e0a3a3] !bg-[#fff8f8]'}`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
                 onChange={(e) => setEmails({ ...emails, to: e.target.value })} />
             </label>
-            <label className={labelCls}>CC (you are added automatically)
-              <input className={inputCls} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
+            <label className={lc}>CC (you are added automatically)
+              <input className={ci} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
             </label>
           </div>
-          {!to.trim() && <p className="mt-1 text-xs text-[#a23f3f]">No email ID for this customer yet. Type it here; the draft needs it.</p>}
-          {cc && <p className="mt-1 text-xs text-[#77839a]">Will be copied to: {cc}</p>}
+          <p className="truncate text-[10.5px] leading-4 text-[#77839a]">
+            {!to.trim() && <span className="mr-2 text-[#a23f3f]">No email ID for this customer yet; type it here.</span>}
+            {cc && <>Copy to: {cc}</>} · Saved for this customer when you press Preview.
+          </p>
         </div>
         {!withdraw && (
-          <div className="mb-3">
-            <div className="mb-1 text-sm font-semibold text-[#1b2943]">1 · Choose the email format</div>
-            {!offerFormats.length && <p role="alert" className="mb-2 rounded-[9px] bg-[#fdf1f1] p-3 text-sm text-[#a23f3f]">No offer format is available. Ask an admin to show or add one in Offers &gt; Offer formats.</p>}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Offer format">
+          <div className="mb-2">
+            {!offerFormats.length && <p role="alert" className="mb-2 rounded-[9px] bg-[#fdf1f1] p-2 text-sm text-[#a23f3f]">No offer format is available. Ask an admin to show or add one in Offers &gt; Offer formats.</p>}
+            <div className="flex flex-wrap items-center border-b border-[#e0ddd4]" role="radiogroup" aria-label="Offer format">
               {offerFormats.map((d) => (
-                <button key={d.key} type="button" role="radio" aria-checked={format?.key === d.key}
+                <button key={d.key} type="button" role="radio" aria-checked={format?.key === d.key} title={d.hint}
                   onClick={() => setForm({ ...form, dealType: d.key })}
-                  className={`rounded-[10px] border px-3 py-2 text-left text-sm ${format?.key === d.key ? 'border-[#315bd6] bg-[#eef3ff] text-[#1b3c8c]' : 'border-[#e4e9f1] bg-white text-[#4c5a71]'}`}>
-                  <b>{d.name}</b><div className="text-[11px] opacity-75">{d.hint}</div>
+                  className={`border-b-2 px-3 py-1.5 text-[12px] font-medium transition-colors ${format?.key === d.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+                  {d.name}
                 </button>
               ))}
+              {format?.hint && <span className="ml-auto hidden max-w-[320px] truncate pl-3 text-[10.5px] text-gray-400 md:block" title={format.hint}>{format.hint}</span>}
             </div>
           </div>
         )}
         {withdraw && withdrawFormats.length > 1 && (
-          <label className={`${labelCls} mb-3`}>Withdrawal format
-            <select className={inputCls} value={format?.key || ''} onChange={(e) => setForm({ ...form, wdKey: e.target.value })}>{withdrawFormats.map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}</select>
+          <label className={lc}>Withdrawal format
+            <select className={ci} value={format?.key || ''} onChange={(e) => setForm({ ...form, wdKey: e.target.value })}>{withdrawFormats.map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}</select>
           </label>
         )}
         {withdraw && (
-          <label className={`${labelCls} mb-3`}>Reason (optional, goes in the email)
-            <input className={inputCls} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. stock no longer available" />
+          <label className={lc}>Reason (optional, goes in the email)
+            <input className={ci} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. stock no longer available" />
           </label>
         )}
-        <div className="mb-2 text-sm font-semibold text-[#1b2943]">{withdraw ? '1' : '2'} · Fill the details</div>
-        <p className="mb-3 text-sm text-[#77839a]">To is the customer's email from their details (Master data &gt; Customer Directory). CC is you and the customer's CC list. {withdraw ? 'Check the withdrawal email next.' : 'Then preview the email.'}</p>
         {form.items.map((it, i) => (
-          <div key={i} className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
-            <label className={labelCls}>{i ? `Product ${i + 1}` : 'Product (name or code)'}
+          <div key={i} className="mb-0.5 grid grid-cols-2 gap-x-3 sm:grid-cols-12">
+            <label className={`${lc} col-span-2 ${extraRow ? 'sm:col-span-5' : 'sm:col-span-6'}`}>{i ? `Product ${i + 1}` : 'Product (name or code)'}
               <ProductInput value={it.product} products={products} onChange={(v) => setItem(i, 'product', v)} placeholder="Type a few letters, Tab to pick" />
             </label>
-            <label className={labelCls}>Quantity (MT, or a range like 150-250)<input className={inputCls} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
-            <label className={labelCls}>Price (₹/kg)<input className={inputCls} inputMode="decimal" value={it.rate} onChange={(e) => setItem(i, 'rate', e.target.value)} /></label>
-            {(uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || usesToken('ITEM_FROM') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '')) && (
-              <div className="grid grid-cols-1 gap-2 sm:col-span-4 sm:grid-cols-3">
-                {uses('tanker') && <label className={labelCls}>Tanker size<input className={inputCls} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
-                {uses('location') && <label className={labelCls}>Location (depot code)<input className={inputCls} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
-                {uses('delivered_ltr') && <label className={labelCls}>Delivered to (city)<input className={inputCls} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
-                {uses('freight_ltr') && <label className={labelCls}>Freight per ltr (Rs)<input className={inputCls} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
-                {usesToken('ITEM_FROM') && <label className={labelCls}>Ex-port / dispatch point<PlaceInput value={it.from} onChange={(v) => setItem(i, 'from', v)} placeholder={form.deliver || 'e.g. Kandla'} label="Ex-port / dispatch point" /></label>}
-                {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && <label className={labelCls}>Note on this product (optional)<input className={inputCls} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>}
-              </div>
+            <label className={`${lc} sm:col-span-2`}>Quantity (MT / range)<input className={ci} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
+            <label className={`${lc} sm:col-span-2`}>Price (₹/kg)<input className={ci} inputMode="decimal" value={it.rate} onChange={(e) => setItem(i, 'rate', e.target.value)} /></label>
+            {perProductFrom && <label className={`${lc} col-span-2 sm:col-span-3`}>Dispatch point (Ex-port)<PlaceInput value={it.from} onChange={(v) => setItem(i, 'from', v)} placeholder={form.deliver || 'e.g. Kandla'} label="Ex-port / dispatch point" /></label>}
+            {uses('tanker') && <label className={`${lc} sm:col-span-2`}>Tanker size<input className={ci} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
+            {uses('location') && <label className={`${lc} sm:col-span-3`}>Location (depot code)<input className={ci} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
+            {uses('delivered_ltr') && <label className={`${lc} sm:col-span-3`}>Delivered to (city)<input className={ci} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
+            {uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight per ltr (Rs)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
+            {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && (
+              <label className={`${lc} col-span-2 ${i > 0 ? 'sm:col-span-11' : 'sm:col-span-12'}`}>Note on this product (optional)<input className={ci} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>
             )}
-            <div className="flex items-end pb-3">{i > 0 && <button className={btnGhost} onClick={() => removeItem(i)} aria-label={`Remove product ${i + 1}`}>×</button>}</div>
+            {i > 0 && <div className="flex items-end pb-1.5 sm:col-span-1"><button className={`${btnGhost} !min-h-[30px]`} onClick={() => removeItem(i)} aria-label={`Remove product ${i + 1}`}>×</button></div>}
           </div>
         ))}
-        <button className="mb-4 text-sm text-[#315bd6]" onClick={addItem}>+ Add another product</button>
+        <button className="mb-2 text-[12px] text-[#315bd6]" onClick={addItem}>+ Add another product</button>
         {!withdraw && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className={labelCls}>Location from
-              <PlaceInput value={form.deliver} onChange={(v) => setForm((f) => ({ ...f, deliver: v }))} extra={[customer.deliver_from]} label="Location from" />
-            </label>
-            {(uses('loc_to') || usesToken('LOCATION_TO')) && (
-              <label className={labelCls}>Location to
-                <PlaceInput value={form.deliverTo} onChange={(v) => setForm((f) => ({ ...f, deliverTo: v }))} extra={[customer.deliver_from]} placeholder="Buyer plant, e.g. Vizag / Tunni" label="Location to" />
+          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
+            {!perProductFrom && (
+              <label className={lc}>Location from
+                <PlaceInput value={form.deliver} onChange={(v) => setForm((f) => ({ ...f, deliver: v }))} extra={[customer.deliver_from]} label="Location from" />
               </label>
             )}
-            <div className={labelCls}>Payment Terms (A = Advance, L = LC, then days)
+            {(uses('loc_to') || usesToken('LOCATION_TO')) && (
+              <label className={lc}>Location to
+                <PlaceInput value={form.deliverTo} onChange={(v) => setForm((f) => ({ ...f, deliverTo: v }))} extra={[customer.deliver_from]} placeholder="Buyer plant, e.g. Vizag" label="Location to" />
+              </label>
+            )}
+            <div className={`${lc} sm:col-span-2`}>Payment terms
               <PayInput value={form.pay} onChange={(v) => setForm((f) => ({ ...f, pay: v }))} />
             </div>
-            <label className={labelCls}>Delivery (leave blank for the format's default)<input className={inputCls} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
+            <label className={lc}>Delivery (blank = format default)<input className={ci} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
             {extraFields.map((x) => (
-              <label key={x.label} className={labelCls}>{x.label}
-                <input className={inputCls} value={form.extra[x.label] ?? ''} placeholder={x.def} onChange={(e) => setForm({ ...form, extra: { ...form.extra, [x.label]: e.target.value } })} />
+              <label key={x.label} className={lc}>{x.label}
+                <input className={ci} value={form.extra[x.label] ?? ''} placeholder={x.def} onChange={(e) => setForm({ ...form, extra: { ...form.extra, [x.label]: e.target.value } })} />
               </label>
             ))}
-            <label className={`${labelCls} sm:col-span-2`}>Extra note (optional)<input className={inputCls} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
+            <label className={`${lc} sm:col-span-3`}>Extra note (optional)<input className={ci} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
           </div>
         )}
-        <fieldset className="mb-4 rounded-[10px] border border-[#e4e9f1] p-3">
-          <legend className="px-1 text-xs font-medium text-[#4c5a71]">Offer valid</legend>
-          <div className="mb-2 flex gap-2">
-            <button className={validity.mode === 'hours' ? btnPrimary : btnGhost} onClick={() => saveValidity({ ...validity, mode: 'hours' })}>For a number of hours</button>
-            <button className={validity.mode === 'time' ? btnPrimary : btnGhost} onClick={() => saveValidity({ ...validity, mode: 'time' })}>Till a time today</button>
-          </div>
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#e4e9f1] px-3 py-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Offer valid</span>
+          <button className={`${validity.mode === 'hours' ? btnPrimary : btnGhost} !min-h-[28px] !px-2.5`} onClick={() => saveValidity({ ...validity, mode: 'hours' })}>Hours</button>
+          <button className={`${validity.mode === 'time' ? btnPrimary : btnGhost} !min-h-[28px] !px-2.5`} onClick={() => saveValidity({ ...validity, mode: 'time' })}>Till a time today</button>
           {validity.mode === 'time'
-            ? <input type="time" className={inputCls} value={validity.time} onChange={(e) => saveValidity({ ...validity, time: e.target.value })} />
-            : <input inputMode="numeric" className={inputCls} value={validity.hours} onChange={(e) => saveValidity({ ...validity, hours: e.target.value })} aria-label="Hours" />}
-          <p className="mt-2 text-sm text-[#4c5a71]">{email.valid}</p>
-        </fieldset>
+            ? <input type="time" className={`${ci} !w-32`} value={validity.time} onChange={(e) => saveValidity({ ...validity, time: e.target.value })} />
+            : <input inputMode="numeric" className={`${ci} !w-16`} value={validity.hours} onChange={(e) => saveValidity({ ...validity, hours: e.target.value })} aria-label="Hours" />}
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-[#4c5a71]">{email.valid}</span>
+        </div>
         <div className="flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
           <button className={btnPrimary} onClick={async () => { await autoSaveEmails(); setStep('check'); }}>Preview email</button>
@@ -265,6 +272,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
           <div className="flex flex-wrap justify-end gap-2">
             <a className={btnPrimary} href={links.outlook} target="_blank" rel="noopener noreferrer" onClick={() => mark('phone-outlook')}>Open in Outlook</a>
             <a className={btnGhost} href={links.mailto} target="_blank" rel="noopener noreferrer" onClick={() => mark('phone-mailto')}>Other email app</a>
+            <button className={btnGhost} disabled={busy || !to} onClick={downloadDraft}>Download .eml</button>
+            <button className={btnGhost} onClick={() => copyEmail('body')}>{copied === 'body' ? 'Copied ✓' : 'Copy email'}</button>
             <button className={btnGhost} onClick={() => navigator.clipboard?.writeText(wholeEmailText({ to, cc, subject: email.subject, text: email.text }))}>Copy whole email</button>
             <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
           </div>
@@ -272,9 +281,11 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It also ticks <b>Offered</b>.</p>
-          <div className="flex gap-2">
+          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It also ticks <b>Offered</b>. Copy email does not.</p>
+          <div className="flex flex-wrap gap-2">
             <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
+            <button className={btnGhost} onClick={() => copyEmail('subject')}>{copied === 'subject' ? 'Copied ✓' : 'Copy subject'}</button>
+            <button className={btnGhost} onClick={() => copyEmail('body')} title="Copies the email with its formatting, ready to paste into Outlook">{copied === 'body' ? 'Copied ✓' : copied === 'failed' ? 'Copy blocked' : 'Copy email'}</button>
             <button className={btnPrimary} disabled={busy || !to} onClick={downloadDraft}>{busy ? 'Saving…' : withdraw ? 'Download withdrawal .eml' : 'Download .eml'}</button>
           </div>
         </div>

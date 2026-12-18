@@ -95,17 +95,20 @@ function MonthCalendar() {
 }
 
 /* Targets: the salesperson's own numbers and the company average. No other person's name, rank or figures.
-   Opens in full as soon as the Sales screen loads; one set of tiles, one trend section, one calendar. */
+   Opens as a small pop-up with the four numbers that matter (offered today, sold today, streak, company average);
+   Expand shows the full board: target, trend charts and calendar. */
 export default function MyBoard({ data, offeredCount, soldCount, todayValue, onClose }) {
   const me = data.me.id;
+  const [expanded, setExpanded] = useState(false);
   const [period, setPeriod] = useState('month');
   const [main, setMain] = useState(null);
   const [err, setErr] = useState('');
   useEffect(() => {
+    if (!expanded) return undefined;                 // history is only fetched when the person expands
     let live = true;
     salesApi(`/series?period=${period}`).then((d) => { if (live) { setMain(d); setErr(''); } }).catch((e) => live && setErr(e.message));
     return () => { live = false; };
-  }, [period]);
+  }, [period, expanded]);
   const mt = data.my_target;
   const sc = data.scorecard;
   const co = data.company_average;
@@ -120,9 +123,29 @@ export default function MyBoard({ data, offeredCount, soldCount, todayValue, onC
   const overdue = data.customers.filter((c) => c.overdue_offer && !c.offered_today).length;
   const togo = (goal, done) => (done >= goal ? 'Target met' : `${goal - done} to go`);
 
+  if (!expanded) {
+    return (
+      <Modal title="Today at a glance" onClose={onClose} width="max-w-md">
+        <div className="space-y-4 text-sm text-[#1b2943]">
+          <div className="grid grid-cols-2 gap-3">
+            <Tile label="Offered today" value={`${offeredCount} / ${data.target.offers}`} sub={`${togo(data.target.offers, offeredCount)} · ${overdue} overdue`} good={offeredCount >= data.target.offers} />
+            <Tile label="Sold today" value={`${soldCount} / ${data.target.sales}`} sub={`${todayValue.toFixed(2)} Cr · ${togo(data.target.sales, soldCount)}`} good={soldCount >= data.target.sales} />
+            <Tile label="Streak" value={sc ? `${sc.streak} day${sc.streak === 1 ? '' : 's'}` : '—'} sub="Working days at or above target" />
+            <Tile label="Company average" value={co ? `${co.offers} offers` : '—'} sub={co ? `${co.sales} sold a day` : ''} />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <button onClick={() => setExpanded(true)} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#f8f9fb]">Expand ⤢ target, trend and calendar</button>
+            <button onClick={onClose} className="rounded-[9px] bg-[#315bd6] px-4 py-2 text-[11.5px] font-semibold text-white hover:bg-[#2448b6]">Start work</button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <Modal title="Targets" onClose={onClose} full>
       <div className="space-y-5 text-sm text-[#1b2943]">
+        <div><button onClick={() => setExpanded(false)} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3 py-1.5 text-[11.5px] font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]">⤡ Collapse</button></div>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
           <Tile label="Offered today" value={`${offeredCount} / ${data.target.offers}`} sub={`${togo(data.target.offers, offeredCount)} · ${overdue} overdue`} good={offeredCount >= data.target.offers} />
           <Tile label="Sold today" value={`${soldCount} / ${data.target.sales}`} sub={`${todayValue.toFixed(2)} Cr · ${togo(data.target.sales, soldCount)}`} good={soldCount >= data.target.sales} />

@@ -30,3 +30,6 @@ dist/
 # *.sql
 
 tests/
+
+
+migrations/

@@ -37,9 +37,9 @@ export function Modal({ title, onClose, children, width = 'max-w-xl', full = fal
     );
   }
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-8" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-[15px] bg-white p-6 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
-        <div className="mb-4 flex items-center justify-between gap-3">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={`w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
+        <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
           <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-[#77839a] hover:bg-[#f1f2f5]">×</button>
         </div>
@@ -49,8 +49,8 @@ export function Modal({ title, onClose, children, width = 'max-w-xl', full = fal
   );
 }
 
-export const inputCls = 'w-full min-h-[36px] rounded-[9px] border border-[#e2e8f0] bg-white px-3 text-[12.5px] text-[#1b2943] outline-none focus:border-[#315bd6]';
-export const labelCls = 'mb-3 block text-[10.5px] font-semibold text-[#77839a]';
+export const inputCls = 'w-full min-h-[34px] rounded-md border border-[#c5c2ae] bg-[#f4f3ef] px-3 py-1.5 text-[12.5px] text-[#1b2943] outline-none focus:border-[#1b4f99] focus:bg-white focus:ring-2 focus:ring-blue-100';
+export const labelCls = 'mb-2.5 block text-[10px] font-semibold uppercase tracking-wide text-gray-400 [&>input]:mt-1 [&>select]:mt-1 [&>textarea]:mt-1';
 export const btnPrimary = 'inline-flex min-h-[36px] items-center justify-center gap-2 rounded-[9px] bg-[#315bd6] px-4 text-[11.5px] font-semibold text-white shadow-[0_4px_10px_rgba(49,91,214,.16)] hover:bg-[#2448b6] disabled:cursor-not-allowed disabled:opacity-50';
 export const btnGhost = 'inline-flex min-h-[36px] items-center justify-center gap-2 rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 text-[11.5px] font-semibold text-[#4c5a71] hover:bg-[#f8f9fb] disabled:opacity-50';
 

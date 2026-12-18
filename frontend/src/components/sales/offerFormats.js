@@ -61,6 +61,37 @@ export function validityPhrase(validity, todayIso) {
   return `for ${dur} from the time of sending of this offer`;
 }
 
+/* ---- Only what the salesperson gave goes into the email ----
+   {{IF:A,!B}}..{{/IF}} keeps the part only when A has a value and B has none.
+   A line holding an optional token (location, payment terms, delivery, quantity, a box ...) with no value is dropped,
+   unless the same line carries something required (product, rate, validity), then only the empty token vanishes. */
+export const OPTIONAL_TOKENS = new Set(['LOCATION_FROM', 'LOCATION_TO', 'LOCATION_FROM_UPPER', 'LOCATION_TO_UPPER', 'LOCATIONS', 'PAYMENT_TERMS', 'DELIVERY',
+  'ITEM_NOTE', 'ITEM_QTY', 'ITEM_QTY_FULL', 'ITEM_QTY_TBD', 'ITEM_FROM']);
+const REQUIRED_RE = /\{\{\s*(?:ITEM|ITEM_RATE|PRODUCTS|PRODUCTS_UPPER|CUSTOMER_NAME|CUSTOMER_CODE|SALUTATION|CONTACT|VALIDITY|OFFERED_AT|OFFER_TABLE)\s*\}\}/;
+export const isBlank = (v) => v === undefined || v === null || String(v).replace(/[\u0001\u0002\s]/g, '') === '';
+
+export function applyIf(s, map, inputVal = () => '') {
+  return String(s || '').replace(/\{\{IF:([^}]+)\}\}([\s\S]*?)\{\{\/IF\}\}/g, (m, cond, inner) => (cond.split(',').every((raw) => {
+    let c = raw.trim();
+    const neg = c.startsWith('!');
+    if (neg) c = c.slice(1);
+    const has = !isBlank(c.startsWith('INPUT:') ? inputVal(c.slice(6)) : map[c]);
+    return neg ? !has : has;
+  }) ? inner : ''));
+}
+
+export function dropBlankLines(s, map, inputVal = () => '') {
+  return String(s || '').split('\n').filter((line) => {
+    const toks = [...line.matchAll(/\{\{\s*([A-Z_]+)\s*\}\}/g)].map((m) => m[1]).filter((k) => OPTIONAL_TOKENS.has(k));
+    const boxes = [...line.matchAll(/\{\{INPUT:([^}=]+?)(?:=([^}]*))?\}\}/g)];
+    const blank = toks.some((k) => isBlank(map[k])) || boxes.some((m) => isBlank(inputVal(m[1].trim(), m[2])));
+    return !blank || REQUIRED_RE.test(line);
+  }).join('\n');
+}
+
+const tidy = (s) => String(s || '').replace(/\(\s*\)/g, '').replace(/[ \t]+([,.;])/g, '$1').replace(/Ex-\s*(?=[,.\n]|$)/g, '');
+const OPTIONAL_COLUMNS = new Set(['loc_from', 'loc_ex', 'loc_to', 'location', 'tanker', 'freight_ltr', 'delivered_ltr', 'delivery', 'payment']);
+
 function cellFor(col, row, c) {
   const { form, format, vPhrase, payText } = c;
   const typed = (v, blank) => (v ? mark(v) : blank);
@@ -69,19 +100,19 @@ function cellFor(col, row, c) {
     case 'item': return typed(row.product, '[product]');
     case 'qty': return row.qty ? mark(`${row.qty} MT`) : 'To be discussed';
     case 'rate': return typed(row.rate, '[rate]');
-    case 'loc_from': case 'loc_ex': return typed(fromOf, '[location from]');
-    case 'loc_to': return typed(form.deliverTo, '[location to]');
-    case 'delivery': return typed(form.delivery, c.deliveryDefault || '[delivery]');
-    case 'payment': return payText ? mark(payText) : '[payment terms]';
+    case 'loc_from': case 'loc_ex': return typed(fromOf, '');
+    case 'loc_to': return typed(form.deliverTo, '');
+    case 'delivery': return typed(form.delivery, c.deliveryDefault || '');
+    case 'payment': return payText ? mark(payText) : '';
     case 'validity': return mark(vPhrase);
-    case 'tanker': return typed(row.tanker, '[tanker size]');
+    case 'tanker': return typed(row.tanker, '');
     case 'qty_req': return row.qty ? mark(`${row.qty} MT`) : 'To Be Discussed - As per mutual Understanding';
-    case 'location': return typed(row.location, '[location]');
+    case 'location': return typed(row.location, '');
     case 'basic_ltr': return row.rate ? mark(`Rs. ${row.rate}/-`) : '[rate]';
-    case 'freight_ltr': return row.freight ? mark(`Rs. ${row.freight}/-`) : '[freight]';
+    case 'freight_ltr': return row.freight ? mark(`Rs. ${row.freight}/-`) : '';
     case 'delivered_ltr': {
       const a = num(row.rate); const b = num(row.freight);
-      if (a === null || b === null) return '[rate + freight]';
+      if (a === null || b === null) return '';
       const where = row.city || row.location;
       return mark(`Rs. ${(a + b).toFixed(2)}/- Delivered${where ? ` to ${where}` : ''}${fromOf ? ` from ${fromOf}` : ''}`);
     }
@@ -116,12 +147,12 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
     SALUTATION: contact || `Team ${title(first(customer.name))}`,
     PRODUCTS: names.length ? names.map(mark).join(', ') : '[product]',
     PRODUCTS_UPPER: names.length ? up(names.join(' / ')) : '[PRODUCT]',
-    LOCATION_FROM: froms.length ? froms.map(mark).join(' / ') : '[location from]',
-    LOCATION_TO: loc(form.deliverTo, '[location to]'),
-    LOCATION_FROM_UPPER: froms.length ? up(froms.join(' / ')) : '[PLACE]',
-    LOCATION_TO_UPPER: form.deliverTo ? up(form.deliverTo) : '[PLACE]',
-    LOCATIONS: locs.length ? locs.map(mark).join(', ') : '[location]',
-    PAYMENT_TERMS: c.payText ? mark(c.payText) : '[payment terms]',
+    LOCATION_FROM: froms.length ? froms.map(mark).join(' / ') : '',
+    LOCATION_TO: loc(form.deliverTo, ''),
+    LOCATION_FROM_UPPER: froms.length ? up(froms.join(' / ')) : '',
+    LOCATION_TO_UPPER: form.deliverTo ? up(form.deliverTo) : '',
+    LOCATIONS: locs.length ? locs.map(mark).join(', ') : '',
+    PAYMENT_TERMS: c.payText ? mark(c.payText) : '',
     VALIDITY: mark(vPhrase),
     NOTES: form.notes ? `\n${form.notes}\n` : '',
     REASON: form.reason ? `\nReason: ${form.reason}\n` : '',
@@ -131,18 +162,24 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
     SIGNATURE: signature,
   };
   const simple = (s, map) => String(s || '').replace(/\{\{\s*([A-Z_]+)\s*\}\}/g, (m, k) => (k in map ? map[k] : m));
+  const inVal = (label, def) => (extra[label] !== undefined && extra[label] !== '' ? extra[label] : (def || ''));
   const inputs = (s) => String(s || '').replace(/\{\{INPUT:([^}=]+?)(?:=([^}]*))?\}\}/g, (m, label, def) => {
-    const v = extra[label.trim()] !== undefined && extra[label.trim()] !== '' ? extra[label.trim()] : (def || '');
-    return v ? mark(v) : `[ph]${label.trim()}[/ph]`;
+    const v = inVal(label.trim(), def);
+    return v ? mark(v) : '';
   });
+  const tpl = (s, map) => simple(applyIf(s, map, inVal), map);
 
-  global.DELIVERY = form.delivery ? mark(form.delivery) : simple(format.delivery, global) || '[delivery]';
-  ctx.deliveryDefault = simple(format.delivery, global);
+  ctx.deliveryDefault = tidy(tpl(format.delivery, global)).trim();
+  global.DELIVERY = form.delivery ? mark(form.delivery) : ctx.deliveryDefault;
 
   const headers = (format.columns || []).map((k) => columns?.[k] || k);
-  const captionLines = String(format.caption || '').split('\n').filter(Boolean).map((l) => simple(inputs(l), global));
+  const captionLines = dropBlankLines(applyIf(String(format.caption || ''), global, inVal), global, inVal).split('\n').filter(Boolean)
+    .map((l) => tidy(simple(inputs(l), global))).filter((l) => l.trim());
+  // Columns nobody filled in (location, tanker size, freight ...) are left out of the table.
+  const grid = list.map((r) => (format.columns || []).map((k) => cellFor(k, r, ctx)));
+  const keep = (format.columns || []).map((k, i) => !(OPTIONAL_COLUMNS.has(k) && grid.every((row) => isBlank(row[i]))));
   global.OFFER_TABLE = (format.columns || []).length
-    ? pipeTable(headers, list.map((r) => format.columns.map((k) => cellFor(k, r, ctx))), captionLines)
+    ? pipeTable(headers.filter((_, i) => keep[i]), grid.map((row) => row.filter((_, i) => keep[i])), captionLines)
     : '';
 
   const each = (s) => String(s || '').replace(/\{\{EACH_ITEM\}\}([\s\S]*?)\{\{\/EACH_ITEM\}\}/g, (m, block) => list.map((r) => {
@@ -151,16 +188,22 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
       ITEM: (r.product ? mark(r.product) : '[product]') + (r.note ? ` - ${mark(r.note)}` : ''),
       ITEM_NOTE: r.note ? mark(r.note) : '',
       ITEM_RATE: r.rate ? mark(r.rate) : '[rate]',
-      ITEM_QTY: q || 'To be discussed',
-      ITEM_QTY_FULL: q ? `${q} / To be discussed / As Per Mutual understanding` : 'To be discussed / As Per Mutual understanding',
-      ITEM_QTY_TBD: q ? `${q} - To be discussed` : 'To be discussed',
-      ITEM_FROM: (r.from || form.deliver) ? mark(r.from || form.deliver) : '[location from]',
+      ITEM_QTY: q,
+      ITEM_QTY_FULL: q ? `${q} / To be discussed / As Per Mutual understanding` : '',
+      ITEM_QTY_TBD: q ? `${q} - To be discussed` : '',
+      ITEM_FROM: (r.from || form.deliver) ? mark(r.from || form.deliver) : '',
     };
-    return simple(block, { ...global, ...row });
+    const map = { ...global, ...row };
+    return simple(dropBlankLines(applyIf(block, map, inVal), map, inVal), map);
   }).join(''));
 
-  const fill = (s) => simple(inputs(each(s)), global).replace(/\n{3,}/g, '\n\n');
-  return { subject: plain(fill(format.subject)).replace(/\n+/g, ' '), subjectMarked: fill(format.subject), body: fill(format.body) };
+  const fill = (s, subject = false) => {
+    let t = applyIf(each(s), global, inVal);
+    if (!subject) t = dropBlankLines(t, global, inVal);
+    return tidy(simple(inputs(t), global)).replace(/\n{3,}/g, '\n\n');
+  };
+  const subjectMarked = fill(format.subject, true);
+  return { subject: plain(subjectMarked).replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ').trim(), subjectMarked, body: fill(format.body) };
 }
 
 export function blankFields(markedText) {
