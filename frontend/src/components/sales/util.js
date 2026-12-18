@@ -86,6 +86,8 @@ export function payFrom(text) {
   if (/^a$/i.test(v)) return 'Advance';
   if (/^l$/i.test(v)) return 'LC';
   if (/^\d+$/.test(v)) return `${v} days`;
+  const pd = v.match(/^pdc\s*[-–]?\s*(\d{1,3})?$/i);             // PDC-30 -> PDC (Post Dated Cheque) - 30 days
+  if (pd) return pd[1] ? `PDC (Post Dated Cheque) - ${pd[1]} days` : 'PDC (Post Dated Cheque)';
   const al = v.match(/^([al])\s*[-–]\s*(\d{1,3})$/i);            // A-30 -> Advance - 30 days, L-90 -> LC - 90 days
   if (al) return `${al[1].toUpperCase() === 'A' ? 'Advance' : 'LC'} - ${al[2]} days`;
   const c = v.match(/^c\s*[-–]?\s*(\d{1,3})?$/i);            // C-30 -> Credit - 30 days (loan type)

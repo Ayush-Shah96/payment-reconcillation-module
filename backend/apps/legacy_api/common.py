@@ -137,6 +137,15 @@ def _upload_admin(user):
         raise HTTPException(403, "Uploading files is limited to administrators and super administrators.")
 
 
+ACCOUNTS_UPLOAD_ROLES = ("ADMIN", "SUPER_ADMIN", "SUPERADMIN", "ACCOUNTANT", "ACCOUNTS")
+
+
+def _upload_accounts(user):
+    """Bank statements, ledgers and cheque entries: administrators and every accountant may upload them."""
+    if str(user.get("role") or "").upper() not in ACCOUNTS_UPLOAD_ROLES:
+        raise HTTPException(403, "Uploading bank statements, ledgers and cheques is limited to accountants and administrators.")
+
+
 def _audit(db, user, action, details=""):
     db.execute(text('''INSERT INTO public."UserActionLog" (id,"userId",action,details,"createdAt")
         VALUES (:id,:uid,:action,:details,now())'''),

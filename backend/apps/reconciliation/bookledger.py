@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from apps.legacy_api.common import _upload_admin, get_db
+from apps.legacy_api.common import _upload_accounts, get_db
 from apps.reconciliation import banks as bankparse
 from apps.reconciliation.cache import bump_version
 from apps.reconciliation.cheques import bank_code
@@ -290,7 +290,7 @@ def get_ledger(db: Session = Depends(get_db), user=Depends(_require_user)):
 @router.post("/reconciliation/upload/ledger")
 def upload_ledger(files: list[UploadFile] = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
     """One or more ERP ledger files. Re-uploading the same or an overlapping file adds nothing twice."""
-    _upload_admin(user)
+    _upload_accounts(user)
     from apps.uploads.routes import _read_spreadsheet_raw
     reports, read, new, same, within, payments, total = [], 0, 0, 0, 0, 0, 0
     for f in files:

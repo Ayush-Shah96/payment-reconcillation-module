@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
-import { useCanUpload } from '@/lib/useCanUpload';
+import { useCanUploadAccounts } from '@/lib/useCanUpload';
 
 const inr = value => Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
 const day = value => (value ? value.split('-').reverse().join('-') : '—');
@@ -12,7 +12,7 @@ const STATUS = {
 };
 
 export default function ChequeUpload() {
-    const canUpload = useCanUpload();
+    const canUpload = useCanUploadAccounts();
     const [data, setData] = useState(null);
     const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState('');

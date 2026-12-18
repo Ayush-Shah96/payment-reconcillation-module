@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from config.settings import settings as app_settings
 # Only the login (who is calling) and the database connection come from the shared application.
-from apps.legacy_api.common import _require_user, _upload_admin, get_db
+from apps.legacy_api.common import _require_user, _upload_accounts, get_db
 from apps.reconciliation import banks as bankparse, matching, balances, collected, ledger
 from apps.reconciliation import parties as party_rules
 from apps.reconciliation.namematch import loose_key
@@ -105,7 +105,7 @@ def _require_admin(user):
 
 def _require_sales_side(user):
     """Mapping invoices and marking them paid / not paid is the sales team's call (admins may too); accounts only reviews."""
-    if str(user.get("role") or "").upper() == "ACCOUNTS":
+    if str(user.get("role") or "").upper() in ("ACCOUNTS", "ACCOUNTANT"):
         raise HTTPException(403, "Invoices are marked paid or not paid by the salesman. Accounts reviews them in Reconciliation -> Approved Invoices.")
 
 
@@ -465,7 +465,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     """Upload bank statements (one ZIP, or several files). Banks are identified from the sheet contents, only credits
     are kept, the configured exclusions are applied, and each credit is mapped to customer, salesman and invoices.
     With ``start`` / ``end`` only the transactions dated in that period are taken from the files."""
-    _upload_admin(user)
+    _upload_accounts(user)
     if on_date:                              # one statement date: the files of a later upload may also carry the next day's lines
         start = end = on_date
     d_start, d_end = _date_range(start, end)
@@ -683,7 +683,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
 @router.post("/reconciliation/upload")
 def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db), user=Depends(_require_user)):
     """Older single consolidated workbook (Date, Particulars, AMT columns)."""
-    _upload_admin(user)
+    _upload_accounts(user)
     filename = (file.filename or "").lower()
     if not filename.endswith((".xlsx", ".xlsm", ".xls", ".csv")):
         raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv account statement.")
@@ -993,7 +993,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
         totals["sp" + sp.capitalize()] = totals.get("sp" + sp.capitalize(), 0) + 1
         can_edit = names is None                                   # accounts / admins: send back, mark updated
         in_scope = names is None or bool(r["salesman"] and r["salesman"].lower() in [n.lower() for n in names])
-        is_accounts = str(user.get("role") or "").upper() == "ACCOUNTS"
+        is_accounts = str(user.get("role") or "").upper() in ("ACCOUNTS", "ACCOUNTANT")
         can_approve = in_scope and not is_accounts and status != "APPROVED"      # the salesman maps invoices and marks paid / not paid
         mine = alloc_by_receipt.get(r["id"], [])
         mine_by_no = {a["number"].upper(): a for a in mine}
@@ -1120,7 +1120,7 @@ def automatic_choices(body: dict = Body(...), db: Session = Depends(get_db), use
 
     Only receipts nobody has worked on get one: matched to a customer, pending, no invoices saved. Nothing is written. The search is
     cut off after a few seconds; receipts it did not reach come back in ``later`` for the screen to ask again."""
-    if str(user.get("role") or "").upper() == "ACCOUNTS":
+    if str(user.get("role") or "").upper() in ("ACCOUNTS", "ACCOUNTANT"):
         return {"results": {}, "later": []}
     ids = [str(i) for i in (body.get("ids") or [])][:60]
     if not ids:

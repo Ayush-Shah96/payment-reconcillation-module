@@ -30,7 +30,7 @@ export const TOKEN_HELP = [
   ['{{EACH_ITEM}}', 'Start of a block repeated per product'], ['{{/EACH_ITEM}}', 'End of that block'],
   ['{{ITEM}}', 'Product (with its note)'], ['{{ITEM_RATE}}', 'Rate'], ['{{ITEM_QTY}}', 'Quantity'], ['{{ITEM_QTY_FULL}}', 'Quantity / To be discussed / As per mutual understanding'],
   ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
-  ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{ITEM_NOTE}}', 'Note on the product'],
+  ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{MULTI}}', 'Has a value when there is more than one product (use with IF, for the lines between products)'], ['{{ITEM_NOTE}}', 'Note on the product'],
   ['{{INPUT:Label=default}}', 'A box for the salesperson'],
   ['{{REASON}}', 'Withdrawal reason'], ['{{OFFERED_AT}}', 'When the offer was sent'],
   ['{{SALESPERSON}}', 'Salesperson name'], ['{{DATE}}', 'Today'], ['{{SIGNATURE}}', 'Signature'],
@@ -165,6 +165,7 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
     LOCATION_FROM: froms.length ? froms.map(mark).join(' / ') : '',
     LOCATION_TO: loc(form.deliverTo, ''),
     ANY_QTY: list.some((i) => i.qty) ? '1' : '',
+    MULTI: list.length > 1 ? '1' : '',                      // more than one product: the format draws lines between them
     SPECIFIC_GRAVITY: (() => {
       const per = uniq(list.map((i) => i.product)).map((n) => [n, densityOf(list.find((i) => i.product === n))]).filter(([, d]) => d !== null);
       if (!per.length) return '';

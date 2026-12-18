@@ -67,7 +67,7 @@ def _stage(row) -> str:
 @router.get("/work/queue")
 def work_queue(db: Session = Depends(get_db), user=Depends(_require_user)):
     role, tabs = _role(user), _tabs(db, user)
-    is_admin, is_sales, is_accounts = role in ADMIN_ROLES, role == "SALESMAN", role == "ACCOUNTS"
+    is_admin, is_sales, is_accounts = role in ADMIN_ROLES, role == "SALESMAN", role in ("ACCOUNTS", "ACCOUNTANT")
     items: list[dict] = []
 
     def add(key, label, hint, href, tone, count, amount=None, rows=None):

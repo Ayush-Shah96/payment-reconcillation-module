@@ -35,8 +35,8 @@ As required by you, we are pleased to offer you as under:-
 {{EACH_ITEM}}Item : {{ITEM}}
 Rate : @Rs.{{ITEM_RATE}}/Kg* CIF on B/T basis against your advance licence{{IF:ITEM_FROM}}, Ex-{{ITEM_FROM}}{{/IF}}, Including survey, clearance, storage for 60 days, wharfage, supervision of cargo handling Etc.......
 Quantity : {{ITEM_QTY_FULL}}
------------------------------------------------------------------------------------------------------------------------------------
-{{/EACH_ITEM}}
+{{IF:MULTI}}-----------------------------------------------------------------------------------------------------------------------------------
+{{/IF}}{{/EACH_ITEM}}
 Delivery : {{DELIVERY}}
 
 Quantity : To be discussed / As Per Mutual understanding
@@ -51,7 +51,7 @@ ${REVERT}${SIGN}`,
     hint: 'Delivered to the buyer plant (as the Deccan email)',
     subject: '{{CUSTOMER_CODE}} : OFFER : {{PRODUCTS_UPPER}} : DELIVERED{{IF:LOCATION_TO}} TO {{LOCATION_TO_UPPER}}{{/IF}}',
     columns: [], caption: '',
-    delivery: 'Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}{{IF:LOCATION_FROM}} (from {{LOCATION_FROM}}){{/IF}}',
+    delivery: '',                    // the Rate line already says where it is delivered from and to; a Delivery line appears only when you type one
     payment: 'Within 90 Days from the date of dispatch',
     body: `Dear {{SALUTATION}},
 
@@ -60,12 +60,13 @@ Our offer is valid {{VALIDITY}} / Subject to stocks remaining unsold.
 We are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
-Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST), Delivered{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
-Delivery : {{ITEM_DELIVERY}}
-Quantity : {{ITEM_QTY_TBD}}
+Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST), Delivered{{IF:ITEM_FROM}} from {{ITEM_FROM}}{{/IF}}{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
+{{IF:ITEM_QTY}}Quantity : {{ITEM_QTY_TBD}}
+{{/IF}}{{IF:MULTI}}------------------------------------------------------------------------------------------------------------------------
+{{/IF}}{{/EACH_ITEM}}{{IF:!MULTI}}
+{{/IF}}Delivery : {{DELIVERY}}
 Payment Terms : {{PAYMENT_TERMS}}
-
-{{/EACH_ITEM}}{{NOTES}}
+{{NOTES}}
 *Note : Transit/Operational/Evaporation loss upto 0.5% will be to your A/c. Lifting to be done strictly within 30 days from the date of your confirmation OR after that it will be seller’s option to give balance quantity or not
 
 ${REVERT}
@@ -89,8 +90,8 @@ Please find our offer as under:-
 Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST){{IF:ITEM_FROM,LOCATION_TO}}, Delivered from {{ITEM_FROM}} to {{LOCATION_TO}}{{/IF}}{{IF:ITEM_FROM,!LOCATION_TO}}, Ex {{ITEM_FROM}}{{/IF}}{{IF:LOCATION_TO,!ITEM_FROM}}, Delivered to {{LOCATION_TO}}{{/IF}}
 {{IF:ITEM_QTY}}Quantity : {{ITEM_QTY}}
 {{/IF}}Delivery : {{ITEM_DELIVERY}}
-------------------------------------------------------------------------------------------------------------------------
-{{/EACH_ITEM}}{{IF:!ANY_QTY}}Quantity : QTY TO BE DISCUSSED - AS PER MUTUAL UNDERSTANDING
+{{IF:MULTI}}------------------------------------------------------------------------------------------------------------------------
+{{/IF}}{{/EACH_ITEM}}{{IF:!ANY_QTY}}Quantity : QTY TO BE DISCUSSED - AS PER MUTUAL UNDERSTANDING
 {{/IF}}[storage period for all above product is up to 60 days after that seller's option to cancel the order but if we decided to extend delivery period you have to lift]
 {{NOTES}}
 Payment : {{PAYMENT_TERMS}}

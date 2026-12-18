@@ -4,7 +4,7 @@ import { apiFetch } from '@/lib/apiFetch';
 import { downloadFile, queryString } from '@/lib/downloadFile';
 import { useSession } from 'next-auth/react';
 import { useEffectiveSession } from '@/lib/effective-session';
-import { useCanUpload } from '@/lib/useCanUpload';
+import { useCanUploadAccounts } from '@/lib/useCanUpload';
 
 const ADMIN_ROLES = ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'];
 
@@ -22,7 +22,7 @@ export default function BankStatementUpload() {
     const { effectiveUser, isImpersonating } = useEffectiveSession();
     const isAdmin = ADMIN_ROLES.includes(String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase());
     const fileRef = useRef(null);
-    const canUpload = useCanUpload();
+    const canUpload = useCanUploadAccounts();
     const [uploading, setUploading] = useState(false);
     const [statementDate, setStatementDate] = useState('');
     const [report, setReport] = useState(null);
@@ -135,7 +135,7 @@ export default function BankStatementUpload() {
         <input ref={fileRef} type="file" multiple accept=".zip,.csv,.xls,.xlsx,.xlsm" onChange={upload} className="hidden" id="bank-statement-upload" />
         <label htmlFor="bank-statement-upload" className={`${button} ${uploading || !statementDate ? 'opacity-60 pointer-events-none' : ''}`} aria-disabled={!statementDate}>
           {uploading ? 'Reading statements…' : 'Upload bank statements (the 5 Excel files, or a ZIP)'}
-        </label></> : <p className="text-[12px] text-gray-500">Bank statements are uploaded by administrators. You can see what was uploaded below.</p>}
+        </label></> : <p className="text-[12px] text-gray-500">Bank statements are uploaded by accountants and administrators. You can see what was uploaded below.</p>}
         {error && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
         {report && (<div role="status" className="mt-3 flex flex-col gap-2 text-[12px]">
           {report.missingBanks?.length > 0 && <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800">Not in this upload: <strong>{report.missingBanks.join(', ')}</strong>. Check that no statement is missing.</div>}

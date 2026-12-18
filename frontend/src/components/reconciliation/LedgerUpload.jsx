@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
 import { IconButton, TH, Toolbar } from '@/components/upload/ui';
 import { exportToExcel } from '@/lib/excel';
-import { useCanUpload } from '@/lib/useCanUpload';
+import { useCanUploadAccounts } from '@/lib/useCanUpload';
 
 /* Master Data > Bank Statements > Ledgers. Accounts upload the ERP receipt book ("Item Wise Bank Statement Data"). Each voucher is paired with its
    bank credit; when Sales has mapped the credit to the invoices the voucher names, the receipt is marked Updated and leaves Approved Invoices. */
@@ -24,7 +24,7 @@ const inr = v => Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits:
 const PAGE = 300;
 
 export default function LedgerUpload() {
-  const canUpload = useCanUpload();
+  const canUpload = useCanUploadAccounts();
   const [data, setData] = useState({ entries: [], counts: {} });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
