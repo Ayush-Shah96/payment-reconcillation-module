@@ -105,6 +105,13 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
       : await copyRich({ html: emailHtml(email.marked), text: email.text });
     setCopied(ok ? what : 'failed');
     setTimeout(() => setCopied(''), 2000);
+    if (ok && what !== 'subject' && !withdraw) {           // copying the mail counts as sending the offer: the customer turns blue, the window stays open
+      try {
+        await salesApi(`/customers/${customer.id}/offer-email`, { method: 'POST', body: {
+          items: form.items, to, cc, subject: email.subject, validity: email.valid, channel: 'copy', deal_type: format?.key || form.dealType } });
+        onCustomerChanged?.();
+      } catch (e) { onError(e.message); }
+    }
   }
 
   async function saveEmails() {
