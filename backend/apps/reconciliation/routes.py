@@ -452,11 +452,13 @@ def _flag_internal_by_amount(db, own_names) -> int:
 
 @router.post("/reconciliation/upload/statements")
 def upload_statements(files: list[UploadFile] = File(...), start: str | None = Form(None), end: str | None = Form(None),
-                      db: Session = Depends(get_db), user=Depends(_require_user)):
+                      on_date: str | None = Form(None, alias="date"), db: Session = Depends(get_db), user=Depends(_require_user)):
     """Upload bank statements (one ZIP, or several files). Banks are identified from the sheet contents, only credits
     are kept, the configured exclusions are applied, and each credit is mapped to customer, salesman and invoices.
     With ``start`` / ``end`` only the transactions dated in that period are taken from the files."""
     _upload_admin(user)
+    if on_date:                              # one statement date: the files of a later upload may also carry the next day's lines
+        start = end = on_date
     d_start, d_end = _date_range(start, end)
     if d_start > d_end:
         raise HTTPException(400, "The \"from\" date is after the \"to\" date.")

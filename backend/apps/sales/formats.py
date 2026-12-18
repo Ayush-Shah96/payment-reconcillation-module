@@ -11,7 +11,7 @@ COLUMNS = {
     "tanker": "Tanker size", "qty_req": "Qty requirement", "location": "Location", "basic_ltr": "Basic rate per ltr",
     "freight_ltr": "Freight per ltr", "delivered_ltr": "Delivered Price/lit.",
 }
-BUILTIN_KEYS = ("bt", "delivered", "exworks", "cipla", "withdraw")
+BUILTIN_KEYS = ("bt", "delivered", "exworks", "cipla", "direct", "withdraw")
 EDITABLE = ("name", "kind", "hint", "subject", "body", "columns", "delivery", "payment", "caption")
 
 
