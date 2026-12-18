@@ -313,7 +313,12 @@ def today_offers(db, r, uid, t):
                COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'line_no', l.line_no,
                    'product', l.product, 'qty', l.qty_mt, 'rate', l.rate_per_kg, 'deliver', l.deliver_from,
                    'pay', l.payment_terms, 'freight', l.freight, 'notes', l.notes) ORDER BY l.line_no)
-                 FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines
+                 FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', e.id, 'channel', e.channel, 'subject', e.subject,
+                   'deal_type', e.quote->>'deal_type', 'items', COALESCE(e.quote->'items', '[]'::jsonb),
+                   'sent_at', to_char(e.sent_at AT TIME ZONE 'Asia/Kolkata', 'HH24:MI')) ORDER BY e.id)
+                 FROM sales_offer_event e WHERE e.entry_date=o.entry_date AND e.customer_id=o.customer_id
+                   AND e.salesperson_id=o.salesperson_id AND e.withdrawn_at IS NULL), '[]'::jsonb) AS events
         FROM sales_offer o
         JOIN sales_customer c ON c.id=o.customer_id
         LEFT JOIN sales_roles s ON s.user_id=o.salesperson_id
@@ -513,6 +518,8 @@ def save_entry(body: dict, db: Session = Depends(get_db), user=Depends(_require_
     offered = bool(body.get("offered")) or bool(lines)
     if not offered:
         db.execute(text("DELETE FROM sales_offer WHERE entry_date=:d AND customer_id=:c"), {"d": t, "c": cid})
+        db.execute(text("""UPDATE sales_offer_event SET withdrawn_at=now(), withdraw_reason='Unticked'
+            WHERE entry_date=:d AND customer_id=:c AND withdrawn_at IS NULL"""), {"d": t, "c": cid})
         unconfirm_day(db, user["id"], t)
         db.commit()
         return {"success": True, "offered": False, "sold": False}
@@ -532,9 +539,19 @@ def mark_offered_by_email(cid: str, body: dict, db: Session = Depends(get_db), u
     may_touch_customer(db, r, user, cid)
     quote = {k: body.get(k) for k in ("items", "to", "cc", "subject", "validity", "channel", "deal_type")}
     upsert_offer(db, user["id"], cid, t, quote=quote)
+    # One log row per offer sent. The same email copied twice in a row is one offer; a different one (other products, rate,
+    # format) is another offer to the same customer.
+    q = json.dumps(quote, sort_keys=True, default=str)
+    same = db.execute(text("""SELECT 1 FROM sales_offer_event WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u
+            AND withdrawn_at IS NULL AND quote IS NOT NULL AND (quote - 'channel') = (CAST(:q AS jsonb) - 'channel')
+            AND sent_at > now() - interval '30 minutes' LIMIT 1"""), {"d": t, "c": cid, "u": user["id"], "q": q}).first()
+    if not same:
+        db.execute(text("""INSERT INTO sales_offer_event(entry_date, customer_id, salesperson_id, channel, subject, to_addr, quote)
+            VALUES (:d, :c, :u, :ch, :s, :to, CAST(:q AS jsonb))"""),
+                   {"d": t, "c": cid, "u": user["id"], "ch": quote.get("channel"), "s": quote.get("subject"), "to": quote.get("to"), "q": q})
     unconfirm_day(db, user["id"], t)
     db.commit()
-    return {"success": True}
+    return {"success": True, "new_offer": not same}
 
 
 # ---------- offer formats (admin editable, like the Dashboard templates) ----------
@@ -724,7 +741,8 @@ def set_deal_type(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
 
 @router.post("/sales/customers/{cid}/offer-withdraw")
 def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Withdraws today's offer: removes it from today's count and records the withdrawal email."""
+    """Withdraws one of today's offers (body.event_id) or, without it, the latest one. The customer is unticked when no offer is
+    left and nothing was sold; with another offer still out it stays ticked, and with a sale it stays green."""
     r = role_for(db, user)
     need_salesperson(r)
     t = R.today()
@@ -733,17 +751,33 @@ def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Dep
         FROM sales_offer o WHERE o.entry_date=:d AND o.customer_id=:c"""), {"d": t, "c": cid}).mappings().first()
     if not row:
         raise HTTPException(409, "There is no offer today to withdraw.")
-    if row["sold"]:
+    active = db.execute(text("""SELECT id, quote FROM sales_offer_event WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u
+        AND withdrawn_at IS NULL ORDER BY id"""), {"d": t, "c": cid, "u": user["id"]}).mappings().all()
+    if not active and row["sold"]:
         raise HTTPException(409, "This offer already has a sale. Remove the sold lines first.")
+    target = None
+    if active:
+        want = body.get("event_id")
+        target = next((e for e in active if str(e["id"]) == str(want)), None) if want not in (None, "") else active[-1]
+        if target is None:
+            raise HTTPException(409, "That offer was already withdrawn.")
+        db.execute(text("UPDATE sales_offer_event SET withdrawn_at=now(), withdraw_reason=:why WHERE id=:id"),
+                   {"id": target["id"], "why": body.get("reason")})
+    left = [e for e in active if target is None or e["id"] != target["id"]]
     if db.execute(text("SELECT to_regclass('public.sales_offer_withdrawal')")).scalar():
+        quote = target["quote"] if target is not None else row["quote"]
         db.execute(text("""INSERT INTO sales_offer_withdrawal(entry_date, customer_id, salesperson_id, quote, subject, to_addr, reason)
             VALUES (:d, :c, :u, CAST(:q AS jsonb), :s, :to, :why)"""),
-                   {"d": t, "c": cid, "u": user["id"], "q": json.dumps(row["quote"]) if row["quote"] else None,
+                   {"d": t, "c": cid, "u": user["id"], "q": json.dumps(quote) if quote else None,
                     "s": body.get("subject"), "to": body.get("to"), "why": body.get("reason")})
-    db.execute(text("DELETE FROM sales_offer WHERE id=:id"), {"id": row["id"]})
+    if left:
+        db.execute(text("UPDATE sales_offer SET quote=CAST(:q AS jsonb) WHERE id=:id"),
+                   {"q": json.dumps(left[-1]["quote"]) if left[-1]["quote"] else None, "id": row["id"]})
+    elif not row["sold"]:
+        db.execute(text("DELETE FROM sales_offer WHERE id=:id"), {"id": row["id"]})
     unconfirm_day(db, user["id"], t)
     db.commit()
-    return {"success": True}
+    return {"success": True, "offers_left": len(left), "still_offered": bool(left) or bool(row["sold"])}
 
 
 @router.post("/sales/day/confirm")

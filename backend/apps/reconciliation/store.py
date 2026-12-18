@@ -203,6 +203,8 @@ _CREATE = [
         "uploadedByName" text,
         "createdAt" timestamp NOT NULL DEFAULT now())""",
     'CREATE INDEX IF NOT EXISTS cheque_key_idx ON recon.cheque ("chequeKey")',
+    # DEPOSIT = banked now (direct deposit); PDC = post-dated cheque banked on its cheque date.
+    'ALTER TABLE recon.cheque ADD COLUMN IF NOT EXISTS "chequeType" text NOT NULL DEFAULT \'DEPOSIT\'',
     # The accounts team's own receipt book (Master Data -> Bank Statements -> Ledgers): one row per receipt voucher, paired with a bank credit.
     """CREATE TABLE IF NOT EXISTS recon.ledger_entry (
         id text PRIMARY KEY,

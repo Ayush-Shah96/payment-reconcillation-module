@@ -20,16 +20,19 @@ export function Marked({ text }) {
   return <div className="text-sm leading-6" dangerouslySetInnerHTML={{ __html: markedToHtml(text, true) }} />;
 }
 
-export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, onMarked, onClose, onError, onCustomerChanged }) {
+export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, eventId = null, eventItems = null, onMarked, onClose, onError, onCustomerChanged }) {
   const todayIso = todayIsoLocal();
   const formats = formatsProp;
   const columns = Object.keys(columnsProp).length ? columnsProp : COLUMN_LABELS;
   const phone = isPhone();
   const savedLines = offer?.lines || [];
   const seed = savedLines.length ? savedLines : [{}];
+  const blank = { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' };
+  // withdrawing one offer: start from what that offer said, so the withdrawal mail names the same products
+  const startItems = withdraw && eventItems?.length ? eventItems.map((l) => ({ ...blank, ...l })) : null;
   const [step, setStep] = useState('form');
   const [form, setForm] = useState({
-    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
+    items: startItems || seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
     extra: {},
     deliverTo: '',
     deliver: seed[0]?.deliver || customer.deliver_from || '',
@@ -75,7 +78,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   async function mark(channel) {
     if (withdraw) {
       await salesApi(`/customers/${customer.id}/offer-withdraw`, {
-        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel },
+        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel, event_id: eventId },
       });
     } else {
       await salesApi(`/customers/${customer.id}/offer-email`, {
@@ -105,7 +108,9 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
       : await copyRich({ html: emailHtml(email.marked), text: email.text });
     setCopied(ok ? what : 'failed');
     setTimeout(() => setCopied(''), 2000);
-    if (ok && what !== 'subject' && !withdraw) {           // copying the mail counts as sending the offer: the customer turns blue, the window stays open
+    if (ok && what !== 'subject' && withdraw) {              // copying the withdrawal mail withdraws the offer: the customer is unticked
+      try { await mark('copy'); } catch (e) { onError(e.message); }
+    } else if (ok && what !== 'subject') {           // copying the mail counts as sending the offer: the customer turns blue, the window stays open
       try {
         await salesApi(`/customers/${customer.id}/offer-email`, { method: 'POST', body: {
           items: form.items, to, cc, subject: email.subject, validity: email.valid, channel: 'copy', deal_type: format?.key || form.dealType } });
@@ -243,6 +248,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         </div>
         <div className="flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
+          {withdraw && <button className={`${btnGhost} !text-[#c0392b]`} disabled={busy} title="Unticks the offer without sending a withdrawal mail"
+            onClick={async () => { setBusy(true); try { await mark('no-email'); } catch (e) { onError(e.message); } finally { setBusy(false); } }}>Withdraw without email</button>}
           <button className={btnPrimary} onClick={async () => { await autoSaveEmails(); setStep('check'); }}>Preview email</button>
         </div>
       </Modal>
@@ -290,7 +297,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It also ticks <b>Offered</b>. Copy email does not.</p>
+          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It ticks <b>Offered</b>, and so does Copy email. You can offer the same customer again later; every offer is kept and can be withdrawn on its own.</p>
           <div className="flex flex-wrap gap-2">
             <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
             <button className={btnGhost} onClick={() => copyEmail('subject')}>{copied === 'subject' ? 'Copied ✓' : 'Copy subject'}</button>

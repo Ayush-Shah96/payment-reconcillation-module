@@ -136,6 +136,21 @@ def ensure_sales_schema(db) -> None:
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_name text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_email text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_cc text",
+        # every offer email copied / downloaded for a customer is kept, so one customer can be offered several times a day
+        # and one offer can be withdrawn without touching the others
+        """CREATE TABLE IF NOT EXISTS sales_offer_event (
+            id bigserial PRIMARY KEY,
+            entry_date date NOT NULL,
+            customer_id text NOT NULL,
+            salesperson_id text NOT NULL,
+            channel text,
+            subject text,
+            to_addr text,
+            quote jsonb,
+            sent_at timestamptz NOT NULL DEFAULT now(),
+            withdrawn_at timestamptz,
+            withdraw_reason text)""",
+        "CREATE INDEX IF NOT EXISTS sales_offer_event_day ON sales_offer_event(entry_date, customer_id)",
     ):
         db.execute(text(stmt))
 

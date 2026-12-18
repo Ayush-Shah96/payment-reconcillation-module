@@ -174,7 +174,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   }
 
   const mailCustomer = mailFor ? data.customers.find((c) => c.id === mailFor) : null;
-  const withdrawCustomer = withdrawFor ? data.customers.find((c) => c.id === withdrawFor) : null;
+  const withdrawCustomer = withdrawFor ? data.customers.find((c) => c.id === withdrawFor.id) : null;
+  const withdrawEvent = withdrawCustomer ? (offerOf[withdrawCustomer.id]?.events || []).find((e) => String(e.id) === String(withdrawFor.eventId)) || null : null;
   const detailsCustomer = detailsFor ? data.customers.find((c) => c.id === detailsFor) : null;
 
   return (
@@ -236,7 +237,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     onSold={() => openSold(c)}
                     onEmail={() => setMailFor(c.id)}
                     onDetails={() => setDetailsFor(c.id)}
-                    onWithdraw={() => setWithdrawFor(c.id)}
+                    onWithdraw={(eventId) => setWithdrawFor({ id: c.id, eventId })}
                     onDeal={(k) => setDeal(c, k)} formats={formats}
                     onEditorChange={(lines) => setDrafts((d) => ({ ...d, [c.id]: { lines } }))}
                     onSave={(lines) => saveEntry(c, lines)}
@@ -310,7 +311,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       )}
       {showTarget && <MyBoard data={data} offeredCount={offeredCount} soldCount={soldCount} todayValue={todayValue} onClose={() => setShowTarget(false)} />}
       {withdrawCustomer && (
-        <EmailOffer withdraw customer={withdrawCustomer} offer={offerOf[withdrawCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
+        <EmailOffer withdraw customer={withdrawCustomer} eventId={withdrawEvent?.id ?? null} eventItems={withdrawEvent?.items || null} offer={offerOf[withdrawCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setWithdrawFor(null)} onError={onError} onCustomerChanged={() => reload()}
           onMarked={() => { setWithdrawFor(null); notify(`Offer withdrawn: ${shortName(withdrawCustomer.name)}`); reload(); }} />
       )}
@@ -341,7 +342,7 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
             <span role="img" aria-label={sold ? 'Sold today' : entry ? 'Offered today' : 'Not offered yet'} title={sold ? 'Sold today' : entry ? 'Offered today' : 'Not offered yet'}
               className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border-2 text-[12px] font-bold leading-none text-white ${sold ? 'border-[#1f8a5b] bg-[#1f8a5b]' : entry ? 'border-[#2563eb] bg-[#2563eb]' : 'border-[#b9c2d3] bg-white'}`}>{entry ? '✓' : ''}</span>
             <div className="min-w-0">
-          <div className="font-medium text-[#1b2943]">{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>}</div>
+          <div className="font-medium text-[#1b2943]">{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>} {(entry?.events || []).length > 1 && <span className="ml-1 rounded-full bg-[#dbe7ff] px-1.5 py-0.5 align-middle text-[10px] font-semibold text-[#2563eb]" title="This customer was offered more than once today">{entry.events.length} offers</span>}</div>
           {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
             </div>
           </div>
@@ -356,7 +357,17 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
                 <option value="">Deal type…</option>
                 {formats.filter((f) => f.kind === 'offer').map((d) => <option key={d.key} value={d.key}>{d.name}</option>)}
               </select>
-              {!entry.sold && <button disabled={busy} onClick={onWithdraw} className="text-[11px] text-[#c0392b] underline">Withdraw offer</button>}
+              {(entry.events || []).map((ev) => {
+                const what = (ev.items || []).map((i) => i.product).filter(Boolean).slice(0, 2).join(', ');
+                const fmt = formats.find((f) => f.key === ev.deal_type)?.name;
+                return (
+                  <div key={ev.id} className="flex max-w-[190px] items-center gap-1.5 text-[10.5px] leading-3 text-[#4c5a71]">
+                    <span className="truncate" title={ev.subject || ''}>{ev.sent_at}{fmt ? ` · ${fmt}` : ''}{what ? ` · ${what}` : ''}</span>
+                    <button disabled={busy} onClick={() => onWithdraw(ev.id)} className="shrink-0 text-[#c0392b] underline" aria-label={`Withdraw the ${ev.sent_at} offer to ${c.name}`}>Withdraw</button>
+                  </div>
+                );
+              })}
+              {!(entry.events || []).length && !entry.sold && <button disabled={busy} onClick={() => onWithdraw(null)} className="text-[11px] text-[#c0392b] underline">Withdraw offer</button>}
             </div>
           )}
         </td>
