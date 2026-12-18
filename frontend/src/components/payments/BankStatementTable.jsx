@@ -31,6 +31,7 @@ export default function BankStatementTable() {
     const [exporting, setExporting] = useState(false);
     const [limit, setLimit] = useState(PAGE);
     const [showOpening, setShowOpening] = useState({});
+    const [kind, setKind] = useState('all');           // all | credit | debit
 
     const all = useMemo(() => data?.rows || [], [data]);
     const table = useColumnTable(all, COLUMNS);
@@ -55,9 +56,15 @@ export default function BankStatementTable() {
         finally { setLoading(false); }
     }, [setFilter]);
     useEffect(() => { load(); }, [load]);
-    useEffect(() => { setLimit(PAGE); }, [filters, table.sort]);
+    useEffect(() => { setLimit(PAGE); }, [filters, table.sort, kind]);
 
-    const rows = table.rows;
+    const filtered = table.rows;                      // after the column filters
+    const totals = useMemo(() => filtered.reduce((t, r) => {
+        if (r.deposit) { t.credits += 1; t.credit += Number(r.deposit) || 0; }
+        else if (r.withdrawal) { t.debits += 1; t.debit += Number(r.withdrawal) || 0; }
+        return t;
+    }, { credits: 0, credit: 0, debits: 0, debit: 0 }), [filtered]);
+    const rows = useMemo(() => (kind === 'credit' ? filtered.filter(r => r.deposit) : kind === 'debit' ? filtered.filter(r => r.withdrawal) : filtered), [filtered, kind]);
     // Closing depends on the Date and Bank columns only: searching or filtering amounts does not change what a bank held.
     const closing = useMemo(() => data?.closing || [], [data]);
 
@@ -86,6 +93,14 @@ export default function BankStatementTable() {
           </button>;
         })}
       </div>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Show credits or debits">
+        {[['all', 'All', null], ['credit', 'Credits', `${totals.credits.toLocaleString('en-IN')} · ${inr(totals.credit)}`], ['debit', 'Debits', `${totals.debits.toLocaleString('en-IN')} · ${inr(totals.debit)}`]].map(([k, label, sub]) => (
+          <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}
+            className={`rounded-lg border px-3 py-1.5 text-left text-[12px] font-semibold transition ${kind === k ? (k === 'debit' ? 'border-red-300 bg-red-50 text-red-800' : k === 'credit' ? 'border-green-300 bg-green-50 text-green-800' : 'border-blue-300 bg-blue-50 text-blue-800') : 'border-[#e0ddd4] bg-white text-slate-600 hover:border-blue-200'}`}>
+            {label}{sub && <span className="ml-2 text-[10.5px] font-normal tabular-nums opacity-80">{sub}</span>}
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ActiveFilters table={table} />
         <div className="ml-auto flex items-center gap-2">
@@ -109,7 +124,7 @@ export default function BankStatementTable() {
                 <td className={`is-num ${r.deposit ? 'is-credit' : r.withdrawal ? 'is-debit' : 'text-gray-300'}`}>{r.deposit ? money(r.deposit) : r.withdrawal ? money(r.withdrawal) : '—'}</td>
                 <td className={`is-num ${r.balance < 0 ? 'is-debit' : ''}`}>{r.balance === null ? '—' : money(r.balance)}</td>
               </tr>)}
-              {!rows.length && <tr><td colSpan={COLUMNS.length} className="text-center text-gray-400">No statement lines match the column filters.</td></tr>}</tbody>
+              {!rows.length && <tr><td colSpan={COLUMNS.length} className="text-center text-gray-400">No statement lines match the filters.</td></tr>}</tbody>
             </table>}
       </div>
       {rows.length > limit && <button type="button" onClick={() => setLimit(n => n + PAGE)} className="forecast-control self-center font-bold">Show more ({(rows.length - limit).toLocaleString('en-IN')} remaining)</button>}
