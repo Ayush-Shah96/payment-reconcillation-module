@@ -32,12 +32,52 @@ ADMIN_ROLES = ("admin", "super_admin")
 def role_for(db, user):
     r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"),
                    {"u": user["id"]}).mappings().first()
+    # Any user who can open Offers gets a profile automatically, so every login (new or restructured) sees all salespeople and works as before.
+    if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN", "ADMIN") or not r:
+        try:
+            from .sync import provision_profiles
+            if provision_profiles(db):
+                db.commit()
+                r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"), {"u": user["id"]}).mappings().first()
+            else:
+                db.rollback()
+        except Exception:
+            db.rollback()
     # A Super Admin of the application can always use every part of the Offers screen, with or without an assigned role.
     if str(user.get("role") or "").upper() in ("SUPER_ADMIN", "SUPERADMIN"):
         return {"role": "super_admin", "display_name": (r or {}).get("display_name") or user.get("name") or user.get("username") or user.get("email") or "Super admin"}
     if not r:
+        r = _auto_profile(db, user)
+    if not r:
         raise HTTPException(403, "Offers is open to you, but an admin has not linked you to a salesperson profile yet. Ask an admin to add you to the Sales Tracker.")
     return dict(r)
+
+
+def _pretty_name(name):
+    """'"AARTI KATKE- BULK"' -> 'Aarti Katke': drop BULK, quotes and dashes."""
+    words = [w for w in re.split(r"[^A-Za-z0-9.]+", str(name or "")) if w and w.upper() != "BULK"]
+    return " ".join(w.capitalize() for w in words).strip()
+
+
+def _auto_profile(db, user):
+    """Create the Offers profile on first visit for an active SALESMAN / ADMIN login, so no manual linking script is needed.
+    SALESMAN -> salesperson, ADMIN -> admin. Other roles (accountants, viewers...) are not given one."""
+    kind = {"SALESMAN": "salesperson", "ADMIN": "admin"}.get(str(user.get("role") or "").upper())
+    if not kind:
+        return None
+    base = _pretty_name(user.get("name") or user.get("username") or user.get("email")) or str(user.get("username") or user["id"])
+    try:
+        for display in (base, f"{base} ({user.get('username') or str(user['id'])[:6]})"):
+            if db.execute(text("SELECT 1 FROM sales_roles WHERE lower(display_name)=lower(:d)"), {"d": display}).first():
+                continue
+            db.execute(text("INSERT INTO sales_roles(user_id, display_name, role) VALUES (:u,:d,:r) ON CONFLICT (user_id) DO NOTHING"),
+                       {"u": user["id"], "d": display, "r": kind})
+            break
+        db.commit()
+    except Exception:
+        db.rollback()
+    r = db.execute(text("SELECT role, display_name FROM sales_roles WHERE user_id=:u"), {"u": user["id"]}).mappings().first()
+    return dict(r) if r else None
 
 
 def is_admin(role):

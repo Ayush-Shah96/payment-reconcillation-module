@@ -91,6 +91,9 @@ async def lifespan(app: FastAPI):
                 from apps.sales.sync import ensure_sales_schema
                 ensure_sales_schema(_db)
                 _db.commit()
+                from apps.sales.sync import provision_profiles
+                provision_profiles(_db)
+                _db.commit()
             except Exception:           # Sales Tracker tables not installed on this database
                 _db.rollback()
     except Exception:  # never block API start-up on the forecast backfill
