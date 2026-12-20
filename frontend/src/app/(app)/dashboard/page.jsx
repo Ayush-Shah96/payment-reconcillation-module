@@ -1171,12 +1171,10 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
 }
 // ── Customer Table ─────────────────────────────────────────────────────────────
 function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll }) {
-    const [page, setPage] = useState(1);
-    const pageSize = 50;
-    const pageCount = Math.max(1, Math.ceil(customers.length / pageSize));
-    const current = Math.min(page, pageCount);
-    const pageCustomers = customers.slice((current - 1) * pageSize, current * pageSize);
-    useEffect(() => setPage(1), [resetKey]);
+    const [visibleCount, setVisibleCount] = useState(50);
+    useEffect(() => { setVisibleCount(50); }, [resetKey]);
+    const pageCustomers = customers.slice(0, visibleCount);
+    const hasMore = visibleCount < customers.length;
     const allSelected = customers.length > 0 && customers.every((c) => selectedIds.has(c.id));
     const someSelected = customers.some((c) => selectedIds.has(c.id));
     return (<div className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
@@ -1194,7 +1192,7 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
             <SortTh col="overdue" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Overdue</SortTh>
             <SortTh col="days" current={sortKey} dir={sortDir} onSort={handleSort} align="center">Max Days</SortTh>
             <SortTh col="payPattern" current={sortKey} dir={sortDir} onSort={handleSort} align="center">Pay Pattern</SortTh>
-            <th className="text-right px-3 py-2.5 font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Actions</th>
+            <th className="text-right px-3 py-2.5 font-semibold text-right text-gray-500 text-[10px] uppercase tracking-[0.07em]">Payment</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#f0efe9]">
@@ -1280,13 +1278,10 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
         }))}
         </tbody>
       </table>
-      {!loading && customers.length > pageSize && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-[#e0ddd4] bg-white px-3 py-2 text-[11px] text-gray-600">
-        <span>Showing {(current - 1) * pageSize + 1}–{Math.min(current * pageSize, customers.length)} of {customers.length} customers</span>
-        <div className="flex items-center gap-2">
-          <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Previous</button>
-          <span>Page {current} / {pageCount}</span>
-          <button type="button" disabled={current >= pageCount} onClick={() => setPage(current + 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Next</button>
-        </div>
+      {!loading && hasMore && <div className="border-t border-[#e0ddd4] bg-white px-3 py-2 text-center">
+        <button type="button" onClick={() => setVisibleCount(c => c + 50)} className="rounded-lg border border-[#c5c2ae] px-5 py-1.5 text-[11.5px] font-semibold text-[#1b4f99] hover:bg-[#f0f5fc]">
+          Show more ({customers.length - visibleCount} remaining)
+        </button>
       </div>}
     </div>);
 }
@@ -1404,37 +1399,12 @@ function getInvoiceItemCode(inv) {
     return String(key ? fields[key] ?? '' : '').trim();
 }
 function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailModal, openWhatsApp, setNoteModal, invSortKey, invSortDir, handleInvSort }) {
-    const [itemFilter, setItemFilter] = useState('');
-    const [itemCodeFilter, setItemCodeFilter] = useState('');
-    const [page, setPage] = useState(1);
-    const pageSize = 100;
-    const itemCodes = useMemo(() => [...new Set(invoices.map(getInvoiceItemCode).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [invoices]);
-    const visibleInvoices = useMemo(() => invoices.filter((inv) => {
-        const description = getInvoiceItemDescription(inv).toLowerCase();
-        const code = getInvoiceItemCode(inv).toLowerCase();
-        return (!itemFilter || description.includes(itemFilter.trim().toLowerCase()) || code.includes(itemFilter.trim().toLowerCase()))
-            && (!itemCodeFilter || code === itemCodeFilter.toLowerCase());
-    }), [invoices, itemFilter, itemCodeFilter]);
-    const pageCount = Math.max(1, Math.ceil(visibleInvoices.length / pageSize));
-    const current = Math.min(page, pageCount);
-    const pageInvoices = visibleInvoices.slice((current - 1) * pageSize, current * pageSize);
-    useEffect(() => setPage(1), [resetKey, itemFilter, itemCodeFilter]);
+    const [visibleCount, setVisibleCount] = useState(50);
+    useEffect(() => { setVisibleCount(50); }, [resetKey, invoices.length]);
+    const visibleInvoices = invoices;
+    const pageInvoices = visibleInvoices.slice(0, visibleCount);
+    const hasMore = visibleCount < visibleInvoices.length;
     return (<div className="overflow-x-auto overflow-y-auto flex-1 min-h-0">
-      <div className="flex flex-wrap items-end gap-2 px-3 py-2 border-b border-[#e0ddd4] bg-white sticky top-0 z-10">
-        <div className="min-w-[220px] flex-1 max-w-md">
-          <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-500 mb-1">Filter by Item / Product</label>
-          <input value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} placeholder="Search item description or code..." className="w-full border border-[#c5c2ae] rounded-md px-2.5 py-1.5 text-[12px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]" />
-        </div>
-        <div className="min-w-[170px]">
-          <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-500 mb-1">Item Code</label>
-          <select value={itemCodeFilter} onChange={(e) => setItemCodeFilter(e.target.value)} className="w-full border border-[#c5c2ae] rounded-md px-2.5 py-1.5 text-[12px] bg-[#f4f3ef]">
-            <option value="">All item codes</option>
-            {itemCodes.map((code) => <option key={code} value={code}>{code}</option>)}
-          </select>
-        </div>
-        {(itemFilter || itemCodeFilter) && <button onClick={() => { setItemFilter(''); setItemCodeFilter(''); }} className="px-3 py-1.5 text-[12px] text-[#1b4f99] hover:underline">Clear item filters</button>}
-        <span className="ml-auto text-[11px] text-gray-500">{visibleInvoices.length} of {invoices.length} invoices</span>
-      </div>
       <table className="w-full text-[13px] min-w-[1120px]">
         <thead className="sticky top-0 z-10">
           <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
@@ -1463,11 +1433,12 @@ function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailMod
               O/D Days <InvSortIcon col="daysOverdue" current={invSortKey} dir={invSortDir}/>
             </th>
             <th className="text-center px-3 py-2.5 font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Status</th>
-            <th className="text-right px-3 py-2.5 font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Actions</th>
+            <th className="text-center px-3 py-2.5 font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Action</th>
+            <th className="text-right px-3 py-2.5 font-semibold text-right text-gray-500 text-[10px] uppercase tracking-[0.07em]">Payment</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#f0efe9]">
-          {loading ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : visibleInvoices.length === 0 ? (<tr><td colSpan={10} className="text-center py-12 text-gray-400">No invoices match the item filters</td></tr>) : pageInvoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
+          {loading ? (<tr><td colSpan={11} className="text-center py-12 text-gray-400">Loading…</td></tr>) : invoices.length === 0 ? (<tr><td colSpan={11} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : visibleInvoices.length === 0 ? (<tr><td colSpan={11} className="text-center py-12 text-gray-400">No invoices found</td></tr>) : pageInvoices.map((inv) => (<tr key={inv.id} className="hover:bg-[#fafaf7]">
               <td className="px-3 py-2.5 font-semibold text-gray-900">{inv.customerName}</td>
               <td className="px-3 py-2.5 font-mono text-[11.5px] text-[#1b4f99] bg-blue-50/30">{inv.invoiceNumber}</td>
               <td className="px-3 py-2.5 text-left min-w-[260px]">
@@ -1489,24 +1460,24 @@ function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailMod
                 </span>
               </td>
               <td className="px-3 py-2.5">
-                <div className="flex items-center justify-end gap-0.5">
-                  <ActionBtn title="Email" onClick={() => setEmailModal({ customer: inv.customer, invoice: inv })} icon={<svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>
-                  <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(inv.customer, inv)} icon={<svg className="w-3.5 h-3.5 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
-                  <ActionBtn title="Note" onClick={() => setNoteModal({ customer: inv.customer, invoice: inv })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100"/>
-                  {!inv.isPaid && (<ActionBtn title="Mark Paid" onClick={() => { if (confirmMarkPaid({ invoiceNumber: inv.invoiceNumber }))
-                handleMarkPaid(inv.id, true); }} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>)}
+                <div className="flex items-center justify-center gap-0.5">
+                  <ActionBtn title="Email" onClick={() => setEmailModal({ customer: { id: inv.customerId, name: inv.customerName }, invoice: inv })} icon={<svg className="w-3 h-3 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-blue-50 hover:text-blue-600"/>
+                  <ActionBtn title="WhatsApp" onClick={() => openWhatsApp({ id: inv.customerId, name: inv.customerName }, inv)} icon={<svg className="w-3 h-3 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
+                  <ActionBtn title="Note" onClick={() => setNoteModal({ customer: { id: inv.customerId, name: inv.customerName }, invoice: inv })} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
+                </div>
+              </td>
+              <td className="px-3 py-2.5">
+                <div className="flex items-center justify-end">
+                  {!inv.isPaid ? <button type="button" onClick={() => { if (confirmMarkPaid({ invoiceNumber: inv.invoiceNumber })) handleMarkPaid(inv.id, true); }} className="rounded-md bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700">Mark Paid</button> : <span className="text-[11px] font-semibold text-emerald-700">Paid</span>}
                 </div>
               </td>
             </tr>))}
         </tbody>
       </table>
-      {!loading && visibleInvoices.length > pageSize && <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-[#e0ddd4] bg-white px-3 py-2 text-[11px] text-gray-600">
-        <span>Showing {(current - 1) * pageSize + 1}–{Math.min(current * pageSize, visibleInvoices.length)} of {visibleInvoices.length} invoices</span>
-        <div className="flex items-center gap-2">
-          <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Previous</button>
-          <span>Page {current} / {pageCount}</span>
-          <button type="button" disabled={current >= pageCount} onClick={() => setPage(current + 1)} className="rounded border px-2.5 py-1 disabled:opacity-40">Next</button>
-        </div>
+      {!loading && hasMore && <div className="border-t border-[#e0ddd4] bg-white px-3 py-2 text-center">
+        <button type="button" onClick={() => setVisibleCount(c => c + 50)} className="rounded-lg border border-[#c5c2ae] px-5 py-1.5 text-[11.5px] font-semibold text-[#1b4f99] hover:bg-[#f0f5fc]">
+          Show more ({visibleInvoices.length - visibleCount} remaining)
+        </button>
       </div>}
     </div>);
 }

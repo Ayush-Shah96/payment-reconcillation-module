@@ -24,8 +24,11 @@ export default function CreditLimitPage() {
     const [customers, setCustomers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [editing, setEditing] = useState({});
+    const [selected, setSelected] = useState({});
+
     const [saving, setSaving] = useState(null);
     const [filterMode, setFilterMode] = useState('all');
+
     const [search, setSearch] = useState('');
     const [sortCol, setSortCol] = useState('name');
     const [sortDir, setSortDir] = useState('asc');
@@ -155,11 +158,8 @@ export default function CreditLimitPage() {
     const unsetCount = customers.filter(c => c.creditLimit === null && c.originalCreditLimit === null).length;
     const basisLabel = usageBasis === 'original' ? 'Original Credit Limit' : 'Credit Limit';
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
+
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div>
-          <h2 className="text-[15px] font-semibold text-gray-900">Credit Limits</h2>
-          <p className="text-[12px] text-gray-500 mt-0.5">Monitor outstanding vs credit limit. Set limits inline.</p>
-        </div>
         <div className="relative">
           <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/>
@@ -167,17 +167,6 @@ export default function CreditLimitPage() {
           <input type="text" placeholder="Search customers…" value={search} onChange={e => setSearch(e.target.value)} className={`pl-8 pr-3 py-1.5 border rounded-full text-[12.5px] w-52 focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 ${search ? 'border-[#1b4f99] ring-2 ring-blue-100' : 'border-[#c5c2ae]'}`}/>
         </div>
         <div className="flex items-center gap-2">
-          {/* Usage basis toggle */}
-          <div className="flex items-center gap-1.5 bg-white border border-[#c5c2ae] rounded-lg px-2 py-1">
-            <span className="text-[10px] text-gray-400 font-medium uppercase tracking-wide">Usage on:</span>
-            <button onClick={() => { setUsageBasis('original'); setBasisSetByUser(true); }} className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${usageBasis === 'original' ? 'bg-[#1b4f99] text-white' : 'text-gray-500 hover:text-gray-800'}`}>
-              Orig. Limit
-            </button>
-            <button onClick={() => { setUsageBasis('credit'); setBasisSetByUser(true); }} className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${usageBasis === 'credit' ? 'bg-[#1b4f99] text-white' : 'text-gray-500 hover:text-gray-800'}`}>
-              Credit Limit
-            </button>
-          </div>
-
           <button onClick={async () => {
             const { exportToExcel } = await import('@/lib/excel');
             exportToExcel(filtered.map(c => {
@@ -233,7 +222,9 @@ export default function CreditLimitPage() {
           <table className="w-full text-[13px]">
             <thead className="sticky top-0 z-10">
               <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
+                
                 <th onClick={() => handleSort('name')} className={`text-left px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'name' ? 'text-gray-800' : 'text-gray-500'}`}>Customer<SortIcon col="name"/></th>
+                
                 <th onClick={() => handleSort('outstanding')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'outstanding' ? 'text-gray-800' : 'text-gray-500'}`}>Outstanding<SortIcon col="outstanding"/></th>
                 <th onClick={() => handleSort('creditLimit')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'creditLimit' ? 'text-gray-800' : 'text-gray-500'}`}>Credit Limit<SortIcon col="creditLimit"/></th>
                 <th onClick={() => handleSort('origCreditLimit')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'origCreditLimit' ? 'text-gray-800' : 'text-gray-500'}`}>Orig. Credit Limit<SortIcon col="origCreditLimit"/></th>
@@ -250,13 +241,13 @@ export default function CreditLimitPage() {
                     </div>
                   </div>
                 </th>
-                <th onClick={() => handleSort('status')} className={`text-center px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'status' ? 'text-gray-800' : 'text-gray-500'}`}>Status<SortIcon col="status"/></th>
+
               </tr>
             </thead>
             <tbody className="divide-y divide-[#f0efe9]">
               {loading ? (Array.from({ length: 6 }).map((_, i) => (<tr key={i} className="animate-pulse">
-                    {Array.from({ length: 7 }).map((_, j) => (<td key={j} className="px-4 py-2.5"><div className="h-3 bg-gray-200 rounded"/></td>))}
-                  </tr>))) : sorted.length === 0 ? (<tr><td colSpan={7} className="text-center py-12">
+                    {Array.from({ length: 5 }).map((_, j) => (<td key={j} className="px-4 py-2.5"><div className="h-3 bg-gray-200 rounded"/></td>))}
+                  </tr>))) : sorted.length === 0 ? (<tr><td colSpan={5} className="text-center py-12">
                   <div className="text-gray-400">
                     <svg className="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/>
@@ -270,7 +261,9 @@ export default function CreditLimitPage() {
             const nearing = pct !== null && pct >= 80 && !exceeded;
             const isEditing = editing[c.id] !== undefined;
             return (<tr key={c.id} className={`hover:bg-[#fafaf7] transition-colors ${exceeded ? 'bg-red-50/30' : nearing ? 'bg-amber-50/30' : ''}`}>
+                    
                     <td className="px-4 py-2.5 font-semibold text-gray-900">{c.name}</td>
+
                     <td className="px-4 py-2.5 text-right font-semibold tabular-nums">{formatAmount(c.totalOutstanding)}</td>
                     {/* Credit Limit – editable */}
                     <td className="px-4 py-2.5 text-right">
@@ -300,18 +293,13 @@ export default function CreditLimitPage() {
                           </span>
                         </div>) : <span className="text-gray-300 text-[12px]">—</span>}
                     </td>
-                    {/* Status */}
-                    <td className="px-4 py-2.5 text-center">
-                      {exceeded ? <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 font-semibold">⚠ Exceeded</span>
-                    : nearing ? <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-semibold">Nearing</span>
-                        : eff ? <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-200">OK</span>
-                            : <span className="text-[10.5px] text-gray-400">No limit</span>}
-                    </td>
+
                   </tr>);
         })}
             </tbody>
           </table>
         </div>
       </div>
+
     </div>);
 }

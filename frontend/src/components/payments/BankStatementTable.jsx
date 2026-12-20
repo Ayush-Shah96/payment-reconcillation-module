@@ -101,13 +101,12 @@ export default function BankStatementTable() {
           </button>
         ))}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 -mt-1">
         <ActiveFilters table={table} />
-        <div className="ml-auto flex items-center gap-2">
-          <button type="button" onClick={() => load(true)} disabled={loading} className="forecast-control">↻ Refresh</button>
-          <button type="button" onClick={exportExcel} disabled={exporting || !rows.length} className="forecast-control">{exporting ? 'Preparing…' : '⬇ Excel'}</button>
-        </div>
+        <button type="button" onClick={() => load(true)} disabled={loading} className="forecast-control">↻ Refresh</button>
+        <button type="button" onClick={exportExcel} disabled={exporting || !rows.length} className="forecast-control">{exporting ? 'Preparing…' : '⬇ Excel'}</button>
       </div>
+
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</div>}
       {data?.truncated && <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">Only the latest {all.length.toLocaleString('en-IN')} of {data.total.toLocaleString('en-IN')} lines are loaded; sorting and filtering cover these.</div>}
 

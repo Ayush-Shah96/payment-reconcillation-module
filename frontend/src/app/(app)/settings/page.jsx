@@ -11,7 +11,6 @@ import { SalesmanMultiSelect } from '@/components/settings/SalesmanMultiSelect';
 import UsageLogs from '@/components/settings/UsageLogs';
 import MappingTab from '@/components/settings/MappingTab';
 const baseTabs = [
-    { key: 'email', label: 'Email Setup' },
     { key: 'templates', label: 'Templates' },
     { key: 'users', label: 'Users' },
     { key: 'activity', label: 'Usage Logs', adminOnly: true },
@@ -27,7 +26,7 @@ export default function SettingsPage() {
     const [savedSettings, setSavedSettings] = useState({});
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
-    const [activeTab, setActiveTab] = useState(() => searchParams.get('tab') || 'email');
+    const [activeTab, setActiveTab] = useState(() => { const t = searchParams.get('tab'); return (t && t !== 'email') ? t : 'templates'; });
     const isDirty = JSON.stringify(settings) !== JSON.stringify(savedSettings);
     useUnsavedWarning(isDirty);
     const { effectiveUser, isImpersonating } = useEffectiveSession();
@@ -59,16 +58,16 @@ export default function SettingsPage() {
     return (<div className="flex h-full overflow-hidden settings-workspace">
       {/* Settings tabs — horizontal navigation */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="settings-tabs-bar shrink-0 border-b border-slate-200 bg-white px-4 md:px-6 py-3">
-          <div className="settings-tabs-list flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
-            {filteredTabs.map((t) => (<button key={t.key} role="tab" aria-selected={activeTab === t.key} onClick={() => handleTabChange(t.key)} className={`settings-tab-button inline-flex items-center whitespace-nowrap rounded-xl border px-4 py-2.5 text-[12px] font-semibold transition-all ${activeTab === t.key ? 'border-[#00072D] bg-[#00072D] text-white shadow-sm' : 'border-slate-200 bg-[#f8fafc] text-slate-600 hover:border-slate-300 hover:bg-white hover:text-[#00072D]'}`}>
+        <div className="settings-tabs-bar shrink-0 border-b border-slate-200 bg-white">
+          <div className="flex overflow-x-auto" role="tablist" aria-label="Settings sections">
+            {filteredTabs.map((t) => (<button key={t.key} role="tab" aria-selected={activeTab === t.key} onClick={() => handleTabChange(t.key)} className={`inline-flex items-center whitespace-nowrap border-b-2 px-5 py-3.5 text-[12.5px] font-semibold transition-all ${activeTab === t.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}>
               {t.label}
             </button>))}
           </div>
         </div>
       {/* Main content */}
-      <main className="settings-main flex-1 overflow-y-auto bg-[#f4f3ef] p-4 md:p-7">
-        <div className={`settings-card mx-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6 ${['users','templates','activity','app-access','mapping'].includes(activeTab) ? 'max-w-none space-y-6' : 'max-w-4xl space-y-6'}`}>
+      <main className="settings-main flex-1 overflow-y-auto bg-[#f8f9fb] p-4 md:p-6">
+        <div className={`settings-card mx-auto ${['users','templates','activity','app-access','mapping','profile'].includes(activeTab) ? 'max-w-none' : 'max-w-5xl'} space-y-4`}>
 
           {activeTab === 'company' && (<>
             <Section title="Company Information" desc="Appears in reports, email signatures, and the sidebar.">
@@ -413,13 +412,7 @@ function ThemeToggle() {
     </div>);
 }
 function Section({ title, desc, children }) {
-    return (<div className="bg-white rounded-xl border border-[#e0ddd4] shadow-sm p-6 space-y-4">
-      <div>
-        <h2 className="font-semibold text-gray-900 text-[14px]">{title}</h2>
-        {desc && <p className="text-[12px] text-gray-500 mt-0.5">{desc}</p>}
-      </div>
-      {children}
-    </div>);
+    return (<div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">{children}</div>);
 }
 function Field({ label, children }) {
     return (<div>
@@ -773,58 +766,16 @@ function UsersTab() {
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]';
     return (<div className="space-y-4">
       {/* One table: SYSTEM USERS and STAFF ACCOUNTS */}
-      <div className="flex items-center gap-2">
-        <p className="text-[12px] text-gray-500">System users (Superadmin, Admin) and staff accounts (Salesman, Accountant) in one list. <b>Map OS</b> chooses which OS-sheet salesman entries a salesman login can see.</p>
-        <div className="flex-1"/>
+      <div className="flex items-center gap-2 flex-wrap">
         <label className="flex items-center gap-1.5 text-[12px] text-gray-600 cursor-pointer"><input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="h-3.5 w-3.5 accent-[#1b4f99]"/>Show inactive ({users.filter((u) => u.isActive === false).length})</label>
-        {(<button onClick={() => setShowForm(!showForm)} className="flex items-center gap-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white px-4 py-2 rounded-lg text-[12.5px] font-medium">
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
-            Add User
-          </button>)}
-        <div ref={infoRef} className="relative">
-          <button onClick={() => setShowRoleInfo(!showRoleInfo)} className="text-gray-400 hover:text-gray-600 transition-colors" title="Role restrictions">
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-          </button>
-          {showRoleInfo && (<div className="absolute right-0 top-full mt-2 w-80 bg-white border border-[#e0ddd4] rounded-xl shadow-lg p-4 z-50 text-[12px] text-gray-700 space-y-3">
-              <p className="font-semibold text-gray-900 text-[13px]">Restrictions for Salesman</p>
-              <div>
-                <p className="font-medium text-gray-900">What they can do:</p>
-                <ul className="list-disc list-inside mt-1 space-y-0.5 text-gray-600">
-                  <li>View and work with customers assigned to them</li>
-                  <li>Upload invoice files and send emails</li>
-                  <li>View dashboard, reports, and analytics for their customers</li>
-                </ul>
-              </div>
-              <div>
-                <p className="font-medium text-gray-900">What they cannot do:</p>
-                <ul className="list-disc list-inside mt-1 space-y-0.5 text-gray-600">
-                  <li>See or access customers not assigned to them</li>
-                  <li>Add, edit, or delete customer directory entries</li>
-                  <li>Reset system data or add sample/test data</li>
-                  <li>Manage other users or change system settings</li>
-                </ul>
-              </div>
-            </div>)}
-        </div>
+        <div className="flex-1"/>
+        <button onClick={() => setShowForm(!showForm)} className="flex items-center gap-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white px-4 py-2 rounded-lg text-[12.5px] font-medium">
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
+          Add User
+        </button>
       </div>
 
-      {/* Action buttons */}
-      <div className="flex items-center gap-2">
 
-        {(userRole === 'ADMIN' || canManageAll) && <button onClick={async () => {
-                setSyncingStaff(true);
-                setSyncResult(null);
-                const res = await fetch('/api/users/sync-staff', { method: 'POST' });
-                const data = await safeJson(res, { created: 0, skipped: 0 });
-                setSyncingStaff(false);
-                setSyncResult(`Created ${data.created} user(s), ${data.skipped} already existed.`);
-                loadUsers();
-                setTimeout(() => setSyncResult(null), 5000);
-            }} disabled={syncingStaff} className="flex items-center gap-1.5 bg-[#1b4f99] hover:bg-[#163d80] text-white px-3 py-2 rounded-lg text-[12.5px] font-medium disabled:opacity-60">
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-          {syncingStaff ? 'Syncing…' : 'Sync Staff'}
-        </button>}
-      </div>
       {syncResult && <div className="text-[12px] text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">{syncResult}</div>}
 
       {showForm && (<div className="border border-[#e0ddd4] rounded-xl p-4 space-y-3 bg-[#f4f3ef]">
@@ -918,11 +869,11 @@ function UsersTab() {
           </div>
         </div>)}
 
-      <div className="border border-[#e0ddd4] rounded-xl overflow-x-auto">
-        <table className="w-full text-[13px]">
-          <thead>
+      <div className="border border-[#e0ddd4] rounded-xl overflow-x-auto max-h-[60vh] overflow-y-auto">
+        <table className="w-full text-[11.5px]">
+          <thead className="sticky top-0 z-10">
             <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', 'Mapped Salesmen', 'Map OS', 'Actions'].map((h) => (<th key={h} className={`px-3 py-2.5 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.06em] ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>))}
+              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', 'Mapped Salesmen', 'Map OS', 'Actions'].map((h) => (<th key={h} className={`px-2 py-2 text-[9px] font-semibold text-gray-500 uppercase tracking-[0.06em] ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>))}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#f0efe9]">
@@ -931,11 +882,11 @@ function UsersTab() {
                   No users found. Use "Add User" to create one, or "Sync Staff" to create salesman logins from the people directory.
                 </td>
               </tr>) : filteredUsers.flatMap((u, i) => [(i === 0 || GROUP_OF(filteredUsers[i - 1].role) !== GROUP_OF(u.role)) ? (<tr key={`g-${u.id}`} className="bg-[#e9e7de]"><td colSpan={9} className="px-3 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-gray-600">{GROUP_OF(u.role)}</td></tr>) : null, (<tr key={u.id} className={`hover:bg-[#fafaf7] ${confirmDelete === u.id ? 'bg-red-50' : ''}`}>
-                <td className="whitespace-nowrap px-3 py-2 font-medium text-gray-900">{u.name || '–'}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-gray-500 text-[12.5px]">{u.username || '–'}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-gray-500 text-[12.5px]">{u.alias || '–'}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-gray-500 text-[12.5px]">{u.email}</td>
-                <td className="whitespace-nowrap px-3 py-2">
+                <td className="whitespace-nowrap px-2 py-1.5 font-medium text-gray-900">{u.name || '–'}</td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.username || '–'}</td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.alias || '–'}</td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.email}</td>
+                <td className="whitespace-nowrap px-2 py-1.5">
                   <span className="text-[10.5px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-100 font-medium">{u.role.replace(/_/g, ' ')}</span>
                 </td>
                 <td className="whitespace-nowrap px-3 py-2">
@@ -943,13 +894,13 @@ function UsersTab() {
                     {u.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
-                <td className="px-3 py-2 min-w-[180px]">
+                <td className="px-2 py-1.5 min-w-[130px]">
                   {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={salesmanOptionsFor(u)} selected={mappingsByUser[u.id]?.mappedSalesmenIds || []} onChange={(ids) => saveSalesmanMapping(u, ids)} disabled={savingMappingFor === u.id}/> : <span className="text-gray-300">–</span>}
                 </td>
-                <td className="px-3 py-2 min-w-[220px]">
+                <td className="px-2 py-1.5 min-w-[150px]">
                   {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={osOptions} selected={osMap[u.id] || []} onChange={(labels) => saveOsMap(u, labels)} disabled={savingOsFor === u.id}/> : <span className="text-[11px] text-gray-400">{GROUP_OF(u.role) === 'SYSTEM USERS' ? 'sees all' : 'not needed'}</span>}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right">
+                <td className="whitespace-nowrap px-2 py-1.5 text-right">
                   {editingUser?.id === u.id ? (<div className="flex flex-nowrap items-center justify-end gap-1.5">
                       <button onClick={saveEdit} disabled={saving} className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] text-white hover:bg-blue-700">Save</button>
                       <button onClick={() => setEditingUser(null)} className="rounded-md border border-gray-300 px-2.5 py-1 text-[11px] text-gray-600">Cancel</button>
@@ -981,9 +932,8 @@ function UsersTab() {
 }
 // ── App Access Tab ────────────────────────────────────────────────────────────
 const APP_ACCESS_COLUMNS = [
-  ['dashboard','Dashboard'],['follow-up','Follow-ups'],['forecast','Forecast'],['reconciliation','Reconcillation'],
-  ['discounting-option','Discount Option'],['payments','Payments'],['invoices','Invoices'],
-  ['credit-limit','Credit Limit'],['upload','Master Data'],['sales','Offers'],['settings','Settings'],
+  ['dashboard','Dashboard'],['sales','Offers'],['reconciliation','Reconciliation'],['forecast','Forecast'],
+  ['discounting-option','Discounting'],['payments','Payments'],['credit-limit','Credit Limits'],['settings','Settings'],
 ];
 function AppAccessTab({ currentUserId }) {
   const [users, setUsers] = useState([]);
@@ -991,6 +941,13 @@ function AppAccessTab({ currentUserId }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState('');
   const [error, setError] = useState('');
+  const [department, setDepartment] = useState('');
+  const [departmentTabs, setDepartmentTabs] = useState({});
+  const [departmentSaving, setDepartmentSaving] = useState(false);
+  const FIXED_DEPTS = ['Admin', 'Accounts', 'Sales', 'General'];
+  const dynamicDepts = [...new Set(users.map(u => u.department || u.departmentName || 'General'))];
+  const departments = [...new Set([...FIXED_DEPTS, ...dynamicDepts])].sort();
+  const departmentUsers = users.filter(u => (u.department || u.departmentName || 'General') === department && !['SUPER_ADMIN','SUPERADMIN'].includes(u.role));
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
@@ -1027,10 +984,34 @@ function AppAccessTab({ currentUserId }) {
   function setCell(uid, key, value) {
     setPermissions(prev => ({ ...prev, [uid]: { ...(prev[uid] || {}), [key]: value } }));
   }
+  const [accessMode, setAccessMode] = useState('user');
   return <div className="space-y-3">
-    <div className="flex items-center justify-between gap-3"><p className="text-[11px] text-gray-500">Check the applications each user is allowed to open. Changes apply to the sidebar, page routes and mapped APIs.</p><button onClick={load} className="px-3 py-1.5 border rounded-lg text-[11px]">Refresh</button></div>
+    <div className="flex items-center gap-2 flex-wrap">
+      <div className="flex rounded-lg border border-[#c5c2ae] overflow-hidden text-[12px]">
+        <button onClick={() => setAccessMode('user')} className={`px-4 py-2 font-semibold transition-colors ${accessMode==='user' ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>By User</button>
+        <button onClick={() => setAccessMode('dept')} className={`px-4 py-2 font-semibold transition-colors border-l border-[#c5c2ae] ${accessMode==='dept' ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>By Department</button>
+      </div>
+      <div className="flex-1"/>
+      <button onClick={load} className="px-3 py-1.5 border rounded-lg text-[11px] border-[#c5c2ae] text-gray-600 hover:bg-[#f4f3ef]">Refresh</button>
+    </div>
     {error && <p className="text-[12px] text-red-600 bg-red-50 rounded p-2">{error}</p>}
-    <div className="border border-[#e0ddd4] rounded-xl overflow-auto max-h-[65vh]">
+    {accessMode === 'dept' && <div className="space-y-3 rounded-xl border border-[#e0ddd4] bg-[#fafaf8] p-4">
+      <p className="text-[11px] text-gray-500">Choose a department and set which apps everyone in it can access.</p>
+      <div className="flex items-center gap-2">
+        <select className="rounded-lg border border-[#c5c2ae] bg-white px-3 py-2 text-[12px]" value={department} onChange={e => { setDepartment(e.target.value); setDepartmentTabs({}); }}><option value="">Choose department…</option>{departments.map(d => <option key={d} value={d}>{d}</option>)}</select>
+        {department && <span className="text-[11px] text-gray-500">{departmentUsers.length} users</span>}
+      </div>
+      {department && <>
+        <div className="flex flex-wrap gap-x-5 gap-y-3 rounded-lg bg-white border border-[#e0ddd4] p-3">
+          {APP_ACCESS_COLUMNS.map(([key,label]) => <label key={key} className="flex items-center gap-2 text-[12px] text-gray-700 cursor-pointer"><input type="checkbox" className="h-3.5 w-3.5 accent-[#1b4f99]" checked={departmentTabs[key] === true} onChange={e => setDepartmentTabs(v => ({...v,[key]:e.target.checked}))}/>{label}</label>)}
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] text-gray-500">Applies to all {departmentUsers.length} non-superadmin users in <b>{department}</b></span>
+          <button disabled={!departmentUsers.length || departmentSaving} onClick={async () => { setDepartmentSaving(true); setError(''); try { const results = await Promise.all(departmentUsers.map(u => fetch(`/api/users/${u.id}/tab-access`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({tabs:departmentTabs})}))); const bad = results.find(r => !r.ok); if (bad) throw new Error('Some department permissions could not be saved.'); await load(); } catch(e) { setError(e.message); } finally { setDepartmentSaving(false); } }} className="rounded-lg bg-[#1b4f99] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50">{departmentSaving ? 'Applying…' : 'Apply to department'}</button>
+        </div>
+      </>}
+    </div>}
+    {accessMode === 'user' && <div className="border border-[#e0ddd4] rounded-xl overflow-auto max-h-[65vh]">
       <table className="min-w-[1000px] w-full text-[11px]">
         <thead className="sticky top-0 bg-[#f0efe9] z-10"><tr><th className="text-left px-3 py-3 min-w-[200px]">User</th>{APP_ACCESS_COLUMNS.map(([key,label]) => <th key={key} className="px-2 py-3 text-center">{label}</th>)}<th className="px-3 py-3">Save</th></tr></thead>
         <tbody className="divide-y divide-gray-100">
@@ -1039,7 +1020,7 @@ function AppAccessTab({ currentUserId }) {
               const fixed = ['SUPER_ADMIN','SUPERADMIN'].includes(u.role);
               const isSelf = currentUserId && u.id === currentUserId;
               return <tr key={u.id} className="hover:bg-gray-50">
-                <td className="px-3 py-2"><div className="font-medium text-gray-800">{u.name || u.username || u.email}</div><div className="text-[10px] text-gray-400">{u.role}</div></td>
+                <td className="px-3 py-2"><div className="font-medium text-gray-800">{u.name || u.username || u.email}</div><div className="text-[10px] text-gray-400">{u.role} · {u.department || u.departmentName || 'General'}</div></td>
                 {APP_ACCESS_COLUMNS.map(([key]) => <td key={key} className="px-2 py-2 text-center"><input type="checkbox" checked={fixed || !!permissions[u.id]?.[key]} disabled={fixed || isSelf} onChange={e => setCell(u.id,key,e.target.checked)} /></td>)}
                 <td className="px-3 py-2 text-center"><button disabled={fixed || isSelf || saving===u.id} onClick={() => save(u)} className="px-2.5 py-1 rounded bg-[#1b4f99] text-white disabled:opacity-40">{fixed ? 'Full access' : isSelf ? 'Your account' : saving===u.id ? 'Saving…' : 'Save'}</button></td>
               </tr>;
@@ -1047,7 +1028,7 @@ function AppAccessTab({ currentUserId }) {
           {!loading && !users.length && <tr><td colSpan={APP_ACCESS_COLUMNS.length+2} className="text-center py-8 text-gray-400">No users found.</td></tr>}
         </tbody>
       </table>
-    </div>
+    </div>}
   </div>;
 }
 // ── Usage Logs Tab ────────────────────────────────────────────────────────────

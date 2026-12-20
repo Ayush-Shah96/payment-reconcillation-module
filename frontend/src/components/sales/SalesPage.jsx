@@ -70,18 +70,9 @@ export default function SalesPage() {
   const roleLabel = data.me.role === 'super_admin' ? 'Super admin' : data.me.role === 'admin' ? 'Admin' : 'Salesperson';
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 p-4 md:p-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <div className="text-[9px] font-extrabold uppercase tracking-[.16em] text-[#5676cb]">Commercial operations</div>
-          <h1 className="mt-1 text-[24px] font-extrabold tracking-[-.03em] text-[#1b2943]">Offers</h1>
-          <p className="mt-1 text-[11.5px] text-[#77839a]">{data.is_admin ? 'Everyone\'s offers, sales and customers.' : 'Your customers: offers, sold entries and emails for today.'}</p>
-        </div>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
           {data.is_admin && <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1f8a5b]" title="Checked every 5 seconds"><i className="inline-block h-2 w-2 rounded-full bg-[#1f8a5b]" />Live{liveAt ? ` · ${liveAt}` : ''}</span>}
           {data.me.role === 'super_admin' && <button onClick={switchMode} className="rounded-[9px] border border-[#315bd6] bg-[#f4f7ff] px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#e8eefc]">{entryMode ? 'Admin view' : 'Offer entry (all customers)'}</button>}
-          <span className="rounded-[9px] border border-[#e2e8f0] bg-white px-3 py-2 text-[11px] font-semibold text-[#4c5a71]">{data.me.name} · {roleLabel}</span>
-          <button onClick={() => load()} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[11.5px] font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]">Refresh</button>
-        </div>
       </div>
 
       {error && <div role="alert" className="rounded-[10px] border border-[#f0c9c9] bg-[#fdf1f1] p-3 text-[12px] text-[#a23f3f]">{error}</div>}

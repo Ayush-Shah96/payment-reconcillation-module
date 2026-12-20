@@ -66,6 +66,7 @@ export default function PeopleDirectoryTab() {
     const inp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 w-full bg-white';
     return (<div className="master-data-panel master-data-people bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col">
       {/* Header */}
+      <div className="px-3 py-1.5 bg-[#f4f7ff] border-b border-[#e0ddd4] text-[11px] text-[#4c5a71]">People in this directory are your team members (salespeople, ops, collection heads). They are not system users — add them here to assign to customers. Changes save immediately on clicking Save.</div>
       <div className="px-3 py-2 border-b border-[#e0ddd4] flex flex-wrap items-center gap-3">
         <div className="relative">
           <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -117,7 +118,7 @@ export default function PeopleDirectoryTab() {
         {loading ? (<div className="text-center py-10 text-gray-400 text-[13px]">Loading…</div>) : (<table className="w-full text-[12px]">
             <thead className="sticky top-0 z-10">
               <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-                <th className="text-left px-4 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Name</th>
+                <th className="text-left px-4 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em] min-w-[160px]">Name</th>
                 <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Phone</th>
                 <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Email</th>
                 <th className="text-left px-2 py-2 text-[10px] font-semibold text-gray-500 uppercase tracking-[0.07em]">Role</th>
@@ -129,7 +130,9 @@ export default function PeopleDirectoryTab() {
                 const e = getRowEdit(s);
                 const dirty = !!rowEdits[s.id];
                 return (<tr key={s.id} className={`${dirty ? 'bg-blue-50/20' : 'hover:bg-[#fafaf7]'} transition-colors`}>
-                    <td className="px-4 py-1.5 font-semibold text-gray-900 whitespace-nowrap">{s.name}</td>
+                    <td className="px-4 py-1">
+                      <input value={e.name} onChange={ev => setRowEdits(p => ({ ...p, [s.id]: { ...getRowEdit(s), ...p[s.id], name: ev.target.value } }))} className={inp} placeholder="Full name *" style={{ width: 160 }} required/>
+                    </td>
                     <td className="px-2 py-1">
                       <input value={e.phone} onChange={ev => setRowEdits(p => ({ ...p, [s.id]: { ...getRowEdit(s), ...p[s.id], phone: ev.target.value } }))} className={inp} placeholder="+91…" style={{ width: 120 }}/>
                     </td>

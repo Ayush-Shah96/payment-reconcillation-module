@@ -21,7 +21,6 @@ export default function UsageLogs() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [days, setDays] = useState(7);
-  const [q, setQ] = useState('');
   const [dept, setDept] = useState('');
   const [hideIdle, setHideIdle] = useState(false);
 
@@ -48,7 +47,7 @@ export default function UsageLogs() {
   const departments = useMemo(() => [...new Set(people.map((p) => p.dept))].sort(), [people]);
 
   const shown = people.filter((p) => (!dept || p.dept === dept) && (!hideIdle || p.total > 0 || p.emails > 0)
-    && (!q || `${p.name} ${p.email}`.toLowerCase().includes(q.toLowerCase())));
+);
   const groups = useMemo(() => {
     const m = new Map();
     shown.sort((a, b) => a.name.localeCompare(b.name)).forEach((p) => { if (!m.has(p.dept)) m.set(p.dept, []); m.get(p.dept).push(p); });
@@ -64,29 +63,26 @@ export default function UsageLogs() {
       load();
     } catch (e) { setError(e.message); }
   }
-  async function download() {
-    const { exportToExcel } = await import('@/lib/excel');
-    exportToExcel(shown.map((p) => ({ Department: p.dept, User: p.name, Email: p.email, ...Object.fromEntries(dates.map((d, i) => [d, Math.round(p.secs[i] / 60)])),
-      'Total minutes': Math.round(p.total / 60), 'Active days': p.active, 'Emails sent': p.emails, 'Most used page': pageName(p.top) })), 'Usage_Logs', 'Usage');
-  }
+
   const noActivity = people.filter((p) => !p.total && !p.emails).length;
   const grand = people.reduce((a, p) => a + p.total, 0);
   const th = 'px-2 py-3 text-center whitespace-nowrap';
 
   return <div className="space-y-3">
-    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-      {[['Total time', fmtTime(grand), `last ${days} days`], ['People', people.length, `${people.length - noActivity} used the app`],
-        ['No activity', noActivity, 'no time and no emails'], ['Departments', departments.length, departments.join(', ') || '—']].map(([l, v, s]) =>
-        <div key={l} className="rounded-xl border border-[#e0ddd4] bg-white p-3"><div className="text-[10.5px] font-semibold uppercase tracking-wide text-gray-500">{l}</div>
-          <div className="mt-1 text-xl font-semibold text-gray-900">{v}</div><div className="truncate text-[10.5px] text-gray-400">{s}</div></div>)}
+    <div className="flex flex-wrap items-center gap-3 text-[12px] text-gray-600 border-b border-[#e0ddd4] pb-2 mb-1">
+      <span><b>{fmtTime(grand)}</b> total · last {days} days</span>
+      <span className="text-gray-300">|</span>
+      <span><b>{people.length - noActivity}</b> / {people.length} active</span>
+      <span className="text-gray-300">|</span>
+      <span><b>{noActivity}</b> no activity</span>
+      <span className="text-gray-300">|</span>
+      <span><b>{departments.length}</b> dept{departments.length !== 1 ? 's' : ''}: {departments.join(', ')}</span>
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <select className={sel} value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Period"><option value={7}>Last 7 days</option><option value={14}>Last 14 days</option><option value={30}>Last 30 days</option></select>
       <select className={sel} value={dept} onChange={(e) => setDept(e.target.value)} aria-label="Department"><option value="">All departments</option>{departments.map((d) => <option key={d}>{d}</option>)}</select>
       <label className="flex items-center gap-1.5 text-[12px] text-gray-600"><input type="checkbox" checked={hideIdle} onChange={(e) => setHideIdle(e.target.checked)} />Hide people with no activity</label>
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search users…" className={`${sel} ml-auto w-48`} />
-      <button onClick={download} disabled={!shown.length} className="rounded-lg border px-3 py-1.5 text-[11px] disabled:opacity-50">Download Excel</button>
-      <button onClick={load} className="rounded-lg border px-3 py-1.5 text-[11px]">Refresh</button>
+
     </div>
     {error && <p role="alert" className="rounded bg-red-50 p-2 text-[12px] text-red-700">{error}</p>}
     <p className="text-[11px] text-gray-500">Each day shows time spent in the app as hours and minutes (<b>1h 22m</b>, <b>45m</b>). A day counts only while the app is open on screen. Two logins mapped as one person in Settings → Mapping are shown together.</p>

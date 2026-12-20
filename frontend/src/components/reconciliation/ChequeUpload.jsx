@@ -23,6 +23,8 @@ export default function ChequeUpload() {
     const [error, setError] = useState('');
     const [manual, setManual] = useState(false);
     const [view, setView] = useState('ALL');
+    const [pdcPopup, setPdcPopup] = useState(false);
+    const [pdcForm, setPdcForm] = useState({ type: 'PDC', chequeNo: '', customer: '', amount: '', date: '', bank: '', invoices: '', notes: '' });
     const [form, setForm] = useState({ type: 'DEPOSIT', chequeNo: '', customer: '', amount: '', date: '', bank: '', invoices: '' });
 
     async function request(options, fallback) {
@@ -89,6 +91,7 @@ export default function ChequeUpload() {
           {busy ? 'Working…' : 'Upload Excel / CSV'}
         </label>
         <button type="button" onClick={() => setManual(m => !m)} className={`px-4 py-2 rounded-lg border text-[12px] font-semibold ${manual ? 'border-[#1b4f99] bg-[#f0f5fc] text-[#1b4f99]' : 'border-[#d5d9e2] text-gray-700 hover:bg-[#f6f7fa]'}`}>+ Manual entry</button>
+        <button type="button" onClick={() => { setPdcForm({ type: 'PDC', chequeNo: '', customer: '', amount: '', date: '', bank: '', invoices: '', notes: '' }); setPdcPopup(true); }} className="px-4 py-2 rounded-lg border border-[#e8a33d] bg-[#fffbf0] text-[#8a5a10] text-[12px] font-semibold hover:bg-[#fef3c7]">+ Add PDC</button>
       </div>}
       {manual && (<form onSubmit={addManual} className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-[#e0ddd4] bg-[#fafaf7] p-4 sm:grid-cols-2 lg:grid-cols-3">
         <label className="block text-[10.5px] font-semibold text-gray-500">Type
@@ -140,5 +143,44 @@ export default function ChequeUpload() {
           </table>
         </div>
       </>)}
+      {/* PDC Popup */}
+      {pdcPopup && (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setPdcPopup(false)}>
+        <div className="bg-white rounded-2xl shadow-xl p-6 w-full max-w-lg mx-4" onClick={e => e.stopPropagation()}>
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="font-semibold text-[14px] text-gray-900">Add Post-Dated Cheque</h3>
+            <button onClick={() => setPdcPopup(false)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">×</button>
+          </div>
+          <form onSubmit={async e => {
+            e.preventDefault();
+            setBusy(true); setError(''); setMessage('');
+            try {
+              const res = await apiFetch('/api/reconciliation/upload/cheques', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ ...pdcForm, type: 'PDC' }) });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(json.detail || 'Could not add the cheque');
+              setData(json);
+              setMessage(`PDC cheque ${pdcForm.chequeNo} added.`);
+              setPdcPopup(false);
+            } catch(err) { setError(err.message); } finally { setBusy(false); }
+          }} className="grid grid-cols-2 gap-3">
+            <label className="block text-[10.5px] font-semibold text-gray-500 col-span-2">Customer name *
+              <input required value={pdcForm.customer} onChange={e => setPdcForm(f => ({...f, customer: e.target.value}))} placeholder="As in your customer list" className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <label className="block text-[10.5px] font-semibold text-gray-500">Cheque number *
+              <input required value={pdcForm.chequeNo} onChange={e => setPdcForm(f => ({...f, chequeNo: e.target.value}))} placeholder="e.g. 008539" inputMode="numeric" className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <label className="block text-[10.5px] font-semibold text-gray-500">Amount (₹) *
+              <input required value={pdcForm.amount} onChange={e => setPdcForm(f => ({...f, amount: e.target.value}))} placeholder="125000" inputMode="decimal" className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <label className="block text-[10.5px] font-semibold text-gray-500">Cheque date * (when to bank it)
+              <input required type="date" value={pdcForm.date} onChange={e => setPdcForm(f => ({...f, date: e.target.value}))} className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <label className="block text-[10.5px] font-semibold text-gray-500">Deposit bank
+              <input value={pdcForm.bank} onChange={e => setPdcForm(f => ({...f, bank: e.target.value}))} placeholder="Kotak, ICICI, RBL…" className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <label className="block text-[10.5px] font-semibold text-gray-500 col-span-2">Invoice numbers (optional)
+              <input value={pdcForm.invoices} onChange={e => setPdcForm(f => ({...f, invoices: e.target.value}))} placeholder="e.g. M06489, M06501 — for future payment matching" className="mt-1 w-full rounded-lg border border-[#d5d9e2] px-2.5 py-1.5 text-[12.5px] font-normal text-gray-900 focus:border-[#1b4f99] focus:outline-none"/></label>
+            <p className="col-span-2 text-[11px] text-[#8a5a10] bg-[#fffbf0] border border-[#fde68a] rounded-lg px-3 py-2">This PDC will show as <b>Upcoming</b> until its date, then <b>Due</b>. When the bank credit arrives, the system matches it automatically.</p>
+            <div className="col-span-2 flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setPdcPopup(false)} className="px-4 py-2 rounded-lg border border-[#d5d9e2] text-[12px] text-gray-600">Cancel</button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-[#e8a33d] hover:bg-[#d4912a] text-white text-[12px] font-semibold disabled:opacity-60">{busy ? 'Adding…' : 'Add PDC'}</button>
+            </div>
+          </form>
+        </div>
+      </div>)}
     </div>);
 }

@@ -35,6 +35,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [productQ, setProductQ] = useState('');
+  const [colSort, setColSort] = useState({ key: null, dir: 'asc' });
+  const [colFilters, setColFilters] = useState({});
   const [editing, setEditing] = useState(null);           // customer id with the sold editor open
   const [drafts, setDrafts] = useState(() => data.draft || {});
   const [busyId, setBusyId] = useState('');
@@ -46,6 +48,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [showMeeting, setShowMeeting] = useState(false);
   const formats = useMemo(() => mergeFormats(data.format_rows || []), [data.format_rows]);
   const [showTarget, setShowTarget] = useState(true); // opens on arrival, like the instructions did
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const undoStack = useRef([]);
   const [showIntro, setShowIntro] = useState(false);
   const [yCrossed, setYCrossed] = useState({});
@@ -80,18 +83,19 @@ export default function SalespersonView({ data, reload, onError, notify }) {
 
   const customers = useMemo(() => {
     const q = search.trim().toLowerCase();
-    let list = data.customers.filter((c) => !q || c.name.toLowerCase().includes(q) || (c.owner || '').toLowerCase().includes(q));
+    let list = data.customers.filter((c) => {
+      if (!q) return true;
+      if (c.name.toLowerCase().includes(q) || (c.owner || '').toLowerCase().includes(q)) return true;
+      // Also match by product: check if query matches any product name/code, then filter by customers who buy it
+      const matchedProductNames = (data.products || []).filter((x) => x.name.toLowerCase().includes(q) || (x.code || '').toLowerCase() === q).map((x) => x.name.toLowerCase());
+      if (matchedProductNames.length) return [...(c.bought || []), ...(c.sold_products || [])].some((x) => matchedProductNames.includes(String(x).toLowerCase()));
+      return false;
+    });
     if (filter === 'overdue') list = list.filter((c) => c.overdue_offer && !c.offered_today);
     if (filter === 'no15') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 15));
     if (filter === 'no30') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 30));
-    const p = productQ.trim().toLowerCase();
-    if (p) {
-      // A product code (IPA) also finds customers filed under the product's full name.
-      const names = (data.products || []).filter((x) => (x.code || '').toLowerCase() === p).map((x) => x.name.toLowerCase());
-      list = list.filter((c) => [...(c.bought || []), ...(c.sold_products || [])].some((x) => { const y = String(x).toLowerCase(); return y.includes(p) || names.includes(y); }));
-    }
     return sortForVisit(list);
-  }, [data.customers, data.products, search, filter, productQ]);
+  }, [data.customers, data.products, search, filter]);
 
   const offeredCount = data.customers.filter((c) => c.offered_today).length;
   const confirmed = !!data.day_confirmed;
@@ -178,6 +182,22 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const withdrawEvent = withdrawCustomer ? (offerOf[withdrawCustomer.id]?.events || []).find((e) => String(e.id) === String(withdrawFor.eventId)) || null : null;
   const detailsCustomer = detailsFor ? data.customers.find((c) => c.id === detailsFor) : null;
 
+  const sortedDisplayCustomers = (() => {
+    let displayList = [...customers];
+    if (colFilters.customer) displayList = displayList.filter(c => c.name.toLowerCase().includes(colFilters.customer.toLowerCase()));
+    if (colSort.key) {
+      displayList.sort((a, b) => {
+        let va = a[colSort.key], vb = b[colSort.key];
+        if (colSort.key === 'status') { va = offerOf[a.id]?.sold ? 2 : offerOf[a.id] ? 1 : 0; vb = offerOf[b.id]?.sold ? 2 : offerOf[b.id] ? 1 : 0; }
+        if (va == null) va = colSort.dir === 'asc' ? Infinity : -Infinity;
+        if (vb == null) vb = colSort.dir === 'asc' ? Infinity : -Infinity;
+        if (typeof va === 'string') return colSort.dir === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+        return colSort.dir === 'asc' ? (va > vb ? 1 : va < vb ? -1 : 0) : (va < vb ? 1 : va > vb ? -1 : 0);
+      });
+    }
+    return displayList;
+  })();
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#e4e9f1] bg-white p-4">
@@ -190,43 +210,51 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             <button className={btnGhost} onClick={() => setShowMyFormats(true)}>My formats</button>
             <button className="rounded-[10px] bg-[#1f8a5b] px-3 py-2 text-sm font-semibold text-white hover:bg-[#187049]" onClick={() => setShowReview(true)}>Review the Day</button>
             <button className={btnGhost} onClick={() => setShowMeeting(true)}>Meetings</button>
-            <button className={btnGhost} onClick={() => undo()} title="Ctrl + Z">↶ Undo</button>
-            <button className={btnGhost} disabled title="Coming soon">Edit past data (coming soon)</button>
           </div>
         </div>
 
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_260px]">
-        <div className="flex min-w-0 flex-col gap-4">
+        <div className="relative flex gap-0 items-start">
+        {/* Collapsible right sidebar toggle button */}
+        {!rightPanelOpen && <button onClick={() => setRightPanelOpen(true)} title="Open offers panel" aria-label="Open offers panel"
+          className="fixed right-0 top-1/3 z-30 flex h-16 w-5 items-center justify-center rounded-l-lg border border-r-0 border-[#c8d0e0] bg-white shadow-md text-[#4c5a71] hover:bg-[#f4f7ff] transition-colors" style={{top:'33vh'}}>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M8 2L4 6l4 4"/></svg>
+        </button>}
+        <div className="flex min-w-0 flex-1 flex-col gap-4" style={{ marginRight: rightPanelOpen ? '260px' : '20px', transition: 'margin-right 0.2s' }}>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-full sm:w-64">
-            <ProductInput value={productQ} products={data.products} onChange={setProductQ} placeholder="Customers who buy a product, e.g. IPA" />
+          <div className="relative min-w-0 flex-1">
+            <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#9aa5b5] pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+            <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers or products (press /)" aria-label="Search customers or products"
+              className="w-full rounded-[10px] border border-[#e4e9f1] bg-white pl-9 pr-8 py-2 text-sm" />
+            {search && <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9aa5b5] hover:text-[#4c5a71]" aria-label="Clear search">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>}
           </div>
-          <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers (press /)" aria-label="Search customers"
-            className="min-w-0 flex-1 rounded-[10px] border border-[#e4e9f1] bg-white px-3 py-2 text-sm" />
           <div className="flex flex-wrap gap-1" role="group" aria-label="Filter">
             {FILTERS.map(([k, l]) => (
               <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-3 py-1.5 text-xs ${filter === k ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>
             ))}
           </div>
-        </div>
-
-        {productQ.trim() && (
-          <p className="text-xs text-[#4c5a71]"><b>{customers.length}</b> customer{customers.length === 1 ? '' : 's'} buy or were offered “{productQ.trim()}”.{' '}
-            <button className="text-[#315bd6] underline" onClick={() => setProductQ('')}>Clear</button></p>
-        )}
-        <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
-          <table className="w-full min-w-[760px] text-left text-sm">
+        <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white w-full">
+          <table className="w-full text-left text-sm">
             <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] tracking-wide text-[#77839a]">
               <tr>
-                <th className="px-3 py-2 !text-left">Customer</th>
-                <th className="px-3 py-2 text-right">Last offer (days ago)</th>
+                <th className="px-3 py-2 !text-left cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'name' ? { key: 'name', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'name', dir: 'asc' })}>
+                  Customer {colSort.key === 'name' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
+                  {colFilters.customer && <span className="ml-1 rounded bg-[#315bd6] px-1 text-white text-[8px]">filtered</span>}
+                  <input className="ml-2 w-24 rounded border border-[#c8d0e0] bg-white px-1.5 py-0.5 text-[10px] font-normal normal-case tracking-normal text-gray-700 placeholder:text-gray-400 focus:outline-none focus:border-[#315bd6]" placeholder="Filter…" value={colFilters.customer || ''} onClick={e => e.stopPropagation()} onChange={e => setColFilters(f => ({...f, customer: e.target.value}))} />
+                </th>
+                <th className="px-3 py-2 text-right cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'days_offer' ? { key: 'days_offer', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'days_offer', dir: 'asc' })}>
+                  Last offer {colSort.key === 'days_offer' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
+                </th>
                 <th className="px-3 py-2 text-center">Email</th>
-                <th className="px-3 py-2 text-center">Sold</th>
+                <th className="px-3 py-2 text-center cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'status' ? { key: 'status', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'status', dir: 'asc' })}>
+                  Sold {colSort.key === 'status' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
+                </th>
                 <th className="px-3 py-2 text-center">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#f0f2f6]">
-              {customers.map((c) => {
+              {sortedDisplayCustomers.map((c) => {
                 const entry = offerOf[c.id];
                 const isRed = c.overdue_offer && !c.offered_today;
                 const busy = busyId === c.id;
@@ -253,43 +281,52 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <p className="text-xs text-[#77839a]">Box before the name: empty = not offered, blue ✓ = offer sent (email copied or downloaded), green ✓ with a green row = sold. Red row = not offered within the limit, white = not active in the Customer Master. Offer limit: {rules.offer_days} days (stars {rules.offer_days_star}). Ctrl + Z undoes the last tick.</p>
 
         </div>
-        <div className="flex flex-col gap-4 lg:sticky lg:top-4">
-        <aside className="rounded-[14px] border border-[#e4e9f1] bg-white p-4" aria-label="Offered today">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-[#1b2943]">Offered today</h3>
-            <span className="rounded-full bg-[#315bd6] px-2 py-0.5 text-xs font-bold text-white">{todayOffers.length}</span>
+        {/* Collapsible right sidebar */}
+        <div className="fixed right-0 z-20 flex flex-col border-l border-[#e4e9f1] bg-white shadow-lg transition-all duration-200"
+          style={{ width: rightPanelOpen ? '256px' : '0', overflow: 'hidden', top: 0, bottom: 0 }}
+          aria-label="Offers sidebar">
+          <div className="flex h-full w-[256px] flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between border-b border-[#e4e9f1] px-3 py-2.5">
+              <span className="text-[11px] font-extrabold uppercase tracking-[.08em] text-[#5676cb]">Offers Panel</span>
+              <button onClick={() => setRightPanelOpen(false)} className="rounded p-1 text-[#77839a] hover:bg-[#f4f7ff]" aria-label="Close panel">
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 1l12 12M13 1L1 13"/></svg>
+              </button>
+            </div>
+            <aside className="shrink-0 border-b border-[#e4e9f1] p-3" aria-label="Offered today">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered today</h3>
+                <span className="rounded-full bg-[#315bd6] px-2 py-0.5 text-xs font-bold text-white">{todayOffers.length}</span>
+              </div>
+              {todayOffers.length ? (
+                <ol className="max-h-[36vh] list-inside list-decimal space-y-1 overflow-auto text-[12px] text-[#1b2943]">
+                  {todayOffers.map((o) => (
+                    <li key={o.id}><button className="text-left hover:underline" onClick={() => jumpTo(o.customer_id)}>{o.customer}</button>
+                      {o.sold && <span className="ml-1 rounded bg-[#e3f5ec] px-1 text-[10px] font-semibold text-[#1f8a5b]">SOLD</span>}</li>
+                  ))}
+                </ol>
+              ) : <p className="text-[12px] text-[#77839a]">No offers yet today.</p>}
+            </aside>
+            <aside className="flex-1 overflow-hidden p-3" aria-label="Offered yesterday, not accepted">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}</h3>
+                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r)).length}</span>
+              </div>
+              <p className="mb-2 text-[10px] text-[#77839a]">No sale yet. Press ✕ to cross out.</p>
+              {yday.rows.length ? (
+                <ul className="max-h-[32vh] space-y-1 overflow-auto text-[12px]">
+                  {yday.rows.map((r) => (
+                    <li key={r.customer_id} className="flex items-center justify-between gap-2">
+                      <button className={`min-w-0 truncate text-left hover:underline ${isCrossed(r) ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)}>{r.customer}</button>
+                      <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
+                        aria-label={`${isCrossed(r) ? 'Bring back' : 'Cross out'} ${r.customer}`} title={isCrossed(r) ? 'Bring back' : 'Cross out'}>{isCrossed(r) ? '↺' : '✕'}</button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-[12px] text-[#77839a]">Nothing pending.</p>}
+            </aside>
           </div>
-          {todayOffers.length ? (
-            <ol className="max-h-[70vh] list-inside list-decimal space-y-1 overflow-auto text-sm text-[#1b2943]">
-              {todayOffers.map((o) => (
-                <li key={o.id}><button className="text-left hover:underline" onClick={() => jumpTo(o.customer_id)}>{o.customer}</button>
-                  {o.sold && <span className="ml-1 rounded bg-[#e3f5ec] px-1 text-[10px] font-semibold text-[#1f8a5b]">SOLD</span>}</li>
-              ))}
-            </ol>
-          ) : <p className="text-sm text-[#77839a]">No offers yet today.</p>}
-        </aside>
-        <aside className="rounded-[14px] border border-[#e4e9f1] bg-white p-4" aria-label="Offered yesterday, not accepted">
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}, not accepted</h3>
-            <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r)).length}</span>
-          </div>
-          <p className="mb-2 text-[11px] text-[#77839a]">No sale yet. Press ✕ to cross a customer out.</p>
-          {yday.rows.length ? (
-            <ul className="max-h-[40vh] space-y-1 overflow-auto text-sm">
-              {yday.rows.map((r) => (
-                <li key={r.customer_id} className="flex items-center justify-between gap-2">
-                  <button className={`min-w-0 truncate text-left hover:underline ${isCrossed(r) ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)}>{r.customer}</button>
-                  <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
-                    aria-label={`${isCrossed(r) ? 'Bring back' : 'Cross out'} ${r.customer}`} title={isCrossed(r) ? 'Bring back' : 'Cross out'}>{isCrossed(r) ? '↺' : '✕'}</button>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="text-sm text-[#77839a]">Nothing pending.</p>}
-        </aside>
         </div>
         </div>
-
-
       {showIntro && <InstructionsDialog onClose={() => dismissIntro(false)} onPermanent={() => dismissIntro(true)} />}
       {showMyFormats && <MyFormats formats={formats} onClose={() => setShowMyFormats(false)} onError={onError} notify={notify} reload={reload} />}
       {showReview && <ReviewDay offers={todayOffers} me={data.me} serverLead={data.report_lead} today={data.today} scorecard={data.scorecard} target={data.target} companyAverage={data.company_average}
@@ -320,6 +357,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <DetailsDialog customer={detailsCustomer} onClose={() => setDetailsFor(null)} onError={onError}
           onSaved={() => { setDetailsFor(null); notify('Saved to customer.'); reload(); }} />
       )}
+    </div>
     </div>
   );
 }
