@@ -28,6 +28,7 @@ from apps.actions.routes import router as actions_router
 from apps.staff.routes import router as staff_router
 from apps.users.routes import router as users_router
 from apps.analytics.routes import router as analytics_router
+from apps.analytics.discount_run_routes import router as discount_run_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
 from apps.reconciliation.cheques import router as reconciliation_cheque_router
@@ -317,7 +318,7 @@ routers = [
     authentication_router, administration_router, customers_router, customer_master_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, reconciliation_ledger_router, sales_router, mapping_router,
+    analytics_router, discount_run_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, reconciliation_ledger_router, sales_router, mapping_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

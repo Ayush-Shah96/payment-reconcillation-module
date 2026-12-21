@@ -42,10 +42,10 @@ function sheetFromRows(rows, widths) {
 }
 
 /** Builds the workbook: "Sheet 8" (customer summary, same columns as the workbook) and "Bills" (one line per costed bill). */
-export function buildSheet8Workbook({ rows, settings, asOn, profitFilter, groupFilter }) {
+export function buildSheet8Workbook({ rows, settings, asOn, profitFilter, groupFilter, note }) {
   const sum = key => rows.reduce((total, row) => total + Number(row[key] || 0), 0);
   const groupLabel = { all: 'all early days', under30: 'under 30 days', '31-60': '31-60 days', over60: 'over 60 days' }[groupFilter] || groupFilter;
-  const filterText = `Bills: ticked only · ${groupLabel} · ${profitFilter === 'yes' ? `only bills with profit on OD of at least ${Number(settings.profitThreshold).toLocaleString('en-IN')}` : 'all profit levels'}`;
+  const filterText = note || `Bills: ticked only · ${groupLabel} · ${profitFilter === 'yes' ? `only bills with profit on OD of at least ${Number(settings.profitThreshold).toLocaleString('en-IN')}` : 'all profit levels'}`;
 
   const summary = [
     [text('CHEM9', { font: { bold: true, sz: 14 }, border: undefined }), text('BILL DISCOUNTING SUMMARY AS ON', { font: { bold: true, sz: 11 }, border: undefined }), null,
@@ -54,15 +54,15 @@ export function buildSheet8Workbook({ rows, settings, asOn, profitFilter, groupF
       text(`Profit Abv Rs. ${Number(settings.profitThreshold).toLocaleString('en-IN')}`, { font: { bold: true, italic: true }, border: undefined }),
       text(`ROI- ${Number(settings.roiRate)}%`, { font: { bold: true }, border: undefined })],
     [text(filterText, { font: { italic: true, color: { rgb: '59657A' } }, border: undefined })],
-    ['CUSTOMER', 'RATE OF DISC', 'AMT', 'DELAY DAYS', 'AVG. EARLY DAYS', 'OD COST', 'DISC COST', 'PROFIT ON OD', 'INV BENEFIT', 'PROFIT ON INVT', 'Payment Date', 'Effective rate of int'].map(label => text(label, HEAD)),
+    ['CUSTOMER', 'RATE OF DISC', 'AMT', 'DELAY DAYS', 'AVG. EARLY DAYS', 'OD COST', 'DISC COST', 'PROFIT ON OD', 'INV BENEFIT', 'PROFIT ON INVT', 'Pay out date', 'Effective rate of int'].map(label => text(label, HEAD)),
   ];
   for (const row of rows) {
     summary.push([
       text(row.customerName, { font: { bold: true } }),
-      num(row.rate / 100, '0.00%', { fill: { fgColor: { rgb: 'FFFF00' } }, font: { bold: true } }),
+      num(row.rate === null || row.rate === undefined ? null : row.rate / 100, '0.00%', { fill: { fgColor: { rgb: 'FFFF00' } }, font: { bold: true } }),
       money(row.amount), num(row.delayDays, '0'), num(row.avgEarlyDays, '0.0'),
       money(row.odCost), money(row.discCost), money(row.profitOd, true), money(row.invBenefit), money(row.profitInv, true),
-      text(''), num(row.effectiveRate, '0.00%'),          // Payment Date is left empty on purpose
+      dateCell(row.payoutDate), num(row.effectiveRate, '0.00%'),
     ]);
   }
   const total = cell => ({ ...cell, s: { ...cell.s, ...TOTAL, font: { ...TOTAL.font, color: cell.s?.font?.color } } });
@@ -76,8 +76,8 @@ export function buildSheet8Workbook({ rows, settings, asOn, profitFilter, groupF
     for (const bill of row.bills.filter(b => b.counted)) {
       bills.push([
         text(row.customerName), text(bill.invoiceNumber || ''), dateCell(bill.erpDueDate),
-        dateCell(bill.dueDate, bill.dueDateSource === 'custom' ? { fill: { fgColor: { rgb: 'FFF2CC' } } } : {}), dateCell(row.payoutDate),
-        num(bill.earlyDays, '0'), num(row.delayDays, '0'), dateCell(bill.payDate), num(row.rate / 100, '0.00%'),
+        dateCell(bill.dueDate, bill.dueDateSource === 'custom' ? { fill: { fgColor: { rgb: 'FFF2CC' } } } : {}), dateCell(bill.payoutDate || row.payoutDate),
+        num(bill.earlyDays, '0'), num(row.delayDays, '0'), dateCell(bill.payDate), num(row.rate === null || row.rate === undefined ? null : row.rate / 100, '0.00%'),
         money(bill.amount), money(bill.discCost), money(bill.odCost), money(bill.invBenefit), money(bill.profitOd, true), money(bill.profitInv, true),
         num(bill.effectiveRate, '0.00%'), text(bill.daysGroup), text(bill.worthIt ? 'YES' : 'NO', { alignment: { horizontal: 'center' } }),
       ]);
@@ -115,6 +115,9 @@ const HEADERS = {
   delay: ['delaydays', 'delay'],
   early: ['earlydays'],
   invBenefit: ['investmentbenefit', 'invbenefit'],
+  // C2FO: early_payment_sent (the day the buyer sent money). LC register: NEGO`N (negotiation/bank payout date per bill).
+  discDate: ['earlypaymentsent', 'negon', 'negn', 'negotiationdate', 'negotiation'],  // C2FO: early_payment_sent; LC register: NEGO`N column
+  daysEarly: ['dayspaidearly'],
 };
 
 function toIsoDate(value) {
@@ -155,14 +158,19 @@ export function parseDiscountList(arrayBuffer, { roiRate = 7 } = {}) {
   if (!candidates.length) throw new Error('No table with an invoice number column and an amount column was found in this file.');
   const chosen = candidates.find(c => /eligible/i.test(c.name)) || candidates[0];
   const { grid, headerRow, keys } = chosen;
+  // What kind of list is this? C2FO export (has the day the early payment was sent), LC register (has an LC number), or any other bill list.
+  const kind = keys.includes('earlypaymentsent') ? 'C2FO' : keys.includes('lcno') ? 'LC' : 'OTHER';
   const first = list => { for (const h of list) { const i = keys.indexOf(h); if (i >= 0) return i; } return -1; };
-  const col = { amount: first(HEADERS.amount), due: first(HEADERS.due), customer: first(HEADERS.customer), rate: first(HEADERS.rate), delay: first(HEADERS.delay), early: first(HEADERS.early), invBenefit: first(HEADERS.invBenefit) };
-  const invoiceCols = HEADERS.invoice.map(h => keys.indexOf(h)).filter(i => i >= 0);
+  const col = { discDate: first(HEADERS.discDate), daysEarly: first(HEADERS.daysEarly), amount: first(HEADERS.amount), due: first(HEADERS.due), customer: first(HEADERS.customer), rate: first(HEADERS.rate), delay: first(HEADERS.delay), early: first(HEADERS.early), invBenefit: first(HEADERS.invBenefit) };
+  // C2FO has both invoice_id (buyer prefix|...|OUR invoice no.) and voucher_id (the buyer's own document no.): our number is the
+  // last '|' part of invoice_id, and the voucher is ignored so it can never match another bill.
+  const invoiceCols = HEADERS.invoice.map(h => keys.indexOf(h)).filter(i => i >= 0 && !(keys[i] === 'voucherid' && keys.includes('invoiceid')));
+  const ourNumber = text => { const parts = String(text ?? '').split('|').map(x => x.trim()).filter(Boolean); return parts.length >= 3 ? parts[parts.length - 1] : parts.join('|'); };
 
   const rows = [];
   for (let r = headerRow + 1; r < grid.length; r += 1) {
     const line = grid[r] || [];
-    const numbers = [...new Set(invoiceCols.map(i => String(line[i] ?? '').trim()).filter(Boolean))];
+    const numbers = [...new Set(invoiceCols.map(i => ourNumber(line[i])).filter(Boolean))];
     const amount = col.amount >= 0 ? toNumber(line[col.amount]) : null;
     if (!numbers.length || amount === null || amount <= 0) continue;          // blank / template lines
     let rate = col.rate >= 0 ? toNumber(line[col.rate]) : null;
@@ -177,6 +185,9 @@ export function parseDiscountList(arrayBuffer, { roiRate = 7 } = {}) {
     const shift = (iso, days) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
     let discDate = null; let benefitFrom = null;
     if (dueIso && earlyDays !== null && Number.isInteger(earlyDays)) discDate = shift(dueIso, -earlyDays);
+    const fileDiscDate = col.discDate >= 0 ? toIsoDate(line[col.discDate]) : null;       // C2FO early_payment_sent / LC negotiation date
+    if (fileDiscDate) discDate = fileDiscDate;
+    else if (!discDate && dueIso && col.daysEarly >= 0 && Number.isInteger(toNumber(line[col.daysEarly]))) discDate = shift(dueIso, -toNumber(line[col.daysEarly]));
     if (dueIso && invBenefit !== null && invBenefit > 0) {
       const days = Math.round((invBenefit * 365) / (amount * (roiRate / 100)));
       if (days > 0 && Math.abs((amount * (roiRate / 100) * days) / 365 - invBenefit) <= Math.max(2, invBenefit * 0.002)) {
@@ -184,7 +195,7 @@ export function parseDiscountList(arrayBuffer, { roiRate = 7 } = {}) {
       }
     }
     rows.push({
-      discDate, benefitFrom,
+      kind, discDate, benefitFrom,
       customer: col.customer >= 0 ? String(line[col.customer] ?? '').trim() || null : null,
       invoiceNumber: numbers.join('|'),
       amount,
@@ -193,5 +204,5 @@ export function parseDiscountList(arrayBuffer, { roiRate = 7 } = {}) {
       delayDays: col.delay >= 0 ? toNumber(line[col.delay]) : null,
     });
   }
-  return { rows, sheetName: chosen.name };
+  return { rows, sheetName: chosen.name, kind };
 }

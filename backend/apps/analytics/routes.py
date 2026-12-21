@@ -388,7 +388,7 @@ def discounting_sheet(request: Request, db: Session = Depends(get_db), user=Depe
         return {"rows": [], "settings": settings, "selectedCustomerIds": [], "meta": meta}
 
     customer_rows = _rows(db, f'SELECT c.id, c.name FROM public."Customer" c WHERE {scope_sql} ORDER BY c.name', scope_params)
-    override_ids = list((cfg.get("billDueDates") or {}).keys())
+    override_ids = list((cfg.get("billDueDates") or {}).keys()) + list((cfg.get("billDiscDates") or {}).keys())
     invoice_rows = _rows(db, f"""SELECT i.id, i."customerId" AS "customerId", i."invoiceNumber" AS "invoiceNumber",
             i."dueDate" AS "dueDate", i."outstandingAmount" AS amount
         FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId"
@@ -437,6 +437,8 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
       "customers": {"<customerId>": {"rate": 9.1|null, "delayDays": 3|null, "payoutDate": "YYYY-MM-DD"|null}},
       "picked": {"add": [invoiceId], "remove": [invoiceId]},
       "billDueDates": {"<invoiceId>": "YYYY-MM-DD"|null},
+      "billDiscDates": {"<invoiceId>": "YYYY-MM-DD"|null},
+      "clearPicked": true|false   (untick every bill and drop per-bill dates before applying "picked" / "billDiscDates"),
       "view": {"profit": "all"|"yes", "group": "all"|"under30"|"31-60"|"over60"}
     }
     A key that is present with null clears that value; a key that is absent is left alone.
@@ -444,7 +446,7 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
     from apps.analytics import discounting as disc
     if not isinstance(body, dict):
         raise HTTPException(400, "Invalid request body")
-    new_settings, new_customers, pick_add, pick_remove, new_due, new_view = {}, {}, [], [], {}, {}
+    new_settings, new_customers, pick_add, pick_remove, new_due, new_view, new_disc = {}, {}, [], [], {}, {}, {}
     try:
         settings_in = body.get("settings") or {}
         if "loanRate" in settings_in:
@@ -498,6 +500,12 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
         for invoice_id, raw in due_in.items():
             new_due[str(invoice_id)] = disc.validate_iso_date(raw, "Due date")
 
+        disc_in = body.get("billDiscDates") or {}
+        if not isinstance(disc_in, dict) or len(disc_in) > 20000:
+            raise ValueError("billDiscDates must be an object with at most 20,000 entries")
+        for invoice_id, raw in disc_in.items():
+            new_disc[str(invoice_id)] = disc.validate_iso_date(raw, "Pay-out date")
+
         view_in = body.get("view") or {}
         if "profit" in view_in:
             if view_in["profit"] not in ("all", "yes"):
@@ -517,7 +525,7 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
             allowed_customers = {str(r["id"]) for r in _rows(
                 db, f'SELECT c.id FROM public."Customer" c WHERE c.id=ANY(:ids) AND {scope_sql}',
                 {"ids": list(new_customers), **scope_params})}
-        invoice_ids = list(dict.fromkeys(pick_add + pick_remove + list(new_due)))
+        invoice_ids = list(dict.fromkeys(pick_add + pick_remove + list(new_due) + list(new_disc)))
         if invoice_ids:
             allowed_invoices = {str(r["id"]) for r in _rows(
                 db, f'SELECT i.id FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" '
@@ -528,9 +536,13 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
         ON CONFLICT (key) DO NOTHING"""), {"id": _id(), "key": SHEET8_SETTING_KEY})
     row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key FOR UPDATE', {"key": SHEET8_SETTING_KEY})
     cfg = _json(row.get("value") if row else None, {}) or {}
-    for key, default in (("settings", {}), ("customers", {}), ("picked", []), ("billDueDates", {}), ("view", {})):
+    for key, default in (("settings", {}), ("customers", {}), ("picked", []), ("billDueDates", {}), ("billDiscDates", {}), ("view", {})):
         cfg.setdefault(key, default)
     cfg.pop("excluded", None)                      # earlier build: bills were all counted unless excluded
+    if body.get("clearPicked") is True:             # a new weekly run: only the bills of this upload stay ticked
+        cfg["picked"], cfg["billDiscDates"] = [], {}
+        for entry in cfg["customers"].values():     # per-customer costing dates belonged to the previous run
+            entry.pop("discDate", None); entry.pop("benefitFrom", None); entry.pop("overrides", None)
     cfg["settings"].update(new_settings)
     cfg["view"].update(new_view)
     for cid, parsed in new_customers.items():
@@ -566,6 +578,13 @@ def save_discounting_sheet_config(body: dict, db: Session = Depends(get_db), use
             cfg["billDueDates"].pop(invoice_id, None)
         else:
             cfg["billDueDates"][invoice_id] = value
+    for invoice_id, value in new_disc.items():
+        if invoice_id not in allowed_invoices:
+            continue
+        if value is None:
+            cfg["billDiscDates"].pop(invoice_id, None)
+        else:
+            cfg["billDiscDates"][invoice_id] = value
     db.execute(text('UPDATE public."AppSetting" SET value=:value, "updatedAt"=now() WHERE key=:key'),
                {"key": SHEET8_SETTING_KEY, "value": json.dumps(cfg)})
     db.commit()

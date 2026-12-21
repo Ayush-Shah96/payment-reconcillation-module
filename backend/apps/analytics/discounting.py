@@ -132,7 +132,7 @@ def build_sheet(customers: list[dict], invoices: list[dict], config: dict, as_on
     customers: [{id, name, delayDays, delaySource}] (delay already resolved from the master)
     invoices:  [{id, customerId, invoiceNumber, dueDate, amount}] unpaid bills (ERP due date)
     config:    {settings, customers: {id: {rate, delayDays, payoutDate}}, picked: [ids],
-                billDueDates: {id: iso date}}
+                billDueDates: {id: iso date}, billDiscDates: {id: iso date}}
     """
     settings = {**DEFAULT_SETTINGS, **(config.get("settings") or {})}
     loan, roi, threshold = (float(settings["loanRate"]), float(settings["roiRate"]),
@@ -140,6 +140,7 @@ def build_sheet(customers: list[dict], invoices: list[dict], config: dict, as_on
     per_customer_cfg = config.get("customers") or {}
     picked = set(str(x) for x in (config.get("picked") or []))
     bill_due_dates = config.get("billDueDates") or {}
+    bill_disc_dates = config.get("billDiscDates") or {}     # per-bill pay-out date (a C2FO bill keeps the day it was sent)
     wanted_group = GROUP_FILTERS.get(group_filter)
 
     by_customer: dict[str, list[dict]] = {}
@@ -173,7 +174,9 @@ def build_sheet(customers: list[dict], invoices: list[dict], config: dict, as_on
             amount = float(inv["amount"] or 0)
             if due is None or amount <= 0:
                 continue
-            early = (due - payout).days
+            bill_payout = to_date(bill_disc_dates.get(str(inv["id"]))) or payout
+            bill_benefit_from = ben_custom or bill_payout
+            early = (due - bill_payout).days
             if early <= 0:                       # nothing to discount once it is due
                 continue
             not_due_amount += amount
@@ -183,11 +186,12 @@ def build_sheet(customers: list[dict], invoices: list[dict], config: dict, as_on
                 "erpDueDate": erp_due.isoformat() if erp_due else None,
                 "dueDate": due.isoformat(), "dueDateSource": "custom" if custom_due else "erp",
                 "amount": amount, "earlyDays": early,
+                "payoutDate": bill_payout.isoformat(), "payoutDateSource": "bill" if str(inv["id"]) in bill_disc_dates and to_date(bill_disc_dates.get(str(inv["id"]))) else payout_source,
                 "payDate": (due + timedelta(days=delay)).isoformat(),
                 "included": str(inv["id"]) in picked, "calculated": False,
             }
             if rate is not None:
-                benefit_days = max((due - benefit_from).days + delay, 0)
+                benefit_days = max((due - bill_benefit_from).days + delay, 0)
                 bill["benefitDays"] = benefit_days
                 bill.update(cost_bill(amount, rate, early, delay, loan, roi, threshold, benefit_days))
                 bill["calculated"] = True

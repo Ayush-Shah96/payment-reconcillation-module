@@ -37,7 +37,7 @@ function tone(value) {
   return Number(value) < 0 ? 'sheet8-neg' : '';
 }
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
-const EMPTY_DRAFT = { settings: {}, customers: {}, picked: {}, dueDates: {} };
+const EMPTY_DRAFT = { settings: {}, customers: {}, picked: {}, dueDates: {}, discDates: {}, replace: false };
 const EMPTY_SHEET = { rows: [], settings: { loanRate: 10.8, roiRate: 7, profitThreshold: 1000 }, selectedCustomerIds: [], meta: {} };
 
 /** A number/date input that edits a local draft and reports the value on blur or Enter. */
@@ -162,7 +162,7 @@ export default function DiscountingTab() {
     const customerEdits = Object.values(draft.customers).some(fields => Object.keys(fields).length > 0);
     const selectionChanged = selection.length !== serverSelection.length || selection.some(id => !serverSelection.includes(id));
     return customerEdits || selectionChanged || Object.keys(draft.settings).length > 0 || Object.keys(draft.picked).length > 0
-      || Object.keys(draft.dueDates).length > 0 || filters.asOn !== applied.asOn || filters.profit !== applied.profit || filters.group !== applied.group;
+      || Object.keys(draft.dueDates).length > 0 || Object.keys(draft.discDates).length > 0 || draft.replace || filters.asOn !== applied.asOn || filters.profit !== applied.profit || filters.group !== applied.group;
   }, [loading, draft, selection, serverSelection, filters, applied]);
 
   // ---- edits (nothing is sent until Save) ----------------------------------------------------
@@ -247,6 +247,8 @@ export default function DiscountingTab() {
       const remove = Object.keys(draft.picked).filter(id => !draft.picked[id]);
       if (add.length || remove.length) body.picked = { add, remove };
       if (Object.keys(draft.dueDates).length) body.billDueDates = draft.dueDates;
+      if (Object.keys(draft.discDates).length) body.billDiscDates = draft.discDates;
+      if (draft.replace) body.clearPicked = true;          // an upload replaces last week's ticked bills
       let response = await apiFetch('/api/analytics/discounting-option/sheet/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
@@ -273,18 +275,26 @@ export default function DiscountingTab() {
   }
 
   // ---- Import a list of bills ------------------------------------------------------------------
-  async function importFile(file) {
-    if (!file) return;
+  async function importFile(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
     setImporting(true); setError(''); setNotice(null);
     try {
-      const { rows: lines, sheetName } = parseDiscountList(await file.arrayBuffer(), { roiRate: Number(settingValue('roiRate')) || 7 });
-      if (!lines.length) throw new Error('The file has no bill lines (invoice number + amount).');
+      // One weekly run = all the files together (C2FO exports, LC register, the old "eligible" sheet ...).
+      const lines = []; const sheetNames = [];
+      for (const file of files) {
+        const parsed = parseDiscountList(await file.arrayBuffer(), { roiRate: Number(settingValue('roiRate')) || 7 });
+        parsed.rows.forEach(row => lines.push({ ...row, source: file.name }));
+        sheetNames.push(parsed.sheetName);
+      }
+      if (!lines.length) throw new Error('The files have no bill lines (invoice number + amount).');
+      const asOn = filters.asOn || applied.asOn;
       const response = await apiFetch('/api/analytics/discounting-option/sheet/match', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rows: lines.slice(0, 5000) }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.detail || 'Could not match the file');
-      const picked = {}; const dueDates = {}; const customers = {}; const newSelection = new Set(selection);
+      if (!response.ok) throw new Error(result.detail || 'Could not match the files');
+      const picked = {}; const dueDates = {}; const discDates = {}; const customers = {}; const newSelection = new Set(selection);
       let matched = 0; let byAmount = 0; let duplicates = 0; let customLines = 0; let matchedAmount = 0;
       const unmatched = []; const dateVotes = {};
       result.results.forEach(match => {
@@ -295,29 +305,28 @@ export default function DiscountingTab() {
         if (match.matchedBy === 'amount') byAmount += 1;
         newSelection.add(match.customerId);
         if (line.dueDate && line.dueDate !== match.erpDueDate) { dueDates[match.invoiceId] = line.dueDate; customLines += 1; }
+        if (line.discDate && line.discDate !== asOn) discDates[match.invoiceId] = line.discDate;   // C2FO: the day this bill was sent; no date = the sheet's pay-out date
         const fields = customers[match.customerId] || (customers[match.customerId] = {});
         if (line.rate !== null && fields.rate === undefined) fields.rate = String(line.rate);
         if (line.delayDays !== null && fields.delayDays === undefined) fields.delayDays = String(Math.round(line.delayDays));
-        for (const key of ['discDate', 'benefitFrom']) {                      // the workbook's own costing dates, most common one wins
-          if (!line[key]) continue;
-          const votes = (dateVotes[`${match.customerId}|${key}`] = dateVotes[`${match.customerId}|${key}`] || {});
-          votes[line[key]] = (votes[line[key]] || 0) + 1;
+        if (line.benefitFrom) {                                                // the old workbook's own benefit-from date, most common one wins
+          const votes = (dateVotes[match.customerId] = dateVotes[match.customerId] || {});
+          votes[line.benefitFrom] = (votes[line.benefitFrom] || 0) + 1;
         }
       });
-      for (const [voteKey, votes] of Object.entries(dateVotes)) {
-        const [customerId, key] = voteKey.split('|');
+      for (const [customerId, votes] of Object.entries(dateVotes)) {
         const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0][0];
-        if (best !== (filters.asOn || applied.asOn)) customers[customerId][key] = best;   // same as the sheet date = the default
+        if (best !== asOn) customers[customerId].benefitFrom = best;
       }
       setDraft(current => ({
-        ...current, picked: { ...current.picked, ...picked }, dueDates: { ...current.dueDates, ...dueDates },
+        ...current, replace: true, picked, dueDates, discDates,
         customers: Object.fromEntries([...new Set([...Object.keys(current.customers), ...Object.keys(customers)])]
           .map(id => [id, { ...(current.customers[id] || {}), ...(customers[id] || {}) }])),
       }));
       setSelection([...newSelection]);
-      setNotice({ fileName: file.name, sheetName, total: lines.length, matched, byAmount, duplicates, customLines, matchedAmount, unmatched });
+      setNotice({ fileName: files.map(f => f.name).join(', '), sheetName: sheetNames.join(', '), total: lines.length, matched, byAmount, duplicates, customLines, matchedAmount, unmatched });
     } catch (err) {
-      setError(err?.message || 'Could not read the file');
+      setError(err?.message || 'Could not read the files');
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -406,7 +415,7 @@ export default function DiscountingTab() {
         <option value="yes">Only bills above the profit threshold</option>
       </select>
       <button type="button" onClick={() => fileRef.current?.click()} disabled={importing} className="discounting-grid-action secondary" title="Pick bills from your discounting list: the Dec 26 workbook, a C2FO export or an LC register (.xlsx / .csv)">{importing ? 'Reading…' : '⇪ Import bills'}</button>
-      <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls,.csv" hidden onChange={event => importFile(event.target.files?.[0])} />
+      <input ref={fileRef} type="file" multiple accept=".xlsx,.xlsm,.xls,.csv" hidden onChange={event => importFile(event.target.files)} />
       <button type="button" onClick={download} disabled={dirty || sheetRows.length === 0} className="discounting-grid-action secondary" title={dirty ? 'Save first: the Excel has the saved figures' : 'Download Sheet 8 and its bills as Excel'}>⤓ Download Excel</button>
       <span className="sheet8-spacer" />
       <button type="button" onClick={() => setEditing(v => !v)} className={`discounting-grid-action secondary ${editing ? 'sheet8-editing' : ''}`} aria-pressed={editing} title="Edit Rate of Disc, AMT, Delay days, Avg. early days, Loan rate and ROI; the other columns are recalculated. Then press Save">{editing ? '✓ Done editing' : '✎ Edit'}</button>
