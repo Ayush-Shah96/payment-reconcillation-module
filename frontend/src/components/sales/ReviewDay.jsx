@@ -31,7 +31,9 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const todayIso = today || todayIsoLocal();
-  const rows = reportRows(offers).filter((r) => r.status === 'Sold');
+  const allRows = reportRows(offers);
+  const rows = allRows.filter((r) => r.status === 'Sold');
+  const offeredRows = allRows.filter((r) => r.status === 'Offered');
   const cleanLine = (l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: l.notes || '' });
   /* Edit a sold line right here: product, MT, rate or base freight. Saved when you leave the box. */
   async function saveCell(r, key, raw) {
@@ -41,8 +43,9 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     if ((key === 'qty' || key === 'rate') && value !== '' && !(Number(value) >= 0)) { onError(`${key === 'qty' ? 'MT' : '₹/kg'} must be a number.`); return; }
     setBusy(true);
     try {
-      const lines = o.lines.map((l, i) => cleanLine(i === r.lineIndex ? { ...l, [key]: value } : l));
-      await salesApi('/entries', { method: 'POST', body: { customer_id: o.customer_id, offered: true, lines, note: '' } });
+      const source = o.lines?.length ? o.lines : (o.quote?.items || []).map((x) => ({ product: x.product || '', qty: x.qty ?? '', rate: x.rate ?? '', deliver: x.deliver || x.from || '', pay: x.pay || '', freight: x.freight || '', notes: x.notes || '' }));
+      const lines = source.map((l, i) => cleanLine(i === r.lineIndex ? { ...l, [key]: value } : l));
+      await salesApi('/entries', { method: 'POST', body: { customer_id: o.customer_id, offered: !o.sold, lines, note: '' } });
       await (onEdited ? onEdited() : Promise.resolve());
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
@@ -144,8 +147,10 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
           </table>
         </div>
         <h3 className="mb-1 mt-4 text-sm font-semibold text-[#1b2943]">Offers sent, not sold yet ({sentRows.length})</h3>
-        <div className="max-h-[20vh] overflow-auto rounded-[10px] border border-[#e4e9f1] p-3 text-sm">
-          {sentRows.length ? <ol className="list-inside list-decimal space-y-0.5">{sentRows.map((r, i) => <li key={i}><b>{r.customer}</b>{r.products ? <span className="text-[#77839a]"> · {r.products}</span> : null}</li>)}</ol> : <span className="text-[#77839a]">None.</span>}
+        <div className="max-h-[24vh] overflow-auto rounded-[10px] border border-[#e4e9f1]">
+          {offeredRows.length ? <table className="w-full min-w-[700px] text-left text-sm"><thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-wide text-[#77839a]"><tr><th className="px-3 py-2">Customer</th><th className="px-3 py-2">Product</th><th className="px-3 py-2">MT</th><th className="px-3 py-2">₹/kg</th><th className="px-3 py-2">Dispatch</th></tr></thead><tbody className="divide-y divide-[#f0f2f6]">
+            {offeredRows.map((r) => <tr key={r.id}><td className="px-3 py-1.5 font-semibold">{r.customer}</td>{['product','qty','rate','deliver'].map((key) => <td key={key} className="px-2 py-1"><input key={`${r.id}-${key}-${r[key]}`} defaultValue={r[key]} disabled={busy} inputMode={key === 'product' || key === 'deliver' ? 'text' : 'decimal'} aria-label={`${key} for ${r.customer}`} onBlur={(e) => saveCell(r,key,e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} className="w-full min-w-[75px] rounded border border-transparent bg-transparent px-1.5 py-1 hover:border-[#d8dde8] focus:border-[#315bd6] focus:bg-white focus:outline-none" /></td>)}</tr>)}
+          </tbody></table> : <div className="p-3 text-sm text-[#77839a]">None.</div>}
         </div>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Back to my list</button>

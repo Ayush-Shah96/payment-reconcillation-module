@@ -65,6 +65,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const [emails, setEmails] = useState({ to: customer.email_to || '', cc: customer.email_cc || '' });
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState('');
+  const previewActionsRef = useRef(null);
+  const editToRef = useRef(null);
   // Always start on the five format tabs, even when this customer has no saved email address.
   useEffect(() => {
     if (step !== 'form' || withdraw || !offerFormats.length) return undefined;
@@ -150,6 +152,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   }
 
   const links = phoneLinks({ to, cc, subject: email.subject, text: email.text });
+  useEffect(() => { if (step !== 'check') return; const t = setTimeout(() => previewActionsRef.current?.querySelector('button:not([disabled])')?.focus(), 60); return () => clearTimeout(t); }, [step]);
 
   if (step === 'form') {
     const ci = `${inputCls} !min-h-[30px] !py-1`;          // compact inputs and labels so the whole form fits without scrolling
@@ -172,6 +175,17 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
           const moveTo = (name, selector) => {
             setSection(name);
             requestAnimationFrame(() => formRef.current?.querySelector(selector)?.focus());
+          };
+          const focusNext = (name) => {
+            const items = [...(formRef.current?.querySelectorAll(selectors[name]) || [])]
+              .filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest('[aria-hidden="true"]'));
+            const index = items.indexOf(active);
+            if (index >= 0 && index < items.length - 1) {
+              setSection(name);
+              items[index + 1]?.focus();
+            } else {
+              document.getElementById('preview-btn')?.focus();
+            }
           };
 
           // The five format tabs form a closed keyboard loop. Enter confirms the focused format.
@@ -202,25 +216,45 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             return;
           }
 
-          // Each category is its own Tab loop. Enter confirms the category and advances.
+          // Payment-term buttons must select the term and let PayInput focus its Days field.
+          // Do not let the generic Enter handler jump to Offer Validity afterwards.
+          if (currentSection === 'details' && active?.matches?.('[data-pay-type]') && e.key === 'Enter') {
+            e.preventDefault();
+            active.click();
+            return;
+          }
+
+          // Tab walks forward through the active section. The end of Delivery goes
+          // straight to Preview email (Offer Validity remains mouse-accessible).
           if (['products', 'details', 'validity'].includes(currentSection) && e.key === 'Tab') {
             const items = [...(formRef.current?.querySelectorAll(selectors[currentSection]) || [])]
               .filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest('[aria-hidden="true"]'));
             if (items.length) {
               e.preventDefault();
               const index = items.indexOf(active);
-              const next = e.shiftKey ? (index <= 0 ? items.length - 1 : index - 1) : (index < 0 || index >= items.length - 1 ? 0 : index + 1);
-              items[next]?.focus();
+              if (e.shiftKey) {
+                items[index <= 0 ? items.length - 1 : index - 1]?.focus();
+              } else if (index >= 0 && index < items.length - 1) {
+                items[index + 1]?.focus();
+              } else if (currentSection === 'details' || currentSection === 'validity') {
+                document.getElementById('preview-btn')?.focus();
+              } else {
+                items[0]?.focus();
+              }
             }
             return;
           }
           if (['products', 'details', 'validity'].includes(currentSection) && e.key === 'Enter') {
-            // Confirm a focused choice (e.g. payment term or validity mode) before advancing.
-            if (active?.tagName === 'BUTTON') active.click();
             e.preventDefault();
-            if (currentSection === 'products') moveTo('details', '[data-section="details"] input, [data-section="details"] select, [data-section="details"] button');
-            else if (currentSection === 'details') moveTo('validity', '[data-section="validity"] button, [data-section="validity"] input');
-            else document.getElementById('preview-btn')?.focus();
+            if (active?.tagName === 'BUTTON') active.click();
+            if (currentSection === 'products') {
+              moveTo('details', '[data-section="details"] input, [data-section="details"] select, [data-section="details"] button');
+            } else if (currentSection === 'details') {
+              // Enter from Days (or any other delivery field) advances one field at a time.
+              focusNext('details');
+            } else {
+              document.getElementById('preview-btn')?.focus();
+            }
           }
         }}>
         {!withdraw && (
@@ -231,7 +265,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
               {offerFormats.map((d) => (
                 <button key={d.key} id={`fmt-${d.key}`} type="button" role="radio" aria-checked={format?.key === d.key} title={d.hint}
                   onClick={() => { setForm((f) => ({ ...f, dealType: d.key })); setSection('formats'); }}
-                  className={`border-b-2 px-3 py-1.5 text-[12px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#315bd6] focus:ring-offset-1 ${format?.key === d.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+                  className={`border-b-2 px-3 py-1.5 text-[12px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#315bd6] focus:ring-offset-1 ${format?.key === d.key ? 'border-[#1b4f99] bg-[#eaf1ff] text-[#123d83] font-bold shadow-[inset_0_-2px_0_#1b4f99]' : 'border-transparent text-gray-500 hover:bg-[#f3f6fc] hover:text-gray-800'}`}>
                   {d.name}
                 </button>
               ))}
@@ -344,7 +378,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     <Modal title={`Preview email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[980px]">
       {editing ? (
         <div className="mb-3 rounded-[10px] border border-[#e4e9f1] p-3">
-          <label className={labelCls}>To (emails, comma separated)<input className={inputCls} value={emails.to} onChange={(e) => setEmails({ ...emails, to: e.target.value })} /></label>
+          <label className={labelCls}>Contact name<input className={inputCls} value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></label>
+          <label className={labelCls}>To (emails, comma separated)<input ref={editToRef} className={inputCls} value={emails.to} onChange={(e) => setEmails({ ...emails, to: e.target.value })} /></label>
           <label className={labelCls}>CC (emails, comma separated)<input className={inputCls} value={emails.cc} onChange={(e) => setEmails({ ...emails, cc: e.target.value })} /></label>
           <div className="flex justify-end"><button className={btnPrimary} disabled={busy} onClick={saveEmails}>Done</button></div>
         </div>
@@ -353,7 +388,14 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
           <div><span className="inline-block w-16 text-[#77839a]">To</span> {to ? <><b>{customer.name}</b> &lt;{to}&gt;</> : <span className="text-[#c0392b]">No email yet. Press Change emails or add it in Master data &gt; Customer Directory.</span>}</div>
           <div><span className="inline-block w-16 text-[#77839a]">CC</span> {cc || '—'}</div>
           {/* Quick actions: Download, Copy, Copy Subject — at the top for fast access */}
-          <div className="mb-2 flex flex-wrap gap-2">
+          <div ref={previewActionsRef} onKeyDown={(e) => {
+            if (e.key !== 'Tab') return;
+            const items = [...(previewActionsRef.current?.querySelectorAll('button:not([disabled])') || [])];
+            if (!items.length) return;
+            const i = items.indexOf(document.activeElement);
+            const n = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i < 0 || i === items.length - 1 ? 0 : i + 1);
+            e.preventDefault(); items[n]?.focus();
+          }} className="mb-2 flex flex-wrap gap-2">
             <button className={btnGhost} disabled={busy} onClick={downloadDraft} title="Download as .eml to open in Outlook">⬇ Download</button>
             <button className={btnGhost} onClick={() => copyEmail('body')}>{copied === 'body' ? '✓ Copied' : '⎘ Copy email'}</button>
             <button className={btnGhost} onClick={async () => { const ok = await copyRich({ html: `<b>${email.subject.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</b>`, text: email.subject }); setCopied(ok ? 'subj' : 'failed'); setTimeout(() => setCopied(''), 2000); }}>{copied === 'subj' ? '✓ Copied' : '⎘ Copy subject'}</button>
@@ -370,7 +412,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
       {passed && (
         <p role="alert" className="mt-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">{time12(validity.time)} has already passed today. Press ← Change details to pick a later time.</p>
       )}
-      <p className="mt-3 text-xs text-[#77839a]">Words in <b><i>bold italics</i></b> come from your offer boxes. {!editing && <button className="text-[#315bd6]" onClick={() => setEditing(true)}>Change emails or contact name</button>}</p>
+      <p className="mt-3 text-xs text-[#77839a]">Words in <b><i>bold italics</i></b> come from your offer boxes. {!editing && <button className="text-[#315bd6]" onClick={() => { setEditing(true); requestAnimationFrame(() => editToRef.current?.focus()); }}>Change emails or contact name</button>}</p>
 
       {phone ? (
         <div className="mt-4 space-y-2">

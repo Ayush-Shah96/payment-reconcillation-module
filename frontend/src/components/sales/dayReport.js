@@ -30,23 +30,28 @@ export const lineTotal = (qty, rate, freight) => lineValue(qty, (Number(rate) ||
 /* One row per sold line, then one per customer who was only offered. Sold boxes left empty are marked missing. */
 export function reportRows(offers) {
   const ordered = [...offers.filter((o) => o.sold), ...offers.filter((o) => !o.sold)];
-  return ordered.flatMap((o) => (o.lines.length ? o.lines : [null]).map((l, i) => {
-    const base = {
-      id: `${o.id}-${i}`, date: fmtDate(o.entry_date), customer: shortName(o.customer),
-      offerId: o.id, customerId: o.customer_id, lineIndex: i,
-      status: l ? 'Sold' : 'Offered', missing: [],
-    };
-    if (!l) return { ...base, product: '', qty: '', rate: '', deliver: '', freight: '', total: '', value: '' };
-    const missing = ['product', 'qty', 'rate'].filter((k) => blank(l[k]));
-    return {
-      ...base,
-      product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '',
-      freight: l.freight ?? '', freightShown: freightFrom(l.freight),
-      total: blank(l.rate) ? '' : String(Number(((Number(l.rate) || 0) + freightNum(l.freight)).toFixed(2))),
-      value: missing.includes('qty') || missing.includes('rate') ? '' : lineTotal(l.qty, l.rate, l.freight).toFixed(3),
-      missing,
-    };
-  }));
+  return ordered.flatMap((o) => {
+    const sourceLines = o.lines?.length ? o.lines : (!o.sold
+      ? (o.quote?.items || []).map((x) => ({ product: x.product || '', qty: x.qty ?? '', rate: x.rate ?? '', deliver: x.deliver || x.from || '', freight: x.freight || '' }))
+      : []);
+    return (sourceLines.length ? sourceLines : [null]).map((l, i) => {
+      const base = {
+        id: `${o.id}-${i}`, date: fmtDate(o.entry_date), customer: shortName(o.customer),
+        offerId: o.id, customerId: o.customer_id, lineIndex: i,
+        status: o.sold ? 'Sold' : 'Offered', missing: [],
+      };
+      if (!l) return { ...base, product: '', qty: '', rate: '', deliver: '', freight: '', total: '', value: '' };
+      const missing = ['product', 'qty', 'rate'].filter((k) => blank(l[k]));
+      return {
+        ...base,
+        product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '',
+        freight: l.freight ?? '', freightShown: freightFrom(l.freight),
+        total: blank(l.rate) ? '' : String(Number(((Number(l.rate) || 0) + freightNum(l.freight)).toFixed(2))),
+        value: missing.includes('qty') || missing.includes('rate') ? '' : lineTotal(l.qty, l.rate, l.freight).toFixed(3),
+        missing,
+      };
+    });
+  });
 }
 
 export function reportTotals(offers) {
