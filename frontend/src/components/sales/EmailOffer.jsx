@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { salesApi } from './api';
 import ProductInput from './ProductInput';
 import PlaceInput from './PlaceInput';
@@ -11,6 +11,7 @@ import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, copyRich
 import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal, densityFor } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
+const OFFER_FORMAT_ORDER = ['bt', 'delivered', 'exworks', 'cipla', 'direct'];
 function loadValidity() {
   try { return JSON.parse(localStorage.getItem(VALID_KEY)) || { mode: 'hours', hours: '4', time: '18:00' }; } catch { return { mode: 'hours', hours: '4', time: '18:00' }; }
 }
@@ -31,6 +32,8 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   // withdrawing one offer: start from what that offer said, so the withdrawal mail names the same products
   const startItems = withdraw && eventItems?.length ? eventItems.map((l) => ({ ...blank, ...l })) : null;
   const [step, setStep] = useState('form');
+  const [section, setSection] = useState('formats');   // keyboard section: formats | products | details | validity
+  const formRef = useRef(null);
   const [form, setForm] = useState({
     items: startItems || seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
     extra: {},
@@ -46,7 +49,10 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     withdraw,
     offeredAt: offer?.quote?.validity ? '' : 'earlier today',
   });
-  const offerFormats = formats.filter((f) => f.kind === 'offer');
+  // Keep the five customer-facing formats in the exact order used by the offer workflow.
+  const offerFormats = formats
+    .filter((f) => f.kind === 'offer' && OFFER_FORMAT_ORDER.includes(f.key))
+    .sort((a, b) => OFFER_FORMAT_ORDER.indexOf(a.key) - OFFER_FORMAT_ORDER.indexOf(b.key));
   const withdrawFormats = formats.filter((f) => f.kind === 'withdraw');
   const format = withdraw
     ? (withdrawFormats.find((f) => f.key === form.wdKey) || withdrawFormats[0] || null)
@@ -59,6 +65,18 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const [emails, setEmails] = useState({ to: customer.email_to || '', cc: customer.email_cc || '' });
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState('');
+  // Always start on the five format tabs, even when this customer has no saved email address.
+  useEffect(() => {
+    if (step !== 'form' || withdraw || !offerFormats.length) return undefined;
+    const timer = setTimeout(() => {
+      const first = document.getElementById(`fmt-${offerFormats[0].key}`);
+      first?.focus();
+      setSection('formats');
+    }, 80);
+    return () => clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, withdraw]);
+
 
   const setItem = (i, k, v) => setForm((f) => ({ ...f, items: f.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
   const addItem = () => setForm((f) => ({ ...f, items: [...f.items, { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' }] }));
@@ -131,18 +149,6 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
-  /* Emails typed here are saved for the customer (the Customer Directory too), so nobody types them again. */
-  async function autoSaveEmails() {
-    const changed = emails.to.trim() !== String(customer.email_to || '').trim() || emails.cc.trim() !== String(customer.email_cc || '').trim();
-    if (!changed || !(emails.to.trim() || emails.cc.trim())) return;
-    try {
-      await salesApi(`/customers/${customer.id}/details`, { method: 'PATCH', body: {
-        to: emails.to, cc: emails.cc, contact: form.contact, pay: form.pay, deliver: form.deliver, signature: customer.signature || '',
-      } });
-      onCustomerChanged();
-    } catch (e) { onError(`Could not save the emails for this customer: ${e.message}`); }
-  }
-
   const links = phoneLinks({ to, cc, subject: email.subject, text: email.text });
 
   if (step === 'form') {
@@ -152,29 +158,80 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     const extraRow = uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || usesToken('ITEM_DELIVERY') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
     return (
       <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
-        <div className="mb-2.5 rounded-lg border border-[#cfd9ee] bg-[#f6f9ff] px-3 py-2">
-          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
-            <label className={lc}>To (email IDs, comma separated)
-              <input className={`${ci} ${to.trim() ? '' : '!border-[#e0a3a3] !bg-[#fff8f8]'}`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
-                onChange={(e) => setEmails({ ...emails, to: e.target.value })} />
-            </label>
-            <label className={lc}>CC (you are added automatically)
-              <input className={ci} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
-            </label>
-          </div>
-          <p className="truncate text-[10.5px] leading-4 text-[#77839a]">
-            {!to.trim() && <span className="mr-2 text-[#a23f3f]">No email ID for this customer yet; type it here.</span>}
-            {cc && <>Copy to: {cc}</>} · Saved for this customer when you press Preview.
-          </p>
-        </div>
+        <div ref={formRef} onKeyDown={(e) => {
+          const active = document.activeElement;
+          const fmtKeys = offerFormats.map((f) => f.key);
+          const activeFormat = fmtKeys.find((key) => active?.id === `fmt-${key}`);
+          const sectionNode = active?.closest('[data-section]');
+          const currentSection = sectionNode?.getAttribute('data-section');
+          const selectors = {
+            products: '[data-section="products"] input:not([disabled]), [data-section="products"] select:not([disabled]), [data-section="products"] button:not([disabled])',
+            details: '[data-section="details"] input:not([disabled]), [data-section="details"] select:not([disabled]), [data-section="details"] button:not([disabled])',
+            validity: '[data-section="validity"] input:not([disabled]), [data-section="validity"] select:not([disabled]), [data-section="validity"] button:not([disabled])',
+          };
+          const moveTo = (name, selector) => {
+            setSection(name);
+            requestAnimationFrame(() => formRef.current?.querySelector(selector)?.focus());
+          };
+
+          // The five format tabs form a closed keyboard loop. Enter confirms the focused format.
+          if (activeFormat && e.key === 'Tab') {
+            e.preventDefault();
+            const index = fmtKeys.indexOf(activeFormat);
+            const next = e.shiftKey ? (index - 1 + fmtKeys.length) % fmtKeys.length : (index + 1) % fmtKeys.length;
+            const target = document.getElementById(`fmt-${fmtKeys[next]}`);
+            target?.focus();
+            target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            return;
+          }
+          if (activeFormat && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+            e.preventDefault();
+            const index = fmtKeys.indexOf(activeFormat);
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? fmtKeys.length - 1
+              : e.key === 'ArrowLeft' ? (index - 1 + fmtKeys.length) % fmtKeys.length
+              : (index + 1) % fmtKeys.length;
+            const target = document.getElementById(`fmt-${fmtKeys[next]}`);
+            target?.focus();
+            target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+            return;
+          }
+          if (activeFormat && e.key === 'Enter') {
+            e.preventDefault();
+            setForm((f) => ({ ...f, dealType: activeFormat }));
+            moveTo('products', '[data-section="products"] input, [data-section="products"] select');
+            return;
+          }
+
+          // Each category is its own Tab loop. Enter confirms the category and advances.
+          if (['products', 'details', 'validity'].includes(currentSection) && e.key === 'Tab') {
+            const items = [...(formRef.current?.querySelectorAll(selectors[currentSection]) || [])]
+              .filter((el) => el.tabIndex >= 0 && !el.disabled && !el.closest('[aria-hidden="true"]'));
+            if (items.length) {
+              e.preventDefault();
+              const index = items.indexOf(active);
+              const next = e.shiftKey ? (index <= 0 ? items.length - 1 : index - 1) : (index < 0 || index >= items.length - 1 ? 0 : index + 1);
+              items[next]?.focus();
+            }
+            return;
+          }
+          if (['products', 'details', 'validity'].includes(currentSection) && e.key === 'Enter') {
+            // Confirm a focused choice (e.g. payment term or validity mode) before advancing.
+            if (active?.tagName === 'BUTTON') active.click();
+            e.preventDefault();
+            if (currentSection === 'products') moveTo('details', '[data-section="details"] input, [data-section="details"] select, [data-section="details"] button');
+            else if (currentSection === 'details') moveTo('validity', '[data-section="validity"] button, [data-section="validity"] input');
+            else document.getElementById('preview-btn')?.focus();
+          }
+        }}>
         {!withdraw && (
           <div className="mb-2">
+            <div className="mb-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">① Format</span><span className="text-[9px] text-[#9aa5b5]">{section === 'formats' ? '— Tab / ← → to browse · Enter to continue' : ''}</span></div>
             {!offerFormats.length && <p role="alert" className="mb-2 rounded-[9px] bg-[#fdf1f1] p-2 text-sm text-[#a23f3f]">No offer format is available. Ask an admin to show or add one in Offers &gt; Offer formats.</p>}
-            <div className="flex flex-wrap items-center border-b border-[#e0ddd4]" role="radiogroup" aria-label="Offer format">
+            <div data-section="formats" className="flex flex-wrap items-center border-b border-[#e0ddd4]" role="radiogroup" aria-label="Offer format">
               {offerFormats.map((d) => (
-                <button key={d.key} type="button" role="radio" aria-checked={format?.key === d.key} title={d.hint}
-                  onClick={() => setForm({ ...form, dealType: d.key })}
-                  className={`border-b-2 px-3 py-1.5 text-[12px] font-medium transition-colors ${format?.key === d.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+                <button key={d.key} id={`fmt-${d.key}`} type="button" role="radio" aria-checked={format?.key === d.key} title={d.hint}
+                  onClick={() => { setForm((f) => ({ ...f, dealType: d.key })); setSection('formats'); }}
+                  className={`border-b-2 px-3 py-1.5 text-[12px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#315bd6] focus:ring-offset-1 ${format?.key === d.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
                   {d.name}
                 </button>
               ))}
@@ -192,29 +249,31 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             <input className={ci} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. stock no longer available" />
           </label>
         )}
+        <div data-section="products">
+          <div className="mb-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">② Products</span><span className="text-[9px] text-[#9aa5b5]">{section === 'products' ? '— Tab through fields · Enter when done' : ''}</span></div>
         {form.items.map((it, i) => (
           <div key={i} className="mb-0.5 grid grid-cols-2 gap-x-3 sm:grid-cols-12">
             <label className={`${lc} col-span-2 ${extraRow ? 'sm:col-span-5' : 'sm:col-span-6'}`}>{i ? `Product ${i + 1}` : 'Product (name or code)'}
-              <ProductInput value={it.product} products={products} onChange={(v) => setItem(i, 'product', v)} placeholder="Type a few letters, Tab to pick" />
+              <ProductInput value={it.product} products={products} onChange={(v) => setItem(i, 'product', v)} placeholder="Type a few letters, Tab to pick" data-prod />
             </label>
             <label className={`${lc} sm:col-span-2`}>Quantity (MT / range)<input className={ci} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} /></label>
             <label className={`${lc} sm:col-span-2`}>Price (₹/kg)<input className={ci} inputMode="decimal" value={it.rate} onChange={(e) => setItem(i, 'rate', e.target.value)} /></label>
-            {perProductFrom && <label className={`${lc} col-span-2 sm:col-span-3`}>Dispatch point (Ex-port)<PlaceInput value={it.from} onChange={(v) => setItem(i, 'from', v)} placeholder={form.deliver || 'e.g. Kandla'} label="Ex-port / dispatch point" /></label>}
+            <label className={`${lc} col-span-2 sm:col-span-3`}>Dispatch point (Ex-port)<PlaceInput value={it.from} onChange={(v) => setItem(i, 'from', v)} placeholder={form.deliver || 'e.g. Kandla'} label="Ex-port / dispatch point" /></label>
             {uses('tanker') && <label className={`${lc} sm:col-span-2`}>Tanker size<input className={ci} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
             {uses('location') && <label className={`${lc} sm:col-span-3`}>Location (depot code)<input className={ci} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
             {uses('delivered_ltr') && <label className={`${lc} sm:col-span-3`}>Delivered to (city)<input className={ci} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
             {uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight (₹/kg)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
             {(uses('basic_ltr') || uses('delivered_ltr') || uses('freight_ltr')) && <label className={`${lc} sm:col-span-2`}>Density (kg/ltr)<input className={ci} inputMode="decimal" value={it.density} onChange={(e) => setItem(i, 'density', e.target.value)} placeholder={densityFor(it.product) ?? 'needed'} title="Rate and freight are typed per KG and shown per litre (× density)" /></label>}
             {usesToken('ITEM_DELIVERY') && <label className={`${lc} col-span-2 sm:col-span-5`}>Delivery (this product)<input className={ci} value={it.delivery} onChange={(e) => setItem(i, 'delivery', e.target.value)} placeholder={form.delivery || String(format?.delivery || '').replace(/\{\{[^}]*\}\}/g, '').replace(/\(\s*\)/g, '').trim() || 'blank = format default'} /></label>}
-            {/\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '') && (
-              <label className={`${lc} col-span-2 ${i > 0 ? 'sm:col-span-11' : 'sm:col-span-12'}`}>Note on this product (optional)<input className={ci} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="e.g. valid poison licence mandatory" /></label>
-            )}
+            <label className={`${lc} col-span-2 ${i > 0 ? 'sm:col-span-11' : 'sm:col-span-12'}`}>Note on this product (optional)<input className={ci} value={it.note} onChange={(e) => setItem(i, 'note', e.target.value)} placeholder="Optional product-specific note" /></label>
             {i > 0 && <div className="flex items-end pb-1.5 sm:col-span-1"><button className={`${btnGhost} !min-h-[30px]`} onClick={() => removeItem(i)} aria-label={`Remove product ${i + 1}`}>×</button></div>}
           </div>
         ))}
-        <button className="mb-2 text-[12px] text-[#315bd6]" onClick={addItem}>+ Add another product</button>
-        {!withdraw && (
-          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
+        </div>{/* end products section */}
+        <button className="mb-2 text-[12px] text-[#315bd6]" tabIndex={-1} onClick={addItem}>+ Add another product</button>
+        {!withdraw && (<>
+          <div className="mb-1 mt-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">③ Delivery</span><span className="text-[9px] text-[#9aa5b5]">{section === 'details' ? '— Tab through fields' : ''}</span></div>
+          <div data-section="details" className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
             {!perProductFrom && (
               <label className={lc}>Location from
                 <PlaceInput value={form.deliver} onChange={(v) => setForm((f) => ({ ...f, deliver: v }))} extra={[customer.deliver_from]} label="Location from" />
@@ -236,8 +295,10 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             ))}
             <label className={`${lc} sm:col-span-3`}>Extra note (optional)<input className={ci} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
           </div>
+        </>
         )}
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#e4e9f1] px-3 py-2">
+        <div className="mb-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">④ Offer validity</span><span className="text-[9px] text-[#9aa5b5]">{section === 'validity' ? '— Tab through options' : ''}</span></div>
+        <div data-section="validity" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#e4e9f1] px-3 py-2">
           <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">Offer valid</span>
           <button className={`${validity.mode === 'hours' ? btnPrimary : btnGhost} !min-h-[28px] !px-2.5`} onClick={() => saveValidity({ ...validity, mode: 'hours' })}>Hours</button>
           <button className={`${validity.mode === 'time' ? btnPrimary : btnGhost} !min-h-[28px] !px-2.5`} onClick={() => saveValidity({ ...validity, mode: 'time' })}>Till a time today</button>
@@ -246,11 +307,34 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             : <input inputMode="numeric" className={`${ci} !w-16`} value={validity.hours} onChange={(e) => saveValidity({ ...validity, hours: e.target.value })} aria-label="Hours" />}
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-[#4c5a71]">{email.valid}</span>
         </div>
-        <div className="flex justify-end gap-2">
+        </div>{/* end formRef */}
+        {/* EMAIL — always last, no tab, just clickable ─── */}
+        <div className="mt-2 rounded-lg border border-[#cfd9ee] bg-[#f6f9ff] px-3 py-2">
+          {!to.trim() ? (
+            <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+              <label className={lc}>To (email IDs, comma separated)
+                <input id="email-to-field" tabIndex={-1} className={`${ci} !border-[#e0a3a3] !bg-[#fff8f8]`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
+                  onChange={(e) => setEmails({ ...emails, to: e.target.value })} />
+              </label>
+              <label className={lc}>CC (you are added automatically)
+                <input tabIndex={-1} className={ci} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
+              </label>
+              <p className="col-span-2 text-[10.5px] text-[#a23f3f]">No email ID for this customer yet. Add one for this preview, then use Change emails to save it to the customer.</p>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-[11.5px] text-[#4c5a71]">
+              <span className="font-semibold text-[#1b2943]">To:</span>
+              <span className="truncate">{to}</span>
+              {cc && <><span className="text-[#c5cddc]">|</span><span className="font-semibold text-[#1b2943]">CC:</span><span className="truncate max-w-[200px]">{cc}</span></>}
+              <button tabIndex={-1} className="ml-auto shrink-0 text-[11px] text-[#315bd6] underline" onClick={() => setEmails({ ...emails, to: '' })}>Change</button>
+            </div>
+          )}
+        </div>
+        <div className="mt-2 flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
           {withdraw && <button className={`${btnGhost} !text-[#c0392b]`} disabled={busy} title="Unticks the offer without sending a withdrawal mail"
             onClick={async () => { setBusy(true); try { await mark('no-email'); } catch (e) { onError(e.message); } finally { setBusy(false); } }}>Withdraw without email</button>}
-          <button className={btnPrimary} onClick={async () => { await autoSaveEmails(); setStep('check'); }}>Preview email</button>
+          <button id="preview-btn" className={btnPrimary} onKeyDown={(e) => { if (e.key === 'Tab') { e.preventDefault(); if (e.shiftKey) { const items = [...(formRef.current?.querySelectorAll('[data-section="validity"] button, [data-section="validity"] input') || [])].filter((el) => el.tabIndex >= 0); items[items.length - 1]?.focus(); } else { const first = offerFormats[0]; if (first) { setSection('formats'); document.getElementById(`fmt-${first.key}`)?.focus(); } } } }} onClick={() => setStep('check')}>Preview email</button>
         </div>
       </Modal>
     );
@@ -268,6 +352,12 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         <div className="mb-3 space-y-1 text-sm">
           <div><span className="inline-block w-16 text-[#77839a]">To</span> {to ? <><b>{customer.name}</b> &lt;{to}&gt;</> : <span className="text-[#c0392b]">No email yet. Press Change emails or add it in Master data &gt; Customer Directory.</span>}</div>
           <div><span className="inline-block w-16 text-[#77839a]">CC</span> {cc || '—'}</div>
+          {/* Quick actions: Download, Copy, Copy Subject — at the top for fast access */}
+          <div className="mb-2 flex flex-wrap gap-2">
+            <button className={btnGhost} disabled={busy} onClick={downloadDraft} title="Download as .eml to open in Outlook">⬇ Download</button>
+            <button className={btnGhost} onClick={() => copyEmail('body')}>{copied === 'body' ? '✓ Copied' : '⎘ Copy email'}</button>
+            <button className={btnGhost} onClick={async () => { const ok = await copyRich({ html: `<b>${email.subject.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</b>`, text: email.subject }); setCopied(ok ? 'subj' : 'failed'); setTimeout(() => setCopied(''), 2000); }}>{copied === 'subj' ? '✓ Copied' : '⎘ Copy subject'}</button>
+          </div>
           <div><span className="inline-block w-16 text-[#77839a]">Subject</span> <b>{email.subject}</b></div>
         </div>
       )}

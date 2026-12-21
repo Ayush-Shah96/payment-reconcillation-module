@@ -13,15 +13,24 @@ import { Modal, DetailsDialog, InstructionsDialog, btnGhost } from './Dialogs';
 import { shortName, daysAgoText, shortDate } from './util';
 
 const FILTERS = [
-  ['all', 'All'], ['overdue', 'Overdue'], ['no15', 'No offer 15+ days'], ['no30', 'No offer 30+ days'],
+  ['all', 'All'], ['stars', '★ Stars first'], ['overdue', 'Overdue'], ['no15', 'No offer 15+ days'], ['no30', 'No offer 30+ days'],
 ];
 
 /* Oldest last offer first; never offered at the very top. Ignored customers are never flagged. */
-function sortForVisit(list) {
+function sortForVisit(list, starsFirst = false) {
   return [...list].sort((a, b) => {
-    // Order uses the last offer before today, so a ticked customer stays where it is.
-    const da = a.days_prev == null ? Infinity : a.days_prev;
-    const db = b.days_prev == null ? Infinity : b.days_prev;
+    // Stars first when the filter is active
+    if (starsFirst) {
+      if (a.is_star && !b.is_star) return -1;
+      if (!a.is_star && b.is_star) return 1;
+    }
+    // Ignored customers always go to the bottom (they are "Never Offer")
+    if (a.is_ignored && !b.is_ignored) return 1;
+    if (!a.is_ignored && b.is_ignored) return -1;
+    // "Never offered" customers (days_prev == null) go to the bottom of the non-ignored group
+    // so the most overdue and oldest-last-offer come first.
+    const da = a.days_prev == null ? -1 : a.days_prev;
+    const db = b.days_prev == null ? -1 : b.days_prev;
     if (da !== db) return db - da;
     return a.name.localeCompare(b.name);
   });
@@ -47,12 +56,16 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [withdrawFor, setWithdrawFor] = useState(null);
   const [showMeeting, setShowMeeting] = useState(false);
   const formats = useMemo(() => mergeFormats(data.format_rows || []), [data.format_rows]);
-  const [showTarget, setShowTarget] = useState(true); // opens on arrival, like the instructions did
+  const [showTarget, setShowTarget] = useState(true); // initial target popup; Enter or Start work dismisses it
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const undoStack = useRef([]);
   const [showIntro, setShowIntro] = useState(false);
   const [yCrossed, setYCrossed] = useState({});
   const searchRef = useRef(null);
+  const [focusedCust, setFocusedCust] = useState(null);  // keyboard: highlighted customer id
+  const [customerLocked, setCustomerLocked] = useState(false); // Enter locks a company before its actions are navigated
+  const tableRef = useRef(null);
+  const sortedDisplayRef = useRef([]);  // kept in sync so the keydown handler can read it without being in its dep array
   const draftTimer = useRef(null);
   const undoRef = useRef(null);
 
@@ -76,10 +89,77 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S') && !mailFor && !detailsFor) {
         e.preventDefault(); setShowReview(true);
       }
+      // After searching, Tab moves through matching customers before entering that customer's actions.
+      if (e.target === searchRef.current && e.key === 'Tab' && !mailFor && !detailsFor && !editing) {
+        const list = sortedDisplayRef.current;
+        if (list.length) {
+          e.preventDefault();
+          const idx = list.findIndex((c) => c.id === focusedCust);
+          const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx >= list.length - 1 ? 0 : idx + 1);
+          const nextId = list[next]?.id;
+          setFocusedCust(nextId);
+          requestAnimationFrame(() => { const row = document.getElementById(`cust-${nextId}`); row?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); row?.focus(); });
+        }
+      }
+      // ↑/↓ or Tab/Shift+Tab: navigate customer rows; when a customer is focused, Tab cycles Email→Sold→Edit
+      if (!typing && !mailFor && !detailsFor && !editing) {
+        const list = sortedDisplayRef.current;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          if (!list.length) return;
+          e.preventDefault();
+          const idx = list.findIndex((c) => c.id === focusedCust);
+          const next = e.key === 'ArrowUp' ? Math.max(0, idx - 1) : Math.min(list.length - 1, idx < 0 ? 0 : idx + 1);
+          const nextId = list[next]?.id;
+          setFocusedCust(nextId);
+          setCustomerLocked(false);
+          const row = document.getElementById(`cust-${nextId}`);
+          row?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          row?.focus();
+        }
+        // Tab when a customer is focused: cycle through Email → Sold → Edit and back; Tab with no focus moves rows
+        if (e.key === 'Tab') {
+          if (!focusedCust) {
+            if (!list.length) return;
+            e.preventDefault();
+            const nextId = e.shiftKey ? list[list.length - 1]?.id : list[0]?.id;
+            setFocusedCust(nextId);
+            document.getElementById(`cust-${nextId}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } else if (!customerLocked && document.activeElement?.id === `cust-${focusedCust}`) {
+            // Before Enter locks a company, Tab continues through the matching customer rows.
+            e.preventDefault();
+            const idx = list.findIndex((c) => c.id === focusedCust);
+            const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx >= list.length - 1 ? 0 : idx + 1);
+            const nextId = list[next]?.id;
+            setFocusedCust(nextId);
+            const row = document.getElementById(`cust-${nextId}`);
+            row?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            row?.focus();
+          } else {
+            // After Enter locks the company, Tab cycles Email→Sold→Edit within that company.
+            const sections = [`email-btn-${focusedCust}`, `sold-btn-${focusedCust}`, `edit-btn-${focusedCust}`];
+            const active = document.activeElement?.id;
+            const ci = sections.indexOf(active);
+            if (ci >= 0 || sections.some((id) => document.getElementById(id))) {
+              e.preventDefault();
+              const next = e.shiftKey ? (ci <= 0 ? sections.length - 1 : ci - 1) : (ci >= sections.length - 1 ? 0 : ci + 1);
+              document.getElementById(sections[next])?.focus();
+            }
+          }
+        }
+        // Enter: on focused customer open Email; on Email btn open email; on Sold btn open sold; on Edit btn open details
+        if (e.key === 'Enter') {
+          const active = document.activeElement?.id;
+          if (active === `cust-${focusedCust}`) { e.preventDefault(); setCustomerLocked(true); document.getElementById(`email-btn-${focusedCust}`)?.focus(); }
+          else if (active === `email-btn-${focusedCust}`) { e.preventDefault(); setMailFor(focusedCust); }
+          else if (active === `sold-btn-${focusedCust}`) { e.preventDefault(); const c = list.find((x) => x.id === focusedCust); if (c) openSoldRef.current?.(c); }
+          else if (active === `edit-btn-${focusedCust}`) { e.preventDefault(); setDetailsFor(focusedCust); }
+          else if (focusedCust) { e.preventDefault(); setMailFor(focusedCust); }
+        }
+      }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mailFor, detailsFor]);
+  }, [mailFor, detailsFor, editing, focusedCust]); // openSold read via inline call, stable because it only uses state setters
 
   const customers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -94,7 +174,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     if (filter === 'overdue') list = list.filter((c) => c.overdue_offer && !c.offered_today);
     if (filter === 'no15') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 15));
     if (filter === 'no30') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 30));
-    return sortForVisit(list);
+    return sortForVisit(list, filter === 'stars');
   }, [data.customers, data.products, search, filter]);
 
   const offeredCount = data.customers.filter((c) => c.offered_today).length;
@@ -146,12 +226,23 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     try { await salesApi(`/customers/${c.id}/deal-type`, { method: 'POST', body: { deal_type } }); await reload(); } catch (e) { onError(e.message); }
   }
 
+  async function toggleStar(c) {
+    const next = !c.is_star;
+    try {
+      await salesApi(`/customers/${c.id}/star`, { method: 'POST', body: { star: next } });
+      notify(next ? `★ ${c.name.split(' ')[0]} marked as star` : `☆ Star removed from ${c.name.split(' ')[0]}`);
+      await reload();
+    } catch (e) { onError(e.message); }
+  }
+
+  const openSoldRef = useRef(null);
   function openSold(c) {
     const entry = offerOf[c.id];
     const lines = drafts[c.id]?.lines || (entry?.sold ? entry.lines.map(toEditable) : [emptyLine()]);
     setDrafts((d) => ({ ...d, [c.id]: { lines } }));
     setEditing(c.id);
   }
+  openSoldRef.current = openSold;  // keep ref in sync
 
   function cancelEditor(c) {
     setDrafts((d) => { const { [c.id]: _gone, ...rest } = d; return rest; });
@@ -197,6 +288,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     }
     return displayList;
   })();
+  sortedDisplayRef.current = sortedDisplayCustomers;  // keep ref in sync for the keydown handler
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -223,7 +315,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-0 flex-1">
             <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#9aa5b5] pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-            <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers or products (press /)" aria-label="Search customers or products"
+            <input ref={searchRef} value={search} onChange={(e) => { setSearch(e.target.value); setFocusedCust(null); setCustomerLocked(false); }} placeholder="Search customers or products (press /)" aria-label="Search customers or products"
               className="w-full rounded-[10px] border border-[#e4e9f1] bg-white pl-9 pr-8 py-2 text-sm" />
             {search && <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9aa5b5] hover:text-[#4c5a71]" aria-label="Clear search">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/></svg>
@@ -241,7 +333,10 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                 <th className="px-3 py-2 !text-left cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'name' ? { key: 'name', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'name', dir: 'asc' })}>
                   Customer {colSort.key === 'name' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
                   {colFilters.customer && <span className="ml-1 rounded bg-[#315bd6] px-1 text-white text-[8px]">filtered</span>}
-                  <input className="ml-2 w-24 rounded border border-[#c8d0e0] bg-white px-1.5 py-0.5 text-[10px] font-normal normal-case tracking-normal text-gray-700 placeholder:text-gray-400 focus:outline-none focus:border-[#315bd6]" placeholder="Filter…" value={colFilters.customer || ''} onClick={e => e.stopPropagation()} onChange={e => setColFilters(f => ({...f, customer: e.target.value}))} />
+                  <span className="ml-2 inline-flex items-center gap-1" onClick={e => e.stopPropagation()}>
+                    <input className="w-24 rounded border border-[#c8d0e0] bg-white px-1.5 py-0.5 text-[10px] font-normal normal-case tracking-normal text-gray-700 placeholder:text-gray-400 focus:outline-none focus:border-[#315bd6]" placeholder="Filter…" aria-label="Filter companies by name" value={colFilters.customer || ''} onChange={e => setColFilters(f => ({...f, customer: e.target.value}))} />
+                    {!!colFilters.customer && <button type="button" onClick={() => setColFilters(f => ({ ...f, customer: '' }))} className="inline-flex h-5 w-5 items-center justify-center rounded text-[13px] leading-none text-[#9aa5b5] hover:bg-[#eef2f8] hover:text-[#4c5a71]" aria-label="Clear company filter" title="Clear filter">×</button>}
+                  </span>
                 </th>
                 <th className="px-3 py-2 text-right cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'days_offer' ? { key: 'days_offer', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'days_offer', dir: 'asc' })}>
                   Last offer {colSort.key === 'days_offer' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
@@ -260,12 +355,15 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                 const busy = busyId === c.id;
                 return (
                   <CustomerRow key={c.id} c={c} entry={entry} isRed={isRed} busy={busy}
+                    focused={focusedCust === c.id}
+                    onClick={() => setFocusedCust(c.id)}
                     editing={editing === c.id} draftLines={drafts[c.id]?.lines}
                     onOffered={(on) => toggleOffered(c, on)}
                     onSold={() => openSold(c)}
-                    onEmail={() => setMailFor(c.id)}
+                    onEmail={() => { setFocusedCust(c.id); setMailFor(c.id); }}
                     onDetails={() => setDetailsFor(c.id)}
                     onWithdraw={(eventId) => setWithdrawFor({ id: c.id, eventId })}
+                    onStar={() => toggleStar(c)}
                     onDeal={(k) => setDeal(c, k)} formats={formats}
                     onEditorChange={(lines) => setDrafts((d) => ({ ...d, [c.id]: { lines } }))}
                     onSave={(lines) => saveEntry(c, lines)}
@@ -309,12 +407,12 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             <aside className="flex-1 overflow-hidden p-3" aria-label="Offered yesterday, not accepted">
               <div className="mb-1 flex items-center justify-between gap-2">
                 <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}</h3>
-                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r)).length}</span>
+                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r) && !offerOf[r.customer_id]?.sold).length}</span>
               </div>
               <p className="mb-2 text-[10px] text-[#77839a]">No sale yet. Press ✕ to cross out.</p>
               {yday.rows.length ? (
                 <ul className="max-h-[32vh] space-y-1 overflow-auto text-[12px]">
-                  {yday.rows.map((r) => (
+                  {yday.rows.filter((r) => !offerOf[r.customer_id]?.sold).map((r) => (
                     <li key={r.customer_id} className="flex items-center justify-between gap-2">
                       <button className={`min-w-0 truncate text-left hover:underline ${isCrossed(r) ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)}>{r.customer}</button>
                       <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
@@ -346,7 +444,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
           onCustomerChanged={() => reload()}
           onMarked={() => { setMailFor(null); notify(`Offered: ${shortName(mailCustomer.name)}`); reload(); }} />
       )}
-      {showTarget && <MyBoard data={data} offeredCount={offeredCount} soldCount={soldCount} todayValue={todayValue} onClose={() => setShowTarget(false)} />}
+      {showTarget && <MyBoard data={data} offeredCount={offeredCount} soldCount={soldCount} todayValue={todayValue} onClose={() => { setShowTarget(false); setTimeout(() => searchRef.current?.focus(), 50); }} />}
       {withdrawCustomer && (
         <EmailOffer withdraw customer={withdrawCustomer} eventId={withdrawEvent?.id ?? null} eventItems={withdrawEvent?.items || null} offer={offerOf[withdrawCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setWithdrawFor(null)} onError={onError} onCustomerChanged={() => reload()}
@@ -370,24 +468,27 @@ function cleanLine(l) {
   return { product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: l.notes || '' };
 }
 
-function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, onSold, onEmail, onDetails, onWithdraw, onDeal, formats, onEditorChange, onSave, onCancel, products, savingEditor }) {
+function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, onSold, onEmail, onDetails, onWithdraw, onDeal, onStar, formats, onEditorChange, onSave, onCancel, products, savingEditor, focused, onClick }) {
   const sold = !!entry?.sold;
   return (
     <>
-      <tr id={`cust-${c.id}`} className={`align-middle ${sold ? 'bg-[#dcf3e5]' : entry ? 'bg-[#e8f0ff]' : c.active === false ? 'bg-white' : 'bg-[#fdeaea]'}`}>
+      <tr id={`cust-${c.id}`} tabIndex={-1} onClick={onClick} className={`align-middle cursor-pointer focus:outline-none ${focused ? 'ring-2 ring-inset ring-[#315bd6]' : ''} ${sold ? 'bg-[#dcf3e5]' : entry ? 'bg-[#e8f0ff]' : c.active === false ? 'bg-white' : 'bg-[#fdeaea]'}`}>
         <td className="px-3 py-2">
           <div className="flex items-start gap-2.5">
             <span role="img" aria-label={sold ? 'Sold today' : entry ? 'Offered today' : 'Not offered yet'} title={sold ? 'Sold today' : entry ? 'Offered today' : 'Not offered yet'}
               className={`mt-0.5 inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border-2 text-[12px] font-bold leading-none text-white ${sold ? 'border-[#1f8a5b] bg-[#1f8a5b]' : entry ? 'border-[#2563eb] bg-[#2563eb]' : 'border-[#b9c2d3] bg-white'}`}>{entry ? '✓' : ''}</span>
             <div className="min-w-0">
-          <div className="font-medium text-[#1b2943]">{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>} {c.is_star && <span title="Star customer" className="text-amber-500">★</span>} {(entry?.events || []).length > 1 && <span className="ml-1 rounded-full bg-[#dbe7ff] px-1.5 py-0.5 align-middle text-[10px] font-semibold text-[#2563eb]" title="This customer was offered more than once today">{entry.events.length} offers</span>}</div>
+          <div className="font-medium text-[#1b2943] flex items-center gap-1.5">{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>}
+              <button onClick={(e) => { e.stopPropagation(); onStar(); }} aria-label={c.is_star ? 'Remove star' : 'Mark as star'} title={c.is_star ? 'Remove star' : 'Mark as priority star'}
+                className={`text-[14px] leading-none transition-colors ${c.is_star ? 'text-amber-400 hover:text-amber-200' : 'text-[#c8d0de] hover:text-amber-400'}`}>{c.is_star ? '★' : '☆'}</button>
+              {(entry?.events || []).length > 1 && <span className="rounded-full bg-[#dbe7ff] px-1.5 py-0.5 text-[10px] font-semibold text-[#2563eb]" title="Offered more than once today">{entry.events.length} offers</span>}</div>
           {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
             </div>
           </div>
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c.days_offer)}{c.last_offer && c.days_offer !== null && c.days_offer > 0 && <div className="text-xs text-[#9aa5b5]">{shortDate(c.last_offer)}</div>}</td>
         <td className="px-3 py-2 text-center">
-          <button className={`rounded-[9px] border px-2 py-1 text-sm ${!c.email_to ? 'opacity-60' : ''}`} onClick={onEmail} aria-label={`Email offer to ${c.name}`} title="Email offer (O)">✉</button>
+          <button id={`email-btn-${c.id}`} className={`rounded-[9px] border px-2 py-1 text-sm ${!c.email_to ? 'opacity-60' : ''}`} onClick={onEmail} aria-label={`Email offer to ${c.name}`} title="Email offer (Enter)">✉</button>
           {entry && (
             <div className="mt-1 flex flex-col items-center gap-1">
               <select aria-label={`Type of deal for ${c.name}`} value={entry.quote?.deal_type || ''} onChange={(e) => e.target.value && onDeal(e.target.value)}
@@ -411,11 +512,11 @@ function CustomerRow({ c, entry, isRed, busy, editing, draftLines, onOffered, on
         </td>
         <td className="px-3 py-2 text-center">
           <button disabled={busy} onClick={onSold} aria-label={`Sold ${c.name}`}
-            className={`rounded-[9px] px-2.5 py-1 text-xs ${sold ? 'bg-[#1f8a5b] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>
+            id={`sold-btn-${c.id}`} className={`rounded-[9px] px-2.5 py-1 text-xs ${sold ? 'bg-[#1f8a5b] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>
             {sold ? '✓ Sold' : 'Sold'}
           </button>
         </td>
-        <td className="px-3 py-2 text-center"><button onClick={onDetails} className="rounded-[9px] border px-2 py-1 text-xs border-[#e2e8f0]">Details</button></td>
+        <td className="px-3 py-2 text-center"><button id={`edit-btn-${c.id}`} onClick={onDetails} className="rounded-[9px] border px-2 py-1 text-xs border-[#315bd6] text-[#315bd6]">Edit</button></td>
       </tr>
     </>
   );

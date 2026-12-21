@@ -125,7 +125,7 @@ export default function MyBoard({ data, offeredCount, soldCount, todayValue, onC
 
   if (!expanded) {
     return (
-      <Modal title="Today at a glance" onClose={onClose} width="max-w-md">
+      <Modal title="Today at a glance" onClose={onClose} width="max-w-md" onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
         <div className="space-y-4 text-sm text-[#1b2943]">
           <div className="grid grid-cols-2 gap-3">
             <Tile label="Offered today" value={`${offeredCount} / ${data.target.offers}`} sub={`${togo(data.target.offers, offeredCount)} · ${overdue} overdue`} good={offeredCount >= data.target.offers} />
@@ -133,9 +133,28 @@ export default function MyBoard({ data, offeredCount, soldCount, todayValue, onC
             <Tile label="Streak" value={sc ? `${sc.streak} day${sc.streak === 1 ? '' : 's'}` : '—'} sub="Working days at or above target" />
             <Tile label="Company average" value={co ? `${co.offers} offers` : '—'} sub={co ? `${co.sales} sold a day` : ''} />
           </div>
+          {/* Mini progress bars: offers and sales vs today's target */}
+          <div className="space-y-2">
+            <div>
+              <div className="flex justify-between text-[11px] font-semibold text-[#4c5a71] mb-0.5">
+                <span>Offers today</span><span>{offeredCount} / {data.target.offers}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded bg-[#eef1f6]">
+                <div className={`h-full transition-all ${offeredCount >= data.target.offers ? 'bg-[#1f8a5b]' : 'bg-[#315bd6]'}`} style={{width: `${Math.min(100, data.target.offers ? (100*offeredCount/data.target.offers) : 0)}%`}} />
+              </div>
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] font-semibold text-[#4c5a71] mb-0.5">
+                <span>Sales today</span><span>{soldCount} / {data.target.sales}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded bg-[#eef1f6]">
+                <div className={`h-full transition-all ${soldCount >= data.target.sales ? 'bg-[#1f8a5b]' : 'bg-[#059669]'}`} style={{width: `${Math.min(100, data.target.sales ? (100*soldCount/data.target.sales) : 0)}%`}} />
+              </div>
+            </div>
+          </div>
           <div className="flex items-center justify-between gap-2">
             <button onClick={() => setExpanded(true)} className="rounded-[9px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#f8f9fb]">Expand ⤢ target, trend and calendar</button>
-            <button onClick={onClose} className="rounded-[9px] bg-[#315bd6] px-4 py-2 text-[11.5px] font-semibold text-white hover:bg-[#2448b6]">Start work</button>
+            <button onClick={onClose} className="rounded-[9px] bg-[#315bd6] px-4 py-2 text-[11.5px] font-semibold text-white hover:bg-[#2448b6]">Start work →</button>
           </div>
         </div>
       </Modal>

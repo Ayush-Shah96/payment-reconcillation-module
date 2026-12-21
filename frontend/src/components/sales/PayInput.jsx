@@ -16,8 +16,9 @@ export default function PayInput({ value, onChange }) {
     <div>
       <div className="flex items-center gap-2">
         {[['A', 'Advance'], ['L', 'LC'], ['C', 'Credit'], ['P', 'PDC'], ['I', 'Immediate']].map(([k, l]) => (
-          <button key={k} type="button" aria-pressed={type === k} onClick={() => onChange(composePay(type === k ? '' : k, days))}
-            className={`rounded-md border px-2.5 py-1.5 text-[12px] ${type === k ? 'border-[#315bd6] bg-[#eef3ff] font-semibold text-[#1b3c8c]' : 'border-[#e4e9f1] bg-white text-[#4c5a71]'}`}>{k === 'I' || k === 'P' ? l : `${k} · ${l}`}</button>
+          <button key={k} id={`pay-btn-${k}`} type="button" aria-pressed={type === k}
+            onClick={() => onChange(composePay(type === k ? '' : k, days))}
+            className={`rounded-md border px-2.5 py-1.5 text-[12px] focus:outline-none focus:ring-2 focus:ring-[#315bd6] ${type === k ? 'border-[#315bd6] bg-[#eef3ff] font-semibold text-[#1b3c8c]' : 'border-[#e4e9f1] bg-white text-[#4c5a71]'}`}>{k === 'I' || k === 'P' ? l : `${k} · ${l}`}</button>
         ))}
         {type && <>
           <span className="text-[#77839a]">-</span>

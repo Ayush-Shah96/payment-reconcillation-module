@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { apiFetch } from '@/lib/apiFetch';
 import { emlDraft } from '@/components/payments/voucher';
@@ -15,8 +15,29 @@ export const DEFAULT_TEMPLATE = {
 /* Popups are larger than before: each requested width steps up one size. */
 const BIGGER = { 'max-w-lg': 'max-w-4xl', 'max-w-xl': 'max-w-4xl', 'max-w-2xl': 'max-w-5xl', 'max-w-3xl': 'max-w-6xl', 'max-w-4xl': 'max-w-7xl', 'max-w-5xl': 'max-w-7xl' };
 
-export function Modal({ title, onClose, children, width = 'max-w-xl', full = false }) {
+export function Modal({ title, onClose, children, width = 'max-w-xl', full = false, onKeyDown }) {
   width = BIGGER[width] || width;
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    const root = dialogRef.current;
+    if (!root) return undefined;
+    const firstInput = root.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled])');
+    const focusable = root.querySelector('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    (firstInput || focusable || root).focus();
+    return undefined;
+  }, []);
+  const handleDialogKeyDown = (e) => {
+    if (!e.defaultPrevented && e.key === 'Tab') {
+      const root = dialogRef.current;
+      const items = [...(root?.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]') || [])].filter((el) => el.tabIndex >= 0 && el.getAttribute('aria-hidden') !== 'true' && el.offsetParent !== null);
+      if (items.length) {
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+      }
+    }
+    onKeyDown?.(e);
+  };
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -26,7 +47,7 @@ export function Modal({ title, onClose, children, width = 'max-w-xl', full = fal
     // Fills the whole content area; the left sidebar (--sidebar-width) stays visible and usable.
     return (
       <div className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-white lg:left-[var(--sidebar-width,0px)]">
-        <div role="dialog" aria-label={title} className="min-h-full p-4 sm:p-6">
+        <div ref={dialogRef} role="dialog" aria-label={title} tabIndex={-1} onKeyDown={handleDialogKeyDown} className="min-h-full p-4 sm:p-6">
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
             <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-lg text-[#77839a] hover:bg-[#f1f2f5]">×</button>
@@ -38,7 +59,7 @@ export function Modal({ title, onClose, children, width = 'max-w-xl', full = fal
   }
   return (
     <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-[#1b2943]/35 p-3 sm:p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`my-auto w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onKeyDown={handleDialogKeyDown} className={`my-auto w-full ${width} rounded-[15px] bg-white p-5 shadow-[0_12px_40px_rgba(29,45,76,.18)]`}>
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 className="text-[17px] font-extrabold tracking-[-.02em] text-[#1b2943]">{title}</h2>
           <button onClick={onClose} aria-label="Close" className="rounded px-2 py-1 text-[#77839a] hover:bg-[#f1f2f5]">×</button>
@@ -88,7 +109,7 @@ export function DetailsDialog({ customer, onSaved, onClose, onError }) {
     try { await salesApi(`/customers/${customer.id}/details`, { method: 'PATCH', body: d }); onSaved(); } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
   return (
-    <Modal title={`Customer details · ${shortName(customer.name)}`} onClose={onClose} width="max-w-2xl">
+    <Modal title={`Customer Details · ${shortName(customer.name)}`} onClose={onClose} width="max-w-2xl">
       <p className="mb-3 text-sm text-[#77839a]">Saved once, used in offers, emails and sold offers. Separate several emails with commas.</p>
       <label className={labelCls}>To (emails)<input className={inputCls} value={d.to} onChange={(e) => setD({ ...d, to: e.target.value })} /></label>
       <label className={labelCls}>CC (emails)<input className={inputCls} value={d.cc} onChange={(e) => setD({ ...d, cc: e.target.value })} /></label>

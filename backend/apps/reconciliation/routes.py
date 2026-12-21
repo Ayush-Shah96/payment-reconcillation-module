@@ -1763,10 +1763,18 @@ def statement_lines(start: str | None = None, end: str | None = None, bank: str 
     where, params, _s, d_end = _line_filters(start, end, bank, direction, search)
     totals = _one(db, f'SELECT COUNT(*) AS n, COALESCE(SUM(deposit),0) AS dep, COALESCE(SUM(withdrawal),0) AS wd FROM {LINE} WHERE {where}', params)
     # Closing balance and row order come from the DATES (and each day's running balance), never from the Excel row order.
-    # Search and the deposit/withdrawal filter must not change them, so they are worked out from all lines up to the "to" date.
+    # Search and the deposit/withdrawal filter must not change them, so they are worked out from ALL stored lines.
+    # The reference_date (saved at upload time) tells order_by_date:
+    #   closing = last balance of lineDate < reference_date  (previous day end-of-business)
+    #   opening = last balance of lineDate = reference_date  (today's latest transaction, updates on re-upload)
     day_lines = _rows(db, f'''SELECT id, bank, "lineDate" AS d, seq, withdrawal, deposit, balance FROM {LINE}
-            WHERE "lineDate" <= :e AND (CAST(:bank AS text) IS NULL OR bank = :bank)''', {"e": d_end, "bank": bank or None})
-    position, closing = balances.order_by_date(day_lines)
+            WHERE (CAST(:bank AS text) IS NULL OR bank = :bank)''', {"bank": bank or None})
+    saved_period = load_statement_range(db)
+    try:
+        ref_date = date.fromisoformat(saved_period["start"]) if saved_period.get("start") else None
+    except (ValueError, TypeError):
+        ref_date = None
+    position, closing = balances.order_by_date(day_lines, reference_date=ref_date)
     matching_ids = [r["id"] for r in _rows(db, f'SELECT id FROM {LINE} WHERE {where}', params)]
     ordered_ids = sorted(matching_ids, key=position.__getitem__)
     page_ids = ordered_ids[:MAX_STATEMENT_ROWS] if everything else ordered_ids[(page - 1) * page_size: page * page_size]

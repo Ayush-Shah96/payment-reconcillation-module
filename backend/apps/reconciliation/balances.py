@@ -52,34 +52,63 @@ def _day_order(lines: list[dict], previous: int | None, newest_first: bool) -> l
     return result + [r for r in ordered if r["balance"] is None]
 
 
-def order_by_date(lines: list[dict]) -> tuple[dict, list[dict]]:
+def order_by_date(lines: list[dict], reference_date=None) -> tuple[dict, list[dict]]:
     """lines: {id, bank, d, seq, withdrawal, deposit, balance}.
 
-    Returns ({id: position}, closing) where positions run newest date first (then bank, then latest transaction first), and
-    closing is [{bank, date, balance}] for the latest date of each bank."""
+    reference_date (date | None): the date the user selected at upload time.
+      - closing  = last balance of the day BEFORE reference_date  (previous day's end-of-business)
+      - opening  = last balance ON reference_date (latest transaction of that day, updated on every re-upload)
+      When reference_date is None both fall back to the previous behaviour (last date in the data).
+
+    Returns ({id: position}, closing) where positions run newest date first (then bank, then latest
+    transaction first), and closing is [{bank, date, closing, opening, closingDate, openingDate}]."""
     days: dict = defaultdict(lambda: defaultdict(list))
     for r in lines:
         days[r["bank"]][r["d"]].append(dict(r))
     ordered_days: dict = {}
-    closing = []
+    # last_balance_per_day[bank][day] = last balance paise of that day
+    last_balance_per_day: dict = defaultdict(dict)
     for bank in sorted(days):
-        # Which way this bank's file runs: compare the row order of the earliest and the latest date.
         dates = sorted(days[bank])
         first, last = days[bank][dates[0]], days[bank][dates[-1]]
         newest_first = len(dates) > 1 and min(r["seq"] for r in last) < min(r["seq"] for r in first)
-        previous, latest, opening = None, None, None
+        previous = None
         for day in dates:
             run = _day_order(days[bank][day], previous, newest_first)
             ordered_days[(day, bank)] = run
             with_balance = [r for r in run if r["balance"] is not None]
             if with_balance:
-                if opening is None:
-                    first_line = with_balance[0]
-                    opening = _paise(first_line["balance"]) - _paise(first_line["deposit"]) + _paise(first_line["withdrawal"])
                 previous = _paise(with_balance[-1]["balance"])
-                latest = {"bank": bank, "date": day.isoformat(), "balance": previous / 100, "opening": opening / 100}
-        if latest:
-            closing.append(latest)
+                last_balance_per_day[bank][day] = previous
+
+    closing = []
+    for bank in sorted(last_balance_per_day):
+        day_balances = last_balance_per_day[bank]       # {date: paise}
+        all_dates = sorted(day_balances)
+        if not all_dates:
+            continue
+        if reference_date is not None:
+            # closing = last balance of the day strictly before reference_date
+            prev_dates = [d for d in all_dates if d < reference_date]
+            closing_paise = day_balances[prev_dates[-1]] if prev_dates else None
+            closing_date = prev_dates[-1].isoformat() if prev_dates else None
+            # opening = last balance ON reference_date (last transaction of today)
+            opening_paise = day_balances.get(reference_date)
+            opening_date = reference_date.isoformat() if opening_paise is not None else None
+        else:
+            # fallback: closing = last day overall, opening = balance before first txn of that day
+            closing_paise = day_balances[all_dates[-1]]
+            closing_date = all_dates[-1].isoformat()
+            opening_paise, opening_date = None, None
+        closing.append({
+            "bank": bank,
+            "date": closing_date or (opening_date or all_dates[-1].isoformat()),
+            "balance": closing_paise / 100 if closing_paise is not None else None,   # closing = prev day end
+            "opening": opening_paise / 100 if opening_paise is not None else None,   # opening = today's last
+            "closingDate": closing_date,
+            "openingDate": opening_date,
+        })
+
     position, n = {}, 0
     for key in sorted(ordered_days, key=lambda k: (-k[0].toordinal(), k[1])):
         for r in reversed(ordered_days[key]):

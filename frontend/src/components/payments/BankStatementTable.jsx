@@ -89,7 +89,9 @@ export default function BankStatementTable() {
             <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">{bank}</span>
             <span className="mt-1 block text-[9px] font-semibold text-slate-400">{opening ? 'Opening balance' : 'Closing balance'}</span>
             <strong className={`mt-0.5 block text-[15px] tabular-nums ${amount != null && amount < 0 ? 'text-red-700' : 'text-slate-900'}`}>{amount == null ? '—' : inr(amount)}</strong>
-            <span className="mt-1 block text-[9px] text-slate-400">{item?.date ? dateLabel(item.date) : 'No statement data'} · click to switch</span>
+            <span className="mt-1 block text-[9px] text-slate-400">
+              {opening ? (item?.openingDate ? dateLabel(item.openingDate) : 'No data') : (item?.closingDate ? dateLabel(item.closingDate) : 'No data')} · click to switch
+            </span>
           </button>;
         })}
       </div>

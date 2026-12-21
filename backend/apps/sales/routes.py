@@ -739,6 +739,20 @@ def set_deal_type(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
     return {"success": True}
 
 
+@router.post("/sales/customers/{cid}/star")
+def toggle_star(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Salespersons can star / unstar their own customers. Admins can star any."""
+    r = role_for(db, user)
+    may_touch_customer(db, r, user, cid)
+    star = bool(body.get("star"))
+    res = db.execute(text("UPDATE sales_customer SET is_star=:s, updated_at=now(), updated_by=:by WHERE id=:id"),
+                     {"s": star, "by": user["id"], "id": cid})
+    if not res.rowcount:
+        raise HTTPException(404, "Customer not found")
+    db.commit()
+    return {"success": True, "is_star": star}
+
+
 @router.post("/sales/customers/{cid}/offer-withdraw")
 def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     """Withdraws one of today's offers (body.event_id) or, without it, the latest one. The customer is unticked when no offer is

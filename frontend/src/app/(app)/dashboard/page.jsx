@@ -50,6 +50,15 @@ function getSavedFilters() {
         return {};
     }
 }
+function getSavedStarredCustomers() {
+    try {
+        const value = JSON.parse(localStorage.getItem('dash_starred_customer_ids') || '[]');
+        return new Set(Array.isArray(value) ? value.map(String) : []);
+    }
+    catch {
+        return new Set();
+    }
+}
 export default function DashboardPage() {
     const saved = typeof window !== 'undefined' ? getSavedFilters() : {};
     const [stats, setStats] = useState(null);
@@ -150,6 +159,7 @@ export default function DashboardPage() {
         setStatusFilter('');
         clearAdvanced();
         setSearch('');
+        setShowStarredOnly(false);
         setAppliedAging('');
         setAppliedStatusFilter('');
     }
@@ -209,8 +219,17 @@ export default function DashboardPage() {
     const [snoozeCustomDate, setSnoozeCustomDate] = useState('');
     const snoozeRef = useRef(null);
     const [selectedIds, setSelectedIds] = useState(new Set());
+    const [starredCustomerIds, setStarredCustomerIds] = useState(() => typeof window !== 'undefined' ? getSavedStarredCustomers() : new Set());
+    const [showStarredOnly, setShowStarredOnly] = useState(false);
     const searchRef = useRef(null);
     const { toast, toastWithUndo } = useToast();
+    // Keep customer priorities on this browser so they survive refreshes without requiring a backend change.
+    useEffect(() => {
+        try {
+            localStorage.setItem('dash_starred_customer_ids', JSON.stringify([...starredCustomerIds]));
+        }
+        catch { }
+    }, [starredCustomerIds]);
     // Persist filters to localStorage
     useEffect(() => {
         try {
@@ -612,6 +631,8 @@ export default function DashboardPage() {
     // Filter + sort
     const filtered = useMemo(() => customers
         .filter((c) => {
+        if (showStarredOnly && !starredCustomerIds.has(String(c.id)))
+            return false;
         if (statusFilter === 'overdue' && c.totalOverdue === 0)
             return false;
         if (invoiceDataLoaded && statusFilter === 'critical' && !(c.invoices || []).some((i) => i.daysOverdue >= 90))
@@ -633,6 +654,9 @@ export default function DashboardPage() {
         return true;
     })
         .sort((a, b) => {
+        const priorityOrder = Number(starredCustomerIds.has(String(b.id))) - Number(starredCustomerIds.has(String(a.id)));
+        if (priorityOrder !== 0)
+            return priorityOrder;
         const m = sortDir === 'asc' ? 1 : -1;
         if (sortKey === 'name')
             return m * a.name.localeCompare(b.name);
@@ -664,12 +688,21 @@ export default function DashboardPage() {
         const totalOverdue = matchingInvs.filter(i => i.daysOverdue >= 0).reduce((s, i) => s + i.outstandingAmount, 0);
         const maxDaysOverdue = matchingInvs.reduce((m, i) => Math.max(m, i.daysOverdue), -Infinity);
         return { ...c, invoices: matchingInvs, totalOutstanding, totalOverdue, maxDaysOverdue, invoiceCount: matchingInvs.length };
-    }), [customers, invoiceDataLoaded, statusFilter, srepId, sortDir, sortKey, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, invMatchesFilter]);
+    }), [customers, invoiceDataLoaded, statusFilter, srepId, sortDir, sortKey, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, invMatchesFilter, starredCustomerIds, showStarredOnly]);
     // Tables go back to page 1 when the filters or sort change, not when a save merely reloads the same view.
-    const pageResetKey = JSON.stringify([search, statusFilter, srepId, sortKey, sortDir, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds]);
+    const pageResetKey = JSON.stringify([search, statusFilter, srepId, sortKey, sortDir, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, showStarredOnly, [...starredCustomerIds].sort()]);
     const selectedCustomers = useMemo(() => filtered.filter((c) => selectedIds.has(c.id)), [filtered, selectedIds]);
     function toggleSelect(id) {
         setSelectedIds((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+    }
+    function toggleStarredCustomer(id) {
+        const key = String(id);
+        setStarredCustomerIds((previous) => {
+            const next = new Set(previous);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
     }
     function toggleSelectAll() {
         setSelectedIds(selectedIds.size === filtered.length ? new Set() : new Set(filtered.map((c) => c.id)));
@@ -771,14 +804,14 @@ export default function DashboardPage() {
       </div>
     </div>);
     const isEmpty = customers.length === 0 && !loading;
-    const hasNoData = isEmpty && !search && !aging && !statusFilter && !amtMin && !amtMax && !dueTill;
+    const hasNoData = isEmpty && !search && !aging && !statusFilter && !amtMin && !amtMax && !dueTill && !showStarredOnly;
     return (<>
       <div className="p-3 md:p-4 flex flex-col gap-2.5 bg-[#f4f3ef] h-full">
           {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{loadError} <button onClick={loadData} className="ml-2 underline font-semibold">Retry</button></div>}
           {invoiceDataLoading && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] text-blue-800" role="status">Dashboard summary is ready. Loading invoice details in the background; you can continue using the customer list.</div>}
           {/* ── Stats Row ── */}
           {kpi && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
-              <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); }} active={false}/>
+              <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); setShowStarredOnly(false); }} active={false}/>
               <StatCard label="Total Overdue" value={formatCurrency(kpi.totalOverdue)} sub={`${kpi.overdueCustomers} customers`} borderClass="border-l-red-500" valueClass="text-red-600" onClick={() => handleStatClick('overdue')} active={statusFilter === 'overdue'}/>
               <StatCard label="Not Yet Due" value={formatCurrency(kpi.notYetDue)} sub={`${kpi.countNotYetDue} invoices`} borderClass="border-l-green-500" valueClass="text-green-700" onClick={() => handleStatClick('not-due')} active={aging === 'not-due'}/>
               {agingBuckets.map((b) => (<StatCard key={b.value} label={b.label} value={formatCurrency(b.amount)} sub={`${b.count} inv`} borderClass={b.border} valueClass={b.colorVal} onClick={() => handleStatClick(b.value)} active={aging === b.value}/>))}
@@ -807,6 +840,10 @@ export default function DashboardPage() {
             {/* Right side */}
             <div className="ml-auto flex items-center gap-1.5">
               <span className="text-[12px] text-gray-400 tabular-nums">{filtered.length} customers</span>
+              <button type="button" onClick={() => setShowStarredOnly(value => !value)} aria-pressed={showStarredOnly} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${showStarredOnly ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`} title="Show only starred customers">
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill={showStarredOnly ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 2.7 5.47 6.03.88-4.36 4.25 1.03 6.01L12 16.77l-5.4 2.84 1.03-6.01-4.36-4.25 6.03-.88L12 3z"/></svg>
+                Starred ({starredCustomerIds.size})
+              </button>
               <button onClick={() => setShowFilters(!showFilters)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${hasActiveFilters ? 'bg-red-600 text-white border-red-600' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`}>
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4h18M7 12h10M11 20h2"/>
@@ -1117,9 +1154,9 @@ export default function DashboardPage() {
                   </>) : (<>
                     <h3 className="text-base font-semibold text-gray-700 mb-1">No matching results</h3>
                     <p className="text-sm text-gray-400 mb-5">Try adjusting your search or filters</p>
-                    <button onClick={() => { setSearch(''); setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); }} className="bg-[#18181b] hover:bg-[#2d2c28] text-white px-5 py-2 rounded-lg text-[13px] font-medium">Clear all filters</button>
+                    <button onClick={clearAllFilters} className="bg-[#18181b] hover:bg-[#2d2c28] text-white px-5 py-2 rounded-lg text-[13px] font-medium">Clear all filters</button>
                   </>)}
-              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setSnoozeMenu={setSnoozeMenu} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
+              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setSnoozeMenu={setSnoozeMenu} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll} starredCustomerIds={starredCustomerIds} toggleStarredCustomer={toggleStarredCustomer}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
           </div>
         </div>
 
@@ -1170,15 +1207,75 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
     </div>);
 }
 // ── Customer Table ─────────────────────────────────────────────────────────────
-function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll }) {
+function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll, starredCustomerIds, toggleStarredCustomer }) {
+    const [visibleStart, setVisibleStart] = useState(0);
     const [visibleCount, setVisibleCount] = useState(50);
-    useEffect(() => { setVisibleCount(50); }, [resetKey]);
-    const pageCustomers = customers.slice(0, visibleCount);
-    const hasMore = visibleCount < customers.length;
+    const [companySearch, setCompanySearch] = useState('');
+    const [showCompanyMatches, setShowCompanyMatches] = useState(false);
+    const [pendingScrollId, setPendingScrollId] = useState(null);
+    const scrollContainerRef = useRef(null);
+    useEffect(() => { setVisibleStart(0); setVisibleCount(50); }, [resetKey]);
+    const pageCustomers = customers.slice(visibleStart, visibleStart + visibleCount);
+    const matchingCompanies = useMemo(() => {
+        const query = companySearch.trim().toLowerCase();
+        if (!query) return [];
+        return customers
+            .filter((customer) => String(customer.name || '').toLowerCase().includes(query))
+            .sort((a, b) => Number(String(b.name || '').toLowerCase().startsWith(query)) - Number(String(a.name || '').toLowerCase().startsWith(query)))
+            .slice(0, 8);
+    }, [customers, companySearch]);
+    function jumpToCompany(customer) {
+        const index = customers.findIndex((item) => String(item.id) === String(customer.id));
+        if (index < 0) return;
+        setVisibleStart(Math.floor(index / 50) * 50);
+        setVisibleCount(50);
+        setPendingScrollId(String(customer.id));
+        setCompanySearch(customer.name || '');
+        setShowCompanyMatches(false);
+    }
+    useEffect(() => {
+        if (pendingScrollId == null) return;
+        const rows = scrollContainerRef.current?.querySelectorAll('tr[data-customer-id]') || [];
+        const row = Array.from(rows).find((item) => item.dataset.customerId === String(pendingScrollId));
+        if (!row) return;
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.classList.add('ring-2', 'ring-inset', 'ring-blue-300');
+        const highlightTimer = window.setTimeout(() => row.classList.remove('ring-2', 'ring-inset', 'ring-blue-300'), 1800);
+        setPendingScrollId(null);
+        return () => window.clearTimeout(highlightTimer);
+    }, [pendingScrollId, pageCustomers.length]);
+    const hasPrevious = visibleStart > 0;
+    const hasMore = visibleStart + visibleCount < customers.length;
     const allSelected = customers.length > 0 && customers.every((c) => selectedIds.has(c.id));
     const someSelected = customers.some((c) => selectedIds.has(c.id));
-    return (<div className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
-      <table className="w-full text-[13px] min-w-[1020px]">
+    return (<div ref={scrollContainerRef} className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
+      <div className="px-3 py-2 border-b border-[#e0ddd4] bg-white flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-md">
+          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/></svg>
+          <input
+            type="search"
+            value={companySearch}
+            onChange={(event) => { setCompanySearch(event.target.value); setShowCompanyMatches(true); }}
+            onFocus={() => setShowCompanyMatches(true)}
+            onBlur={() => window.setTimeout(() => setShowCompanyMatches(false), 120)}
+            onKeyDown={(event) => {
+                if (event.key === 'Enter' && matchingCompanies.length) { event.preventDefault(); jumpToCompany(matchingCompanies[0]); }
+                if (event.key === 'Escape') setShowCompanyMatches(false);
+            }}
+            placeholder="Find a company by keyword, then press Enter to jump"
+            aria-label="Find company by keyword"
+            className="w-full pl-8 pr-3 py-1.5 border border-[#c5c2ae] rounded-full text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100"
+          />
+          {showCompanyMatches && companySearch.trim() && <div className="absolute left-0 right-0 top-full mt-1 z-30 max-h-64 overflow-y-auto rounded-lg border border-[#e0ddd4] bg-white shadow-xl">
+            {matchingCompanies.length ? matchingCompanies.map((company) => <button key={company.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => jumpToCompany(company)} className="block w-full px-3 py-2 text-left text-[12px] text-gray-700 hover:bg-blue-50">
+              <span className="font-semibold">{company.name}</span>
+              <span className="ml-2 text-[10px] text-gray-400">{starredCustomerIds.has(String(company.id)) ? '★ Priority' : 'Company'}</span>
+            </button>) : <p className="px-3 py-2 text-[11px] text-gray-400">No matching company names</p>}
+          </div>}
+        </div>
+        <span className="text-[10.5px] text-gray-400">{customers.length ? `Showing ${visibleStart + 1}–${visibleStart + pageCustomers.length} of ${customers.length}` : 'No companies'}</span>
+      </div>
+      <table className="w-full text-[13px] min-w-[1060px]">
         <thead className="sticky top-0 z-10">
           <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
             <th className="w-9 px-3 py-2.5">
@@ -1186,6 +1283,7 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
         el.indeterminate = someSelected && !allSelected; }} onChange={toggleSelectAll} className="w-3.5 h-3.5 rounded accent-[#1b4f99] cursor-pointer"/>
             </th>
             <th className="w-6 px-2 py-2.5"/>
+            <th className="w-12 px-2 py-2.5 text-center font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Star</th>
             <SortTh col="name" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Customer</SortTh>
             <SortTh col="invoices" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Inv</SortTh>
             <SortTh col="outstanding" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Outstanding</SortTh>
@@ -1199,13 +1297,13 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
           {loading ? (Array.from({ length: 8 }).map((_, i) => (<tr key={i} className="animate-pulse">
                 <td className="px-3 py-2.5"><div className="w-3.5 h-3.5 bg-gray-200 rounded"/></td>
                 <td className="px-2 py-2.5"><div className="w-3.5 h-3.5 bg-gray-200 rounded"/></td>
+                <td className="px-2 py-2.5"><div className="w-4 h-4 mx-auto bg-gray-200 rounded"/></td>
                 <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-36"/></td>
                 <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-6 ml-auto"/></td>
                 <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-20 ml-auto"/></td>
                 <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-20 ml-auto"/></td>
                 <td className="px-3 py-2.5"><div className="h-5 bg-gray-200 rounded-full w-10 mx-auto"/></td>
                 <td className="px-3 py-2.5"><div className="h-5 bg-gray-200 rounded-full w-10 mx-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-16"/></td>
                 <td className="px-3 py-2.5"><div className="h-6 bg-gray-200 rounded w-20 ml-auto"/></td>
               </tr>))) : customers.length === 0 ? (<tr>
               <td colSpan={10} className="text-center py-16">
@@ -1221,8 +1319,9 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
             const expanded = expandedIds.has(c.id);
             const hasBrokenCommitment = c.commitments?.some((cm) => cm.status === 'BROKEN');
             const hasPendingCommitment = c.commitments?.some((cm) => cm.status === 'PENDING' || cm.status === 'PARTIAL');
+            const isStarred = starredCustomerIds.has(String(c.id));
             return (<Fragment key={c.id}>
-                  <tr className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : c.note ? 'bg-yellow-50/60' : ''} ${selectedIds.has(c.id) ? 'bg-blue-50/40' : ''}`}>
+                  <tr data-customer-id={String(c.id)} className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : c.note ? 'bg-yellow-50/60' : ''} ${selectedIds.has(c.id) ? 'bg-blue-50/40' : ''}`}>
                     <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <input type="checkbox" checked={selectedIds.has(c.id)} onChange={() => toggleSelect(c.id)} className="w-3.5 h-3.5 rounded accent-[#1b4f99] cursor-pointer"/>
                     </td>
@@ -1230,6 +1329,11 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
                       <svg className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7"/>
                       </svg>
+                    </td>
+                    <td className="px-2 py-2.5 text-center" onClick={(event) => event.stopPropagation()}>
+                      <button type="button" onClick={() => toggleStarredCustomer(c.id)} aria-label={isStarred ? `Remove ${c.name} from priority customers` : `Star ${c.name} as a priority customer`} aria-pressed={isStarred} title={isStarred ? 'Remove priority star' : 'Mark as priority'} className={`inline-flex items-center justify-center rounded-md p-1 transition-colors ${isStarred ? 'text-amber-500 hover:bg-amber-50' : 'text-gray-300 hover:text-amber-500 hover:bg-amber-50'}`}>
+                        <svg className="w-4 h-4" viewBox="0 0 24 24" fill={isStarred ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 2.7 5.47 6.03.88-4.36 4.25 1.03 6.01L12 16.77l-5.4 2.84 1.03-6.01-4.36-4.25 6.03-.88L12 3z"/></svg>
+                      </button>
                     </td>
                     <td className="px-3 py-2.5" onClick={() => toggleExpand(c.id)}>
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1278,10 +1382,13 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
         }))}
         </tbody>
       </table>
-      {!loading && hasMore && <div className="border-t border-[#e0ddd4] bg-white px-3 py-2 text-center">
-        <button type="button" onClick={() => setVisibleCount(c => c + 50)} className="rounded-lg border border-[#c5c2ae] px-5 py-1.5 text-[11.5px] font-semibold text-[#1b4f99] hover:bg-[#f0f5fc]">
-          Show more ({customers.length - visibleCount} remaining)
-        </button>
+      {!loading && (hasPrevious || hasMore) && <div className="border-t border-[#e0ddd4] bg-white px-3 py-2 flex items-center justify-center gap-2">
+        {hasPrevious && <button type="button" onClick={() => { setVisibleStart(Math.max(0, visibleStart - 50)); setVisibleCount(50); }} className="rounded-lg border border-[#c5c2ae] px-4 py-1.5 text-[11.5px] font-semibold text-gray-600 hover:bg-[#f4f3ef]">
+          Previous 50 companies
+        </button>}
+        {hasMore && <button type="button" onClick={() => setVisibleCount(c => c + 50)} className="rounded-lg border border-[#c5c2ae] px-5 py-1.5 text-[11.5px] font-semibold text-[#1b4f99] hover:bg-[#f0f5fc]">
+          Show more ({customers.length - (visibleStart + visibleCount)} remaining)
+        </button>}
       </div>}
     </div>);
 }

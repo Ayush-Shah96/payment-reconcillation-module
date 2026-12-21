@@ -7,6 +7,7 @@ import { useToast } from '@/lib/toast';
 import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 const MODES = [
     { key: 'ext', label: 'Format 1 – Due + Not Due Invoices' },
+    { key: 'int', label: 'Format 2 – Internal Follow-up' },
     { key: 'esc', label: 'Format 3' },
     { key: 'f4', label: 'Format 4' },
     { key: 'f5', label: 'Format 5' },
@@ -367,7 +368,7 @@ function resolveEmailTokens(text, customer, staffEmailMap, companyName, selected
     const values = buildTokenValues(customer, selectedInvoices || [], companyName, staffEmailMap, staffNameEmailMap || new Map(), roleStaffMap || new Map());
     return resolveTokens(text, values);
 }
-export function EmailChipField({ label, chips, input, setInput, onAdd, onRemove }) {
+export function EmailChipField({ label, chips, input, setInput, onAdd, onRemove, inputRef }) {
     function commit() {
         const val = input.trim();
         if (val && val.includes('@') && !chips.includes(val)) {
@@ -382,7 +383,7 @@ export function EmailChipField({ label, chips, input, setInput, onAdd, onRemove 
             {e}
             <button type="button" onClick={() => onRemove(e)} className="text-gray-400 hover:text-red-500 text-[13px] leading-none">×</button>
           </span>))}
-        <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') {
+        <input ref={inputRef} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') {
         e.preventDefault();
         commit();
     } }} onBlur={commit} placeholder={chips.length === 0 ? 'email@example.com' : '+add'} className="flex-1 min-w-[80px] bg-transparent outline-none text-[12.5px] py-0.5"/>
@@ -396,6 +397,8 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
     const selectedInvoices = invoices.filter(i => selectedInvoiceIds.has(i.id));
     const [mode, setMode] = useState('ext');
     const [isExpanded, setIsExpanded] = useState(false);
+    const toFieldRef = useRef(null);
+    const formatTabRefs = useRef([]);
     const [attachments, setAttachments] = useState([]);
     const attachRef = useRef(null);
     const [scheduleAt, setScheduleAt] = useState('');
@@ -514,8 +517,8 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
         const map = staffEmailMap.current;
         const nameMap = staffNameEmailMap.current;
         const rMap = roleStaffMap.current;
-        // Older installations may have saved the combined template under the
-        // former Format 2 key. Reuse it as Format 1 when no Format 1 override exists.
+        // Older installations may have saved the combined due/not-due template
+        // under its legacy key. Reuse it as Format 1 when no Format 1 override exists.
         const saved = tpls.find(t => t.key === `email_${m}`)
             || (m === 'ext' ? tpls.find(t => t.key === 'email_ext_notdue') : null);
         const salesmanEmails = resolveSalesmenEmails(selectedInvoices, nameMap).split(',').map(s => s.trim()).filter(Boolean);
@@ -534,13 +537,17 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
             setSignatureHtml(saved.signature || '');
             if (saved.toTokens) {
                 const resolved = resolveEmailTokens(saved.toTokens, customer, map, companyName, selectedInvoices, nameMap, rMap).split(/[,;]+/).map(s => s.trim()).filter(s => s && !s.includes('{{'));
-                if (resolved.length)
-                    setToList(deduplicateEmails(resolved));
+                setToList(deduplicateEmails(resolved));
+            }
+            else {
+                setToList(m === 'int' ? deduplicateEmails(salesmanEmails) : deduplicateEmails(getCustomerEmails(customer)));
             }
             const ccResolved = saved.ccTokens
                 ? resolveEmailTokens(saved.ccTokens, customer, map, companyName, selectedInvoices, nameMap, rMap).split(/[,;]+/).map(s => s.trim()).filter(s => s && !s.includes('{{'))
                 : [];
-            setCcList(deduplicateEmails([...ccResolved, ...salesmanEmails]));
+            setCcList(m === 'int' && !saved.ccTokens
+                ? []
+                : deduplicateEmails([...ccResolved, ...salesmanEmails]));
         }
         else {
             const defaults = DEFAULT_TEMPLATES[`email_${m}`];
@@ -552,13 +559,30 @@ export function EmailModal({ customer, invoice, onClose, onSent }) {
                 setSubject('');
                 commitBody('');
             }
-            setToList(deduplicateEmails(getCustomerEmails(customer)));
-            setCcList(deduplicateEmails([...getCustomerCcEmails(customer), ...salesmanEmails]));
+            // Format 2 is an internal follow-up. Do not pre-address it to the customer;
+            // use the invoice-linked sales team when available and let the user add recipients otherwise.
+            setToList(m === 'int' ? deduplicateEmails(salesmanEmails) : deduplicateEmails(getCustomerEmails(customer)));
+            setCcList(m === 'int' ? [] : deduplicateEmails([...getCustomerCcEmails(customer), ...salesmanEmails]));
             setSignatureHtml('');
         }
     }
     function applyMode(m) {
         applyModeWithTemplates(m, savedTemplates);
+    }
+    function focusEmailFields() {
+        requestAnimationFrame(() => {
+            toFieldRef.current?.focus();
+            toFieldRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+    }
+    function handleFormatTabKeyDown(event, index) {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft')
+            return;
+        event.preventDefault();
+        const offset = event.key === 'ArrowRight' ? 1 : -1;
+        const nextIndex = (index + offset + MODES.length) % MODES.length;
+        applyMode(MODES[nextIndex].key);
+        formatTabRefs.current[nextIndex]?.focus();
     }
     async function buildEmlContent(toEmail, ccEmail, sub, htmlBody) {
         const cleanBody = cleanMarkup(htmlBody) + (signatureHtml || '');
@@ -762,8 +786,17 @@ ${cleanBody}
           </div>
         </div>
 
-        <div className="flex border-b border-[#e0ddd4] shrink-0">
-          {MODES.map((m) => (<button key={m.key} onClick={() => applyMode(m.key)} className={`px-4 py-2.5 text-[12px] font-medium border-b-2 transition-colors ${mode === m.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+        <div role="tablist" aria-label="Email formats" className="flex overflow-x-auto border-b border-[#e0ddd4] shrink-0">
+          {MODES.map((m, index) => (<button
+              key={m.key}
+              ref={(el) => { formatTabRefs.current[index] = el; }}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.key}
+              tabIndex={mode === m.key ? 0 : -1}
+              onClick={(event) => { applyMode(m.key); if (event.detail === 0) focusEmailFields(); }}
+              onKeyDown={(event) => handleFormatTabKeyDown(event, index)}
+              className={`whitespace-nowrap px-4 py-2.5 text-[12px] font-medium border-b-2 transition-colors ${mode === m.key ? 'border-[#1b4f99] text-[#1b4f99]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
               {m.label}
             </button>))}
         </div>
@@ -854,7 +887,7 @@ ${cleanBody}
           {/* Right panel — email compose */}
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 email-compose-panel">
             <div className="grid grid-cols-2 gap-3">
-              <EmailChipField label="To" chips={toList} input={toInput} setInput={setToInput} onAdd={(e) => setToList(p => [...p, e])} onRemove={(e) => setToList(p => p.filter(x => x !== e))}/>
+              <EmailChipField label="To" chips={toList} input={toInput} setInput={setToInput} onAdd={(e) => setToList(p => [...p, e])} onRemove={(e) => setToList(p => p.filter(x => x !== e))} inputRef={toFieldRef}/>
               <EmailChipField label="CC" chips={ccList} input={ccInput} setInput={setCcInput} onAdd={(e) => setCcList(p => [...p, e])} onRemove={(e) => setCcList(p => p.filter(x => x !== e))}/>
             </div>
             <div>

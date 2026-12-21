@@ -19,7 +19,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
   /* The team lead's name and emails come from the server (set by an admin, or saved by this person on any device), so they are already filled in. */
   const [settings, setSettings] = useState(() => {
     const local = loadReportSettings(me.id);
-    return { ...local, lead: serverLead?.name || local.lead, to: serverLead?.to || local.to, cc: serverLead?.cc || local.cc };
+    return { ...local, lead: serverLead?.name || local.lead || 'Shaurya', to: serverLead?.to || local.to || 'shaurya@chemnine9.com', cc: serverLead?.cc || local.cc || 'aashil@chemnine9.com' };
   });
   const leadTimer = useRef(null);
   const pushLead = (st) => {
@@ -107,7 +107,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
 
   if (step === 'day') {
     return (
-      <Modal title="Review day" onClose={onClose} width="max-w-6xl">
+      <Modal title="Review day" onClose={onClose} width="max-w-6xl" onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         <p className="mb-3 text-sm text-[#4c5a71]">
           <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b> (total price = ₹/kg + freight, × MT). Click a product, MT, ₹/kg, freight or dispatch to edit it here; the total and value update.
         </p>
