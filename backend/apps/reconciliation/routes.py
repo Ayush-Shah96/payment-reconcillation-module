@@ -464,7 +464,9 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
                       on_date: str | None = Form(None, alias="date"), db: Session = Depends(get_db), user=Depends(_require_user)):
     """Upload bank statements (one ZIP, or several files). Banks are identified from the sheet contents, only credits
     are kept, the configured exclusions are applied, and each credit is mapped to customer, salesman and invoices.
-    With ``start`` / ``end`` only the transactions dated in that period are taken from the files."""
+    ALL transactions in the files are stored regardless of the date range; duplicates (same bank/date/particulars/amount)
+    are silently skipped. The ``start`` / ``end`` / ``date`` fields are saved as the display range for the Bank Statement
+    view (opening/closing balance) and are used for internal-transfer detection only."""
     _upload_accounts(user)
     if on_date:                              # one statement date: the files of a later upload may also carry the next day's lines
         start = end = on_date
@@ -532,14 +534,11 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     if not credits and not any(r["status"] == "read" for r in file_reports):
         raise HTTPException(400, "None of the files is a recognised bank statement (YES, Kotak, RBL, ICICI or HSBC).")
 
-    # Debits just outside the chosen period still show which credits inside it are our own money moving between banks.
+    # ALL lines and credits in the files are stored; deduplication handles re-uploads.
+    # Debits are still kept for internal-transfer detection across the full file.
     every_debit = [line for line in all_lines if line["direction"] == "DR"]
     read_lines = len(all_lines)
-    credits = [c for c in credits if d_start <= c["date"] <= d_end]
-    all_lines = [line for line in all_lines if d_start <= line["date"] <= d_end]
-    outside = read_lines - len(all_lines)
-    if (start or end) and read_lines and not all_lines:
-        raise HTTPException(400, "The statements have no transactions between the selected dates. Nothing was imported.")
+    outside = 0   # nothing is left out by date anymore
 
     customers, index, salesman_by_customer = _customer_context(db)
     names = {c["id"]: c["name"] for c in customers}
@@ -669,7 +668,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     dates = [i["date"] for i in items]
     summary.update({
         "lines": line_stats["read"], "linesImported": line_stats["imported"], "debitLines": line_stats["debits"], "debitLinesAmount": line_stats["debitsAmount"],
-        "period": {"start": start or None, "end": end or None}, "outsidePeriod": outside,
+        "period": {"start": start or None, "end": end or None}, "outsidePeriod": 0,
         "internalByUtr": internal_now, "internalOlder": internal_older, "internalByAmount": internal_amount, "batch": batch,
         "exportRange": {"start": min(dates).isoformat(), "end": max(dates).isoformat()} if dates else None,
     })
