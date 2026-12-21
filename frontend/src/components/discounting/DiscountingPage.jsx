@@ -178,10 +178,15 @@ export default function DiscountingPage() {
   function toggle(id) { setExpanded(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; }); }
 
   const settings = result?.settings || state?.settings || { loanRate: 10.8, roiRate: 7, profitThreshold: 1000, lcRate: 7.55 };
-  const unrated = (result?.rows || []).filter(r => r.needsRate);
 
   return (
-    <div className="flex h-full flex-col overflow-auto bg-[#f4f3ef] px-4 py-4 md:px-5">
+    <div
+      className={`relative flex h-full flex-col overflow-auto bg-[#f4f3ef] px-4 py-4 md:px-5 ${dragging ? 'ring-2 ring-inset ring-[#203b68]' : ''}`}
+      onDragOver={e => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false); }}
+      onDrop={e => { e.preventDefault(); setDragging(false); ingest(e.dataTransfer.files); }}
+    >
+      {dragging && <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#203b68] bg-[#e8edf7]/95 text-[16px] font-extrabold text-[#203b68] shadow-lg">Drop bill files to upload and calculate Sheet 8</div>}
       {/* ---------- settings bar ---------- */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-[#dfe4ee] bg-[#e8edf7] px-4 py-3">
         <div className="text-[15px] font-extrabold tracking-wide text-[#14213d]">CHEM9</div>
@@ -194,7 +199,14 @@ export default function DiscountingPage() {
             <InlineNumber label={label} value={settings[key]} suffix={suffix} width={72} onCommit={raw => saveSettings({ [key]: raw })} />
           </div>
         ))}
-        {busy && <span className="ml-auto flex items-center gap-2 text-[11px] font-semibold text-[#203b68]"><svg className="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>Analysing bills…</span>}
+        {busy && <span className="flex items-center gap-2 text-[11px] font-semibold text-[#203b68]"><svg className="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>Analysing bills…</span>}
+        <input ref={inputRef} type="file" multiple accept=".xlsx,.xlsm,.xls,.csv" hidden onChange={e => ingest(e.target.files)} />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="rounded-lg bg-[#00072D] px-3 py-2 text-[11px] font-bold text-white shadow-sm hover:bg-[#14213d] disabled:opacity-50">↑ Upload bills</button>
+          {files.length > 0 && <button type="button" disabled={busy} onClick={() => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.xlsx,.xlsm,.xls,.csv'; i.onchange = () => ingest(i.files, true); i.click(); }} className="rounded-lg border border-[#c5cde0] bg-white px-3 py-2 text-[11px] font-bold text-[#203b68] hover:bg-[#f7f8fb] disabled:opacity-50">+ Add files</button>}
+          {files.length > 0 && <button type="button" onClick={clearAll} disabled={busy} className="rounded-lg border border-[#c5cde0] bg-white px-3 py-2 text-[11px] font-bold text-[#6b7690] hover:bg-[#f7f8fb] disabled:opacity-50">Clear</button>}
+          <button type="button" onClick={download} disabled={!result?.rows?.length || busy} className="rounded-lg bg-emerald-700 px-3 py-2 text-[11px] font-bold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-40">↓ Download Excel</button>
+        </div>
       </div>
 
       {error && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-semibold text-red-800">{error}</div>}
@@ -208,24 +220,11 @@ export default function DiscountingPage() {
       </div>
 
       {view === 'sheet' && <>
-        {/* ---------- upload ---------- */}
-        <div
-          onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
-          onDrop={e => { e.preventDefault(); setDragging(false); ingest(e.dataTransfer.files); }}
-          className={`mt-3 flex flex-wrap items-center gap-3 rounded-xl border-2 border-dashed px-4 py-3 ${dragging ? 'border-[#203b68] bg-[#eef2fb]' : 'border-[#c5cde0] bg-white'}`}>
-          <input ref={inputRef} type="file" multiple accept=".xlsx,.xlsm,.xls,.csv" hidden onChange={e => ingest(e.target.files)} />
-          <button type="button" onClick={() => inputRef.current?.click()} className="rounded-lg bg-[#00072D] px-4 py-2 text-[12px] font-bold text-white">Upload bill files</button>
-          <div className="text-[12px] text-[#3c4a66]">Drop the C2FO exports and the LC register here (all together). Sheet 8 is built from them straight away.</div>
-          <div className="ml-auto flex items-center gap-2">
-            {files.length > 0 && <button type="button" onClick={() => { const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = '.xlsx,.xlsm,.xls,.csv'; i.onchange = () => ingest(i.files, true); i.click(); }} className="rounded-lg border border-[#c5cde0] bg-white px-3 py-2 text-[12px] font-bold text-[#203b68]">Add more files</button>}
-            {files.length > 0 && <button type="button" onClick={clearAll} className="rounded-lg border border-[#c5cde0] bg-white px-3 py-2 text-[12px] font-bold text-[#6b7690]">Clear</button>}
-            <button type="button" onClick={download} disabled={!result?.rows?.length} className="rounded-lg bg-emerald-700 px-4 py-2 text-[12px] font-bold text-white disabled:opacity-40">⬇ Download Excel</button>
-          </div>
-          {files.length > 0 && <div className="flex w-full flex-wrap gap-2">
-            {files.map((f, i) => <span key={`${f.name}${i}`} className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${f.error ? 'border-red-200 bg-red-50 text-red-700' : 'border-[#d9dde8] bg-[#f7f8fb] text-[#14213d]'}`}>
-              {f.kind && <KindBadge kind={f.kind} />}{f.name}{f.error ? ` — ${f.error}` : f.saved ? '' : ` · ${f.count} bills`}</span>)}
-          </div>}
-        </div>
+        {files.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#dfe4ee] bg-white px-3 py-2">
+          <span className="mr-1 text-[10px] font-bold uppercase tracking-wide text-[#6b7690]">Loaded files</span>
+          {files.map((f, i) => <span key={`${f.name}${i}`} className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${f.error ? 'border-red-200 bg-red-50 text-red-700' : 'border-[#d9dde8] bg-[#f7f8fb] text-[#14213d]'}`}>
+            {f.kind && <KindBadge kind={f.kind} />}{f.name}{f.error ? ` — ${f.error}` : f.saved ? '' : ` · ${f.count} bills`}</span>)}
+        </div>}
 
         {busy && files.length > 0 && <div className="mt-6 rounded-xl border border-[#c5cde0] bg-white px-6 py-12 text-center">
           <div className="flex flex-col items-center gap-4">
@@ -248,27 +247,9 @@ export default function DiscountingPage() {
         </div>}
 
         {result && !busy && <>
-          {/* ---------- shared result banner ---------- */}
-          {result.uploadedBy && <div className="mt-3 flex items-center gap-2 rounded-lg border border-[#d9e2f3] bg-[#eef2fb] px-4 py-2 text-[12px] text-[#3c4a66]">
-            <span className="text-[16px]">📤</span>
-            <span>Uploaded by <strong>{result.uploadedBy}</strong> · {result.asOn ? `pay-out date ${shortDate(result.asOn)}` : ''} · visible to everyone with Discounting access</span>
-          </div>}
-          {/* ---------- summary ---------- */}
-          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-5">
-            {[['Companies', result.totals.companies, `${result.totals.bills} bills`], ['Bill amount', rupees(result.totals.amount), 'costed'], ['Discount cost', rupees(result.totals.discCost), `rate × early days`],
-              ['Profit on OD', rupees(result.totals.profitOd), `OD cost ${rupees(result.totals.odCost)}`], ['Profit on investment', rupees(result.totals.profitInv), `at ROI ${settings.roiRate}%`]].map(([label, value, note], i) => (
-              <div key={label} className="rounded-xl border border-[#dfe4ee] bg-white px-4 py-3">
-                <div className="text-[10px] font-bold uppercase tracking-wide text-[#6b7690]">{label}</div>
-                <div className={`mt-1 text-[18px] font-extrabold tabular-nums ${i >= 3 ? signClass(i === 3 ? result.totals.profitOd : result.totals.profitInv) : 'text-[#14213d]'}`}>{value}</div>
-                <div className="text-[10px] text-[#8a93a8]">{note}</div>
-              </div>))}
-          </div>
-
           {/* ---------- things to look at ---------- */}
-          {(unrated.length > 0 || result.skipped.length > 0 || result.notInErp.length > 0 || result.duplicates > 0) && (
+          {(result.skipped.length > 0 || result.notInErp.length > 0 || result.duplicates > 0) && (
             <div className="mt-3 space-y-2">
-              {unrated.length > 0 && <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-900">
-                {unrated.length} {unrated.length === 1 ? 'company has' : 'companies have'} no discount rate yet ({rupees(result.totals.unratedAmount)} of bills): {unrated.map(r => r.customerName).join(', ')}. Type the rate in the amber box on its row — it is remembered for the next upload.</div>}
               {result.skipped.length > 0 && <details className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[12px] text-slate-700">
                 <summary className="cursor-pointer font-semibold">{result.skipped.length} bill{result.skipped.length === 1 ? '' : 's'} left out</summary>
                 <ul className="mt-1 list-disc pl-5">{result.skipped.map((s, i) => <li key={i}><b>{s.invoiceNumber || '(no number)'}</b> {s.customer ? `· ${s.customer}` : ''} — {s.reason} <span className="text-slate-400">({s.source})</span></li>)}</ul></details>}
@@ -336,12 +317,6 @@ export default function DiscountingPage() {
               </tbody>
             </table>
           </div>
-          <p className="mt-3 text-[10px] leading-relaxed text-[#8a93a8]">
-            Early days = due date − pay-out date (C2FO: the day the early payment was sent; LC: the date at the top). Disc cost = amount × rate × early days ÷ 365.
-            OD cost = amount × {settings.loanRate}% × (early + delay days) ÷ 365 — the loan interest the early cash saves. Investment benefit uses ROI {settings.roiRate}%.
-            Profit = benefit − disc cost; “worth it” when profit on OD is at least ₹{Number(settings.profitThreshold).toLocaleString('en-IN')}. Effective rate = disc cost ÷ amount ÷ (early + delay days) × 365; a company shows its highest.
-            Click a rate or delay to change it; it is remembered for every later upload.
-          </p>
         </>}
       </>}
 
