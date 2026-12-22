@@ -200,10 +200,36 @@ def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None, held
             VALUES (:id,:asOn,:customerId,:customerName,:invoiceKey,:invoiceNumber,:dueDate,:outstanding,
             :avgDays,:avgDaysSource,:salesman,:snapshotId)'''), rows)
     collected_summary = book_upload_collected(db, as_on)
+    partial_file = bool(collected_summary.get("partialFileSuspected"))
     quarantined = collected_summary.pop("quarantinedKeys", set())
     nxt = _one(db, f'SELECT MIN("asOn") AS d FROM {LEDGER} WHERE "asOn" > :d', {"d": as_on})["d"]
     if nxt:  # a back-dated/re-uploaded day changes the comparison base of the following upload
         book_upload_collected(db, nxt)
+    # Bank-backed holds are released only by a later full OS upload that records an actual reduction.
+    # Mark Updated in Reconciliation is deliberately not proof and never releases a hold.
+    released_holds = 0.0
+    has_holds = bool(_one(db, "SELECT to_regclass('recon.payment_hold') IS NOT NULL AS ok")["ok"])
+    if has_holds and not nxt and not partial_file:
+        reductions = _rows(db, f'''SELECT "customerId" AS cid, SUM(amount) AS amount FROM {ENTRIES}
+            WHERE kind='UPLOAD' AND "uploadDate"=:d GROUP BY "customerId"''', {"d": as_on})
+        for reduction in reductions:
+            left = Decimal(str(reduction["amount"] or 0))
+            if left <= Decimal("0.004"):
+                continue
+            holds = _rows(db, '''SELECT id,"activeAmount" AS active FROM recon.payment_hold
+                WHERE "customerKey"=:cid AND "activeAmount">0 ORDER BY "createdAt",id FOR UPDATE''', {"cid": str(reduction["cid"])})
+            for hold in holds:
+                if left <= Decimal("0.004"):
+                    break
+                active = Decimal(str(hold["active"]))
+                released = min(active, left)
+                remaining = active - released
+                db.execute(text('''UPDATE recon.payment_hold SET "activeAmount"=:remaining,
+                    "releasedAt"=CASE WHEN :remaining<=0.004 THEN now() ELSE NULL END,
+                    "releaseNote"=:note WHERE id=:id'''),
+                    {"remaining": remaining, "note": f"Released by OS upload {as_on.isoformat()}", "id": hold["id"]})
+                left -= released
+                released_holds += float(released)
     excel_rows = [r for r in rows if r["avgDaysSource"] == "excel"]
     default_rows = [r for r in rows if r["avgDaysSource"] == "default"]
     return {
@@ -220,6 +246,7 @@ def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None, held
         "defaultDelayDays": DEFAULT_DELAY_DAYS,
         "withoutDueDate": sum(1 for r in lines if not r.get("dueDate") and Decimal(str(r.get("outstanding") or 0)) > 0),
         "mappingDiagnostics": diagnostics,
+        "paymentHoldsReleased": round(released_holds, 2),
     }
 
 
@@ -499,6 +526,28 @@ def _bank_statement_collections(db, user, start: date, end: date) -> tuple[dict[
     return totals, statement_days
 
 
+def _adjust_rows_for_active_holds(db, rows: list[dict]) -> list[dict]:
+    """Apply customer holds oldest-invoice-first to a set of OS-derived invoice rows."""
+    for row in rows:
+        row["chaseableAmount"] = _num(row.get("amount"))
+    if not rows or not _one(db, "SELECT to_regclass('recon.payment_hold') IS NOT NULL AS ok")["ok"]:
+        return rows
+    from apps.reconciliation.store import active_holds_by_customer
+    holds = active_holds_by_customer(db, list({str(r["cid"]) for r in rows if r.get("cid")}))
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("cid") or ""), []).append(row)
+    for cid, items in grouped.items():
+        left = Decimal(str(holds.get(cid, 0) or 0))
+        items.sort(key=lambda r: (r.get("due_on") or date.max, str(r.get("num") or "")))
+        for row in items:
+            gross = Decimal(str(row.get("amount") or 0))
+            applied = min(gross, left) if left > 0 else Decimal("0")
+            row["heldAmount"] = float(applied)
+            row["chaseableAmount"] = float(max(Decimal("0"), gross - applied))
+            left -= applied
+    return rows
+
 def _ledger_series(db, user, start: date, end: date, today: date, collection_source: str = "OS") -> dict[date, dict]:
     """Due, Collected and Forecast for every day; collected may come from OS history or bank statements."""
     days = [start + timedelta(n) for n in range((end - start).days + 1)]
@@ -535,11 +584,19 @@ def _ledger_series(db, user, start: date, end: date, today: date, collection_sou
     due_totals = {}
     sources = sorted({s for s in due_source.values()})
     if sources:
-        for r in _rows(db, f'''SELECT l."asOn" AS src, l."dueDate" AS due_on, SUM(l.outstanding) AS amount
-                FROM {LEDGER} l
-                WHERE l."asOn"=ANY(:srcs) AND l."dueDate" BETWEEN :start AND :end AND {scope_l}
-                GROUP BY 1,2''', {**params_l, "srcs": sources, "start": start, "end": end}):
-            due_totals[(r["src"], r["due_on"])] = _num(r["amount"])
+        due_rows = _rows(db, f'''SELECT l."asOn" AS src,l."customerId" AS cid,l."dueDate" AS due_on,
+                l."invoiceNumber" AS num,l.outstanding AS amount,l.salesman
+            FROM {LEDGER} l WHERE l."asOn"=ANY(:srcs) AND l."dueDate" IS NOT NULL AND {scope_l}
+            ORDER BY l."asOn",l."customerId",l."dueDate",l."invoiceNumber"''',
+            {**params_l, "srcs": sources})
+        for src in sources:
+            subset = [r for r in due_rows if r["src"] == src]
+            if src == latest_known:
+                _adjust_rows_for_active_holds(db, subset)
+            for r in subset:
+                if start <= r["due_on"] <= end:
+                    key = (r["src"], r["due_on"])
+                    due_totals[key] = due_totals.get(key, 0.0) + _num(r.get("chaseableAmount", r["amount"]))
 
     scope_e, params_e = _scope(db, user, "e")
     collected_totals, manual_days = {}, set()
@@ -556,14 +613,13 @@ def _ledger_series(db, user, start: date, end: date, today: date, collection_sou
     fc_sources = sorted({s for s in forecast_source.values() if s})
     forecast_totals = {}
     if fc_sources:
-        for r in _rows(db, f'''
+        forecast_rows = _rows(db, f'''
                 WITH dd AS (SELECT DISTINCT "asOn" AS a FROM {LEDGER}), ud AS (SELECT a, LAG(a) OVER (ORDER BY a) AS prev FROM dd)
-                SELECT x.src, x.pdate, SUM(x.amount) AS amount FROM (
+                SELECT x.src,x.pdate,x.cid,x.due_on,x.num,x.amount,x.salesman FROM (
                     SELECT l."asOn" AS src,
                            CASE WHEN l."dueDate" + ROUND(l."avgDays")::int > l."asOn"
-                                THEN l."dueDate" + ROUND(l."avgDays")::int
-                                ELSE l."asOn" + 1 END AS pdate,
-                           l.outstanding AS amount
+                                THEN l."dueDate" + ROUND(l."avgDays")::int ELSE l."asOn" + 1 END AS pdate,
+                           l."customerId" AS cid,l."dueDate" AS due_on,l."invoiceNumber" AS num,l.outstanding AS amount,l.salesman
                     FROM {LEDGER} l
                     JOIN ud ON ud.a = l."asOn"
                     LEFT JOIN {LEDGER} pl ON pl."asOn" = ud.prev AND pl."customerId" = l."customerId"
@@ -574,9 +630,17 @@ def _ledger_series(db, user, start: date, end: date, today: date, collection_sou
                            OR (ud.prev IS NULL AND :baseline)
                            OR (ud.prev IS NOT NULL AND (pl.id IS NULL OR pl."avgDays" IS NULL
                                OR pl."dueDate" + ROUND(pl."avgDays")::int > ud.prev)))) x
-                WHERE x.pdate BETWEEN :start AND :end
-                GROUP BY 1,2''', {**params_l, "srcs": fc_sources, "start": start, "end": end, "baseline": include_baseline}):
-            forecast_totals[(r["src"], r["pdate"])] = _num(r["amount"])
+                WHERE (x.pdate BETWEEN :start AND :end OR x.src=:latest)
+                ORDER BY x.src,x.cid,x.due_on,x.num''',
+                {**params_l, "srcs": fc_sources, "start": start, "end": end, "latest": latest_known, "baseline": include_baseline})
+        for src in fc_sources:
+            subset = [r for r in forecast_rows if r["src"] == src]
+            if src == latest_known:
+                _adjust_rows_for_active_holds(db, subset)
+            for r in subset:
+                if start <= r["pdate"] <= end:
+                    key = (r["src"], r["pdate"])
+                    forecast_totals[key] = forecast_totals.get(key, 0.0) + _num(r.get("chaseableAmount", r["amount"]))
 
     collect_days = {u for i, u in enumerate(uploads) if i > 0 and start <= u <= end}
     result = {}
@@ -752,8 +816,8 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
             delay_source_expr = _delay_source_expr(db, "l")
             rows = _rows(db, f'''
                 WITH dd AS (SELECT DISTINCT "asOn" AS a FROM {LEDGER}), ud AS (SELECT a, LAG(a) OVER (ORDER BY a) AS prev FROM dd)
-                SELECT l."customerName" AS cname, l."invoiceNumber" AS num, l."dueDate" AS due, l.outstanding AS amount,
-                       ROUND(l."avgDays")::int AS delay,
+                SELECT l."customerId" AS cid,l."customerName" AS cname,l."invoiceNumber" AS num,l."dueDate" AS due,
+                       l."dueDate" AS due_on,l.outstanding AS amount,ROUND(l."avgDays")::int AS delay,
                        {delay_source_expr} AS delay_source,
                        (l."dueDate" + ROUND(l."avgDays")::int) AS base
                 FROM {LEDGER} l
@@ -768,6 +832,8 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
                        OR (ud.prev IS NOT NULL AND (pl.id IS NULL OR pl."avgDays" IS NULL
                            OR pl."dueDate" + ROUND(pl."avgDays")::int > ud.prev)))
                 ORDER BY l.outstanding DESC''', {**params_l, "src": src, "day": day, "baseline": baseline_overdue_included(db)})
+            if src == max((u for u in uploads if u <= today), default=None):
+                _adjust_rows_for_active_holds(db, rows)
             for r in rows:
                 delay_source = r.get("delay_source") or "legacy_unmapped"
                 if delay_source == "excel":
@@ -782,7 +848,7 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
                     basis = "Late: first day late (predicted the day after)"
                 lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
                               "dueDate": r["due"].isoformat() if r["due"] else None,
-                              "outstanding": round(_num(r["amount"]), 2), "delayDays": int(r["delay"] or 0),
+                              "outstanding": round(_num(r.get("chaseableAmount", r["amount"])), 2), "delayDays": int(r["delay"] or 0),
                               "predictedDate": day.isoformat(),
                               "delaySource": delay_source, "basis": basis})
     # Build the three invoice-level breakdowns shown when a calendar date is opened.
@@ -799,16 +865,19 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
     if due_src is not None:
         due_source = f"Outstanding upload dated {due_src.isoformat()}"
         scope_l, params_l = _scope(db, user, "l")
-        for r in _rows(db, f'''SELECT l."customerName" AS cname, l."invoiceNumber" AS num,
-                    l."dueDate" AS due, l.outstanding AS amount
-                FROM {LEDGER} l
-                WHERE l."asOn"=:src AND l."dueDate"=:day AND {scope_l}
-                ORDER BY l.outstanding DESC, l."customerName", l."invoiceNumber"''',
-                {**params_l, "src": due_src, "day": day}):
+        due_rows = _rows(db, f'''SELECT l."customerId" AS cid,l."customerName" AS cname,l."invoiceNumber" AS num,
+                    l."dueDate" AS due,l."dueDate" AS due_on,l.outstanding AS amount
+                FROM {LEDGER} l WHERE l."asOn"=:src AND l."dueDate" IS NOT NULL AND {scope_l}
+                ORDER BY l."customerId",l."dueDate",l."invoiceNumber"''', {**params_l, "src": due_src})
+        if due_src == latest_known:
+            _adjust_rows_for_active_holds(db, due_rows)
+        for r in due_rows:
+            if r["due"] != day:
+                continue
             due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
                               "dueDate": r["due"].isoformat() if r["due"] else None,
-                              "outstanding": round(_num(r["amount"])),
-                              "basis": "Outstanding at the daily upload"})
+                              "outstanding": round(_num(r.get("chaseableAmount", r["amount"]))),
+                              "basis": "Outstanding at the daily upload, less active bank-backed payment holds"})
 
     selected_collection_source = _collection_source(collection_source)
     if selected_collection_source == "BANK_STATEMENTS":

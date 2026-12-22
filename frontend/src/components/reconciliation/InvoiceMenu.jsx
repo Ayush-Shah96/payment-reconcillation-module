@@ -21,6 +21,7 @@ export default function InvoiceMenu({ row, auto, onPick, onView }) {
   }, [pos]);
 
   const mapped = row.allocations || [];
+  if (String(row.kind || row.paymentKind || '').toUpperCase() === 'DISCOUNTING') return <span className="text-[10px] font-semibold text-purple-700">Admin-managed discount voucher · sales allocation disabled</span>;
   const summary = mapped.length ? `${mapped.length === 1 ? mapped[0].invoiceNumber : `${mapped.length} invoices`} · ${inr(mapped.reduce((s, a) => s + Number(a.amount), 0))}` : '';
 
   if (!row.customerId) return <span className="text-slate-400">Match customer first</span>;

@@ -139,13 +139,11 @@ def raised(s, avg_offer, avg_sale, is_super):
 def context(db, s, t, is_super):
     counts = daily(db, s["history_start"], t)
     avg_o, avg_s, days = company_averages(db, s, t, counts)
-    tgt_o, tgt_s = raised(s, avg_o, avg_s, is_super)
-    return {
-        "s": s, "t": t, "counts": counts, "people": salespeople(db),
-        "target_offers": round(tgt_o), "target_sales": round(tgt_s),
-        "average_offers": round(tgt_o, 1), "average_sales": round(tgt_s, 1),
-        "working_days_so_far": days,
-    }
+    people = [dict(x) for x in db.execute(text("SELECT user_id AS id, display_name AS name, COALESCE(daily_offer_target,20) AS daily_offer_target, COALESCE(daily_sold_target,5) AS daily_sold_target FROM sales_roles WHERE role='salesperson' ORDER BY display_name")).mappings()]
+    target_by_person = {str(p["id"]): {"offers": int(p.get("daily_offer_target") or 20), "sales": int(p.get("daily_sold_target") or 5)} for p in people}
+    return {"s": s, "t": t, "counts": counts, "people": people, "target_by_person": target_by_person,
+            "target_offers": 20, "target_sales": 5,
+            "average_offers": round(avg_o, 1), "average_sales": round(avg_s, 1), "working_days_so_far": days}
 
 
 # ---------- customers ----------
@@ -176,7 +174,9 @@ def customer_status(c, s, t):
 # ---------- scorecard, leaderboard, charts, tables ----------
 def person_scorecard(ctx, pid):
     s, t, counts = ctx["s"], ctx["t"], ctx["counts"]
-    target = ctx["target_offers"]
+    person_target = ctx.get("target_by_person", {}).get(pid, {"offers": 20, "sales": 5})
+    target = int(person_target.get("offers", 20))
+    target_sales = int(person_target.get("sales", 5))
 
     def val(d):
         return counts.get((pid, d), (0, 0))
@@ -207,7 +207,7 @@ def person_scorecard(ctx, pid):
 
     return {
         "offered_today": o_today, "sold_today": s_today,
-        "target_offers": target, "target_sales": ctx["target_sales"],
+        "target_offers": target, "target_sales": target_sales,
         "streak": streak,
         "best_day": {"offered": best_offered, "date": best_date.isoformat() if best_date else None},
         "rank": rank, "of": len(ctx["people"]),

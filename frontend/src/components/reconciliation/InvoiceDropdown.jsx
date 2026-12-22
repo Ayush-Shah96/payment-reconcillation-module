@@ -33,6 +33,10 @@ export default function InvoiceDropdown({ row, saving, onSave }) {
   const editable = row.canEdit;
   const invoices = row.invoices || [];
   const mapped = row.allocations || [];
+  const discountRate = Number(row.discountRate || 0);
+  const settlementLimit = discountRate > 0 && discountRate < 100
+    ? Number(row.amount || 0) / ((1 - discountRate / 100) * (1 - 0.001 / 1.18))
+    : Number(row.amount || 0);
 
   function openPanel() {
     setPicked(Object.fromEntries(invoices.filter(i => i.mappedAmount).map(i => [i.invoiceNumber, String(i.mappedAmount)])));
@@ -42,7 +46,7 @@ export default function InvoiceDropdown({ row, saving, onSave }) {
   function chooseMethod(method) {
     setMatchingMethod(method);
     if (method === 'MANUAL') return;
-    const limit = Math.max(0, Math.round(Number(row.amount || 0) * 100));
+    const limit = Math.max(0, Math.round(settlementLimit * 100));
     const ordered = [...invoices].filter(i => Number(i.outstanding) > 0)
       .sort((a, b) => String(a.dueDate || '9999-12-31').localeCompare(String(b.dueDate || '9999-12-31')));
     const next = {};
@@ -101,12 +105,12 @@ export default function InvoiceDropdown({ row, saving, onSave }) {
   }, [open]);
 
   const total = Object.values(picked).reduce((sum, v) => sum + (Number(v) || 0), 0);
-  const left = Number(row.amount || 0) - total;
+  const left = settlementLimit - total;
   function toggle(invoice) {
     setPicked(current => {
       const next = { ...current };
       if (invoice.invoiceNumber in next) { delete next[invoice.invoiceNumber]; return next; }
-      const remaining = Number(row.amount || 0) - Object.values(next).reduce((sum, v) => sum + (Number(v) || 0), 0);
+      const remaining = settlementLimit - Object.values(next).reduce((sum, v) => sum + (Number(v) || 0), 0);
       next[invoice.invoiceNumber] = String(Math.max(0, Math.min(Number(invoice.outstanding), Math.round(remaining * 100) / 100)));
       return next;
     });
@@ -124,13 +128,13 @@ export default function InvoiceDropdown({ row, saving, onSave }) {
       className={`recon-invoice-select ${mapped.length ? 'is-mapped' : ''}`}>{label}<span aria-hidden="true" className="ml-2 text-[9px] text-slate-400">▾</span></button>
     {open && <div ref={panel} role="dialog" aria-label={`Invoices for ${row.customerName}`} className="recon-invoice-panel" style={{ top: pos.top, left: pos.left, width: pos.width }}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-600">
-        <span><strong>{row.customerName}</strong> · allocate this {inr(row.amount)} credit</span>
+        <span><strong>{row.customerName}</strong> · bank {inr(row.amount)}{discountRate > 0 ? ` · ${discountRate}% discount · invoice settlement up to ${inr(settlementLimit)}` : ''}</span>
         <span className={tooMuch ? 'font-bold text-red-600' : 'font-semibold'}>Mapped {inr(total)} · Left {inr(left)}</span>
       </div>
       <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 p-2">
         <label className="text-[10px] font-semibold text-slate-600" htmlFor={`matching-${row.id}`}>Matching method</label>
         <select id={`matching-${row.id}`} value={matchingMethod} disabled={!editable || saving} onChange={e => chooseMethod(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold">
-          <option value="BEST_CASE">Best Case Matching</option><option value="FIFO">FIFO · oldest invoice first</option><option value="MANUAL">Manual</option>
+          <option value="BEST">Best Case Matching</option><option value="FIFO">FIFO · oldest invoice first</option><option value="MANUAL">Manual</option>
         </select>
         <span className="text-[9px] text-slate-500">You can change the selected invoices and amounts before saving.</span>
       </div>

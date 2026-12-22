@@ -4,6 +4,24 @@ from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Reminders'])
 
+
+def _chaseable_invoice_map(db, customer_id):
+    """Apply the customer's active bank-backed hold to oldest OS invoices for reminder amounts."""
+    has_holds = _one(db, "SELECT to_regclass('recon.payment_hold') IS NOT NULL AS ok")["ok"]
+    if not has_holds:
+        return {}
+    hold = _one(db, 'SELECT COALESCE(SUM("activeAmount"),0) AS amount FROM recon.payment_hold WHERE "customerKey"=:cid AND "activeAmount">0', {"cid": str(customer_id)})
+    left = float(hold["amount"] or 0)
+    invoices = _rows(db, '''SELECT id,"outstandingAmount" AS amount,"dueDate" AS due,"invoiceNumber" AS number
+        FROM public."Invoice" WHERE "customerId"=:cid AND "isPaid"=false ORDER BY "dueDate" NULLS LAST,"invoiceDate" NULLS LAST,"invoiceNumber"''', {"cid": customer_id})
+    result = {}
+    for invoice in invoices:
+        gross = float(invoice["amount"] or 0)
+        applied = min(gross, left) if left > 0 else 0.0
+        result[invoice["id"]] = max(0.0, gross - applied)
+        left -= applied
+    return result
+
 @router.get("/reminders/unresolved-count")
 def unresolved_reminders(db: Session = Depends(get_db), user=Depends(_require_user)):
     r=_one(db,"SELECT COUNT(*) AS n FROM public.\"Reminder\" WHERE \"createdById\"=:uid AND (\"isDone\"=false OR \"triggerType\"='relative_to_due_date')",{"uid":user["id"]})
@@ -55,6 +73,10 @@ def list_reminders(request: Request, db: Session = Depends(get_db), user=Depends
                 if reminder.get("dueAt")!=next_due:
                     db.execute(text('UPDATE public."Reminder" SET "dueAt"=:due,"updatedAt"=now() WHERE id=:id'),{"due":next_due,"id":reminder["id"]})
                     reminder["dueAt"]=next_due
+        chaseable = _chaseable_invoice_map(db, reminder["customerId"])
+        for invoice in matching:
+            invoice["invoiceAmount"] = _num(invoice.get("invoiceAmount"))
+            invoice["outstandingAmount"] = round(chaseable.get(invoice["id"], _num(invoice.get("outstandingAmount"))), 2)
         reminder["recurrence"]=recurrence or None
         reminder["matchingInvoices"]=matching
         reminder["dueAt"]=_iso(reminder.get("dueAt"))

@@ -16,6 +16,7 @@ function formatAmount(value) {
     }
     return `₹${(amount / 10000000).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Cr`;
 }
+function getExposure(customer) { return toFiniteNumber(customer.chaseableOutstanding ?? customer.totalOutstanding ?? customer.outstanding); }
 function determineDefaultBasis(customers) {
     const hasAnyOriginal = customers.some(c => c.originalCreditLimit !== null && c.originalCreditLimit > 0);
     return hasAnyOriginal ? 'original' : 'credit';
@@ -111,9 +112,9 @@ export default function CreditLimitPage() {
             return false;
         const eff = getEffectiveLimit(c);
         if (filterMode === 'exceeded')
-            return eff !== null && c.totalOutstanding > eff;
+            return eff !== null && getExposure(c) > eff;
         if (filterMode === 'nearing')
-            return eff !== null && c.totalOutstanding >= eff * 0.8 && c.totalOutstanding <= eff;
+            return eff !== null && getExposure(c) >= eff * 0.8 && getExposure(c) <= eff;
         if (filterMode === 'unset')
             return c.creditLimit === null && c.originalCreditLimit === null;
         return true;
@@ -123,19 +124,19 @@ export default function CreditLimitPage() {
         if (sortCol === 'name')
             return m * a.name.localeCompare(b.name);
         if (sortCol === 'outstanding')
-            return m * (a.totalOutstanding - b.totalOutstanding);
+            return m * (getExposure(a) - getExposure(b));
         if (sortCol === 'creditLimit')
             return m * ((a.creditLimit ?? 0) - (b.creditLimit ?? 0));
         if (sortCol === 'origCreditLimit')
             return m * ((a.originalCreditLimit ?? 0) - (b.originalCreditLimit ?? 0));
         if (sortCol === 'usage') {
-            const pctA = getEffectiveLimit(a) ? (a.totalOutstanding / getEffectiveLimit(a)) : -1;
-            const pctB = getEffectiveLimit(b) ? (b.totalOutstanding / getEffectiveLimit(b)) : -1;
+            const pctA = getEffectiveLimit(a) ? (getExposure(a) / getEffectiveLimit(a)) : -1;
+            const pctB = getEffectiveLimit(b) ? (getExposure(b) / getEffectiveLimit(b)) : -1;
             return m * (pctA - pctB);
         }
         if (sortCol === 'status') {
-            const aVal = getEffectiveLimit(a) ? (a.totalOutstanding > getEffectiveLimit(a) ? 2 : a.totalOutstanding >= getEffectiveLimit(a) * 0.8 ? 1 : 0) : -1;
-            const bVal = getEffectiveLimit(b) ? (b.totalOutstanding > getEffectiveLimit(b) ? 2 : b.totalOutstanding >= getEffectiveLimit(b) * 0.8 ? 1 : 0) : -1;
+            const aVal = getEffectiveLimit(a) ? (getExposure(a) > getEffectiveLimit(a) ? 2 : getExposure(a) >= getEffectiveLimit(a) * 0.8 ? 1 : 0) : -1;
+            const bVal = getEffectiveLimit(b) ? (getExposure(b) > getEffectiveLimit(b) ? 2 : getExposure(b) >= getEffectiveLimit(b) * 0.8 ? 1 : 0) : -1;
             return m * (aVal - bVal);
         }
         return 0;
@@ -153,8 +154,8 @@ export default function CreditLimitPage() {
             return <span className="text-gray-300 ml-0.5 text-[10px]">↕</span>;
         return <span className="text-[#1b4f99] ml-0.5 font-bold text-[10px]">{sortDir === 'asc' ? '↑' : '↓'}</span>;
     }
-    const exceededCount = customers.filter(c => { const e = getEffectiveLimit(c); return e !== null && c.totalOutstanding > e; }).length;
-    const nearingCount = customers.filter(c => { const e = getEffectiveLimit(c); return e !== null && c.totalOutstanding >= e * 0.8 && c.totalOutstanding <= e; }).length;
+    const exceededCount = customers.filter(c => { const e = getEffectiveLimit(c); return e !== null && getExposure(c) > e; }).length;
+    const nearingCount = customers.filter(c => { const e = getEffectiveLimit(c); return e !== null && getExposure(c) >= e * 0.8 && getExposure(c) <= e; }).length;
     const unsetCount = customers.filter(c => c.creditLimit === null && c.originalCreditLimit === null).length;
     const basisLabel = usageBasis === 'original' ? 'Original Credit Limit' : 'Credit Limit';
     return (<div className="p-4 md:p-5 flex flex-col gap-3 h-full overflow-hidden bg-[#f4f3ef]">
@@ -171,16 +172,18 @@ export default function CreditLimitPage() {
             const { exportToExcel } = await import('@/lib/excel');
             exportToExcel(filtered.map(c => {
                 const eff = getEffectiveLimit(c);
-                const pct = eff ? ((c.totalOutstanding / eff) * 100) : null;
+                const pct = eff ? ((getExposure(c) / eff) * 100) : null;
                 return {
                     Customer: c.name,
-                    'Total Outstanding': c.totalOutstanding,
+                    'OS Outstanding': c.totalOutstanding,
+                    'Payment Hold': c.activeHold || 0,
+                    'Chaseable Outstanding': getExposure(c),
                     'Credit Limit': c.creditLimit ?? '',
                     'Original Credit Limit': c.originalCreditLimit ?? '',
                     [`Usage % (${basisLabel})`]: pct !== null ? pct.toFixed(1) + '%' : '',
                     Status: eff
-                        ? c.totalOutstanding > eff ? 'Exceeded'
-                            : c.totalOutstanding >= eff * 0.8 ? 'Nearing'
+                        ? getExposure(c) > eff ? 'Exceeded'
+                            : getExposure(c) >= eff * 0.8 ? 'Nearing'
                                 : 'OK'
                         : 'No limit',
                 };
@@ -225,7 +228,9 @@ export default function CreditLimitPage() {
                 
                 <th onClick={() => handleSort('name')} className={`text-left px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'name' ? 'text-gray-800' : 'text-gray-500'}`}>Customer<SortIcon col="name"/></th>
                 
-                <th onClick={() => handleSort('outstanding')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'outstanding' ? 'text-gray-800' : 'text-gray-500'}`}>Outstanding<SortIcon col="outstanding"/></th>
+                <th onClick={() => handleSort('outstanding')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'outstanding' ? 'text-gray-800' : 'text-gray-500'}`}>OS Outstanding<SortIcon col="outstanding"/></th>
+                <th className="text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em]">On Hold</th>
+                <th className="text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em]">Chaseable</th>
                 <th onClick={() => handleSort('creditLimit')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'creditLimit' ? 'text-gray-800' : 'text-gray-500'}`}>Credit Limit<SortIcon col="creditLimit"/></th>
                 <th onClick={() => handleSort('origCreditLimit')} className={`text-right px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors ${sortCol === 'origCreditLimit' ? 'text-gray-800' : 'text-gray-500'}`}>Orig. Credit Limit<SortIcon col="origCreditLimit"/></th>
                 <th onClick={() => handleSort('usage')} className={`text-center px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.07em] cursor-pointer select-none hover:text-gray-800 transition-colors relative group ${sortCol === 'usage' ? 'text-gray-800' : 'text-gray-500'}`}>
@@ -247,7 +252,7 @@ export default function CreditLimitPage() {
             <tbody className="divide-y divide-[#f0efe9]">
               {loading ? (Array.from({ length: 6 }).map((_, i) => (<tr key={i} className="animate-pulse">
                     {Array.from({ length: 5 }).map((_, j) => (<td key={j} className="px-4 py-2.5"><div className="h-3 bg-gray-200 rounded"/></td>))}
-                  </tr>))) : sorted.length === 0 ? (<tr><td colSpan={5} className="text-center py-12">
+                  </tr>))) : sorted.length === 0 ? (<tr><td colSpan={7} className="text-center py-12">
                   <div className="text-gray-400">
                     <svg className="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/>
@@ -256,7 +261,7 @@ export default function CreditLimitPage() {
                   </div>
                 </td></tr>) : sorted.map(c => {
             const eff = getEffectiveLimit(c);
-            const pct = eff ? Math.min(200, (c.totalOutstanding / eff) * 100) : null;
+            const pct = eff ? Math.min(200, (getExposure(c) / eff) * 100) : null;
             const exceeded = pct !== null && pct > 100;
             const nearing = pct !== null && pct >= 80 && !exceeded;
             const isEditing = editing[c.id] !== undefined;
@@ -264,7 +269,9 @@ export default function CreditLimitPage() {
                     
                     <td className="px-4 py-2.5 font-semibold text-gray-900">{c.name}</td>
 
-                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums">{formatAmount(c.totalOutstanding)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums">{formatAmount(c.totalOutstanding)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-emerald-700">{formatAmount(c.activeHold || 0)}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums">{formatAmount(getExposure(c))}</td>
                     {/* Credit Limit – editable */}
                     <td className="px-4 py-2.5 text-right">
                       {isEditing ? (<div className="flex items-center justify-end gap-1">

@@ -85,7 +85,7 @@ def collected_view(db, names: list[str] | None = None) -> dict:
             "receiptIds", "matchBasis", utr, bank FROM {COLLECTED}''')
     receipts = rows_of(db, f'''SELECT id, "receiptDate" AS d, bank, utr, particulars, amount, "companyName" AS company, "customerKey" AS cid,
             "customerName" AS cname, salesman, status, "salespersonStatus" AS sp, "receiptType" AS rtype
-        FROM {TABLE} WHERE excluded=false''')
+        FROM {TABLE} WHERE excluded=false AND COALESCE("isSplitParent",false)=false''')
     allocations: dict = {}
     for a in rows_of(db, f'SELECT "receiptId" AS rid, "invoiceId" AS iid, "invoiceNumber" AS number, amount FROM {ALLOCATION} ORDER BY "invoiceNumber"'):
         allocations.setdefault(a["rid"], []).append(a)

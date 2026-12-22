@@ -27,24 +27,29 @@ def customer_directory(db: Session = Depends(get_db), user=Depends(_require_user
 
 @router.get("/customers/credit-limits")
 def customer_credit_limits(db: Session = Depends(get_db), user=Depends(_require_user)):
-    rows = _rows(db, '''SELECT c.id,c.name,c."creditLimit" AS "creditLimit",c."originalCreditLimit" AS "originalCreditLimit",
-        COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."isPaid"=false),0) AS "totalOutstanding"
-        FROM public."Customer" c LEFT JOIN public."Invoice" i ON i."customerId"=c.id
-        GROUP BY c.id ORDER BY c.name''')
+    has_holds = bool(_one(db, "SELECT to_regclass('recon.payment_hold') IS NOT NULL AS ok")["ok"])
+    hold_join = ('LEFT JOIN (SELECT \"customerKey\",SUM(\"activeAmount\") AS hold FROM recon.payment_hold WHERE \"activeAmount\">0 GROUP BY \"customerKey\") h ON h.\"customerKey\"=c.id') if has_holds else ''
+    hold_expr = 'COALESCE(h.hold,0)' if has_holds else '0'
+    rows = _rows(db, f"""SELECT c.id,c.name,c.\"creditLimit\" AS \"creditLimit\",c.\"originalCreditLimit\" AS \"originalCreditLimit\",
+        COALESCE(SUM(i.\"outstandingAmount\") FILTER (WHERE i.\"isPaid\"=false),0) AS \"totalOutstanding\", {hold_expr} AS \"activeHold\"
+        FROM public.\"Customer\" c LEFT JOIN public.\"Invoice\" i ON i.\"customerId\"=c.id {hold_join}
+        GROUP BY c.id,{hold_expr} ORDER BY c.name""")
     result = []
     for row in rows:
-        # Keep missing limits as NULL: the UI uses this to distinguish an
-        # unset limit from a genuine zero limit and to count unset customers.
         total_outstanding = _num(row.get("totalOutstanding"))
+        active_hold = _num(row.get("activeHold"))
+        chaseable = max(0.0, total_outstanding - active_hold)
         result.append({
             **row,
             "creditLimit": None if row.get("creditLimit") is None else _num(row["creditLimit"]),
             "originalCreditLimit": None if row.get("originalCreditLimit") is None else _num(row["originalCreditLimit"]),
-            # `outstanding` remains as a backwards-compatible alias for older clients.
             "totalOutstanding": total_outstanding,
+            "activeHold": active_hold,
+            "chaseableOutstanding": chaseable,
             "outstanding": total_outstanding,
         })
     return result
+
 
 @router.get("/customers/staff")
 def customer_staff_links(db: Session = Depends(get_db), user=Depends(_require_user)):

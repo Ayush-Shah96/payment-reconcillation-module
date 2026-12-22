@@ -103,6 +103,38 @@ _CREATE = [
     # The kind of payment (REGULAR / CHEQUE / ADVANCE / DISCOUNTING / LC / OTHER) an administrator set, and what the system remembers per payer.
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "paymentKind" text',
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "paymentKindBy" text',
+    "ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS \"reviewStatus\" text NOT NULL DEFAULT 'REVIEWED'",
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "reviewedBy" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "reviewedAt" timestamp',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "reviewReason" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "discountRate" numeric(8,4) NOT NULL DEFAULT 0',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "parentReceiptId" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "isSplitParent" boolean NOT NULL DEFAULT false',
+    'CREATE INDEX IF NOT EXISTS receipt_parent_idx ON recon.receipt ("parentReceiptId") WHERE "parentReceiptId" IS NOT NULL',
+    "UPDATE recon.receipt SET \"reviewStatus\"='REVIEWED', \"paymentKind\"=COALESCE(\"paymentKind\",'REGULAR') WHERE \"reviewStatus\" IS NULL",
+    """CREATE TABLE IF NOT EXISTS recon.daily_review (
+        id text PRIMARY KEY, "reviewDate" date NOT NULL UNIQUE, status text NOT NULL DEFAULT 'PENDING',
+        "discountingCount" integer NOT NULL DEFAULT 0, "discountingAmount" numeric(18,2) NOT NULL DEFAULT 0,
+        "regularCount" integer NOT NULL DEFAULT 0, "regularAmount" numeric(18,2) NOT NULL DEFAULT 0,
+        "createdById" text, "createdByName" text, "createdAt" timestamp NOT NULL DEFAULT now(),
+        "updatedById" text, "updatedByName" text, "updatedAt" timestamp)""",
+    """CREATE TABLE IF NOT EXISTS recon.discount_voucher_line (
+        id text PRIMARY KEY, "receiptId" text NOT NULL REFERENCES recon.receipt(id) ON DELETE CASCADE,
+        "invoiceId" text NOT NULL, "invoiceNumber" text NOT NULL, "invoiceAmount" numeric(18,2) NOT NULL DEFAULT 0,
+        "taxableValue" numeric(18,2), "discountRate" numeric(8,4) NOT NULL DEFAULT 0,
+        "discountAmount" numeric(18,2) NOT NULL DEFAULT 0, "tdsAmount" numeric(18,2) NOT NULL DEFAULT 0,
+        "netAmount" numeric(18,2) NOT NULL DEFAULT 0, "dueDate" date, "earlyDays" integer NOT NULL DEFAULT 0,
+        "createdById" text, "createdByName" text, "createdAt" timestamp NOT NULL DEFAULT now(),
+        UNIQUE ("receiptId","invoiceId"))""",
+    'CREATE INDEX IF NOT EXISTS discount_voucher_receipt_idx ON recon.discount_voucher_line ("receiptId")',
+    """CREATE TABLE IF NOT EXISTS recon.payment_hold (
+        id text PRIMARY KEY, "receiptId" text NOT NULL REFERENCES recon.receipt(id) ON DELETE CASCADE,
+        "customerKey" text, amount numeric(18,2) NOT NULL, "activeAmount" numeric(18,2) NOT NULL,
+        "createdAt" timestamp NOT NULL DEFAULT now(), "releasedAt" timestamp, "releaseNote" text,
+        UNIQUE ("receiptId", "customerKey"))""",
+    'ALTER TABLE recon.payment_hold ALTER COLUMN "customerKey" DROP NOT NULL',
+    'CREATE INDEX IF NOT EXISTS payment_hold_customer_active_idx ON recon.payment_hold ("customerKey", "createdAt") WHERE "activeAmount" > 0',
+    'CREATE UNIQUE INDEX IF NOT EXISTS payment_hold_unassigned_receipt_idx ON recon.payment_hold ("receiptId") WHERE "customerKey" IS NULL',
     """CREATE TABLE IF NOT EXISTS recon.payer_kind (
         key text PRIMARY KEY, kind text NOT NULL, "createdByName" text, "createdAt" timestamp NOT NULL DEFAULT now())""",
     # UTR -> customer -> invoice memory (apps/reconciliation/utrmap.py). A sender (programme code, remitter account, cleaned name) can be
@@ -329,6 +361,38 @@ def audit(db, user, action: str, details: str = "") -> None:
     db.execute(text('INSERT INTO recon.audit (id,"userId","userName",action,details,"createdAt") VALUES (:id,:uid,:name,:a,:d,now())'),
                {"id": new_id(), "uid": str(user.get("id") or ""), "name": str(user.get("name") or user.get("username") or "")[:120],
                 "a": str(action)[:120], "d": str(details)[:10000]})
+
+
+
+def create_payment_hold(db, receipt_id: str, customer_id: str | None, amount) -> None:
+    """Create/update a bank-backed hold. Unmapped credits get an unassigned hold that reduces no customer balance."""
+    if float(amount or 0) <= 0:
+        return
+    if not customer_id:
+        existing = one_of(db, 'SELECT id FROM recon.payment_hold WHERE "receiptId"=:rid AND "customerKey" IS NULL', {"rid": receipt_id})
+        if existing:
+            db.execute(text('UPDATE recon.payment_hold SET amount=:amt,"activeAmount"=:amt,"releasedAt"=NULL,"releaseNote"=NULL WHERE id=:id'),
+                       {"amt": amount, "id": existing["id"]})
+        else:
+            db.execute(text('''INSERT INTO recon.payment_hold (id,"receiptId","customerKey",amount,"activeAmount","createdAt")
+                VALUES (:id,:rid,NULL,:amt,:amt,now())'''), {"id": new_id(), "rid": receipt_id, "amt": amount})
+        return
+    db.execute(text('''INSERT INTO recon.payment_hold (id,"receiptId","customerKey",amount,"activeAmount","createdAt")
+        VALUES (:id,:rid,:ck,:amt,:amt,now())
+        ON CONFLICT ("receiptId","customerKey") DO UPDATE SET amount=EXCLUDED.amount,
+          "activeAmount"=EXCLUDED.amount, "releasedAt"=NULL, "releaseNote"=NULL'''),
+        {"id": new_id(), "rid": receipt_id, "ck": str(customer_id), "amt": amount})
+
+def active_holds_by_customer(db, customer_ids=None) -> dict[str, float]:
+    where = 'WHERE "activeAmount" > 0'
+    params = {}
+    if customer_ids is not None:
+        if not customer_ids:
+            return {}
+        where += ' AND "customerKey" = ANY(:ids)'
+        params['ids'] = [str(x) for x in customer_ids]
+    return {str(r['customerKey']): num(r['amount']) for r in rows_of(db, f'''SELECT "customerKey", SUM("activeAmount") AS amount
+        FROM recon.payment_hold {where} GROUP BY "customerKey"''', params)}
 
 
 def load_aliases(db) -> dict:

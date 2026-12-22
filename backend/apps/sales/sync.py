@@ -136,6 +136,8 @@ def ensure_sales_schema(db) -> None:
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_name text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_email text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_cc text",
+        "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS daily_offer_target integer NOT NULL DEFAULT 20",
+        "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS daily_sold_target integer NOT NULL DEFAULT 5",
         "ALTER TABLE sales_customer ADD COLUMN IF NOT EXISTS priority smallint",     # salesperson's 1-3 stars
         # every offer email copied / downloaded for a customer is kept, so one customer can be offered several times a day
         # and one offer can be withdrawn without touching the others

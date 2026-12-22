@@ -22,7 +22,7 @@ const FIRST_PAGE = 50, NEXT_PAGE = 400, CACHE_MS = 30 * 60 * 1000, AUTO_BATCH = 
 let receiptsCache = null;                         // { tag, at, day } - painted at once on the next visit, then refreshed quietly
 const tokenTag = () => { try { return (window.localStorage.getItem('collections_access_token') || '').slice(-16); } catch { return ''; } };
 const pause = () => new Promise(resolve => setTimeout(resolve, 0));
-const mappable = row => row.customerId && row.canEdit && row.hasInvoices && !(row.allocations || []).length && row.status === 'PENDING' && !['ACCEPTED', 'REJECTED'].includes(row.salespersonStatus);
+const mappable = row => row.customerId && row.canEdit && row.hasInvoices && String(row.kind || '').toUpperCase() !== 'DISCOUNTING' && !(row.allocations || []).length && row.status === 'PENDING' && !['ACCEPTED', 'REJECTED'].includes(row.salespersonStatus);
 
 // Receipts already emailed to Accounts are remembered in this browser so that the next email carries only the new ones.
 function readSent() { try { return new Set(JSON.parse(window.localStorage.getItem(SENT_KEY) || '[]')); } catch { return new Set(); } }
@@ -258,6 +258,7 @@ export default function SalesReceipts() {
                     {isAdmin && row.status !== 'APPROVED' && <div className="flex gap-3"><button type="button" onClick={() => setAssigning(row)} className="text-[10px] font-bold text-[#1b4f99] underline">Map customer &amp; type</button>
                       <button type="button" onClick={() => notCustomer(row)} className="text-[10px] font-semibold text-slate-500 underline">Not a customer payment</button></div>}</div>}</td>
                 <td className="whitespace-nowrap"><span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${KIND_CLS[row.kind] || KIND_CLS.REGULAR}`} title={row.kindWhy || (row.kindSource === 'remembered' ? 'Remembered from an earlier payment by this payer' : '')}>{KIND_LABEL[row.kind] || 'Bank transfer'}</span>
+                  {row.kind === 'DISCOUNTING' && Number(row.discountRate || 0) > 0 && <small className="block text-[9px] font-semibold text-purple-700">Discount {Number(row.discountRate).toFixed(2)}%</small>}
                   {row.kindSource === 'suggested' && row.kindWhy && <small className="block text-[9px] text-slate-400">{row.kindWhy}</small>}
                   {isAdmin && row.status !== 'APPROVED' && <button type="button" onClick={() => setAssigning(row)} className="block text-[10px] font-semibold text-[#1b4f99] underline">Set type</button>}</td>
                 <td>{row.salesman || '—'}</td>

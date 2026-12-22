@@ -305,10 +305,11 @@ def match_customer(
         hit = _segment_match(narration, customers, index, aliases or {})
         if hit:
             return found(hit, "name_in_narration", 0.9)
-    if narration and not key:
+        # A weak extracted company token (for example only "CHEMICALS") must not
+        # prevent checking the full narration for a unique, complete customer name.
         hit = narration_match(narration, customers)
         if hit:
-            return found(hit, "name_in_narration", 0.9)
+            return found(hit, "full_name_in_narration", 0.88)
     return None
 
 

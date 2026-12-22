@@ -4,7 +4,7 @@ Learned from the accounts team's own books (Tally bank book, voucher sheet, dail
 
 * A credit usually pays one invoice in full, several invoices, or one invoice in parts (several credits). Customers also pay money
   ON ACCOUNT with no bill named; accounts posts that against the customer and knocks it off to bills later.
-* TDS (section 194Q) is 0.1% of the invoice's TAXABLE value, i.e. bill / 1.18 x 0.1%, deducted from the payment. It is not deducted
+* TDS (Section 393(1) of the Income-tax Act, 2025; formerly section 194Q) is 0.1% of the invoice's TAXABLE value, i.e. bill / 1.18 x 0.1%, deducted from the payment. It is not deducted
   every time and not by every customer: the shortfall is anything from nothing up to 0.1% of the bill, and a customer who has
   deducted before is likely to do it again.
 * Some customers pay early and take a discount: a flat percentage (for example 1.48%) or a yearly rate for the days paid early
@@ -31,9 +31,10 @@ def paise(value) -> int:
     return int(round(float(value or 0) * 100))
 
 
-def tds_on(bill, gst: float = GST_RATE) -> float:
-    """TDS the customer deducts on one invoice: 0.1% of the value without GST."""
-    return round(float(bill or 0) / (1 + gst) * TDS_PCT, 2)
+def tds_on(bill, gst: float = GST_RATE, taxable_value=None) -> float:
+    """TDS on taxable value excluding GST; prefer the explicit OS taxable-value field when supplied."""
+    base = float(taxable_value) if taxable_value not in (None, "") else float(bill or 0) / (1 + gst)
+    return round(base * TDS_PCT, 2)
 
 
 def _day(value):
@@ -54,8 +55,10 @@ def scenarios(profile: dict | None) -> list[tuple[str, str]]:
     out.append(("tds", "Amount less TDS"))
     for pct in profile.get("flatPct") or []:
         out.append((f"flat:{pct}", f"Amount less the customer's usual {pct}% discount"))
+        out.append((f"flat_tds:{pct}", f"Amount less {pct}% customer discount and TDS"))
     if profile.get("yearlyRate"):
         out.append(("early", f"Amount less early-payment discount ({profile['yearlyRate']}% a year)"))
+        out.append(("early_tds", f"Amount less early-payment discount and TDS ({profile['yearlyRate']}% a year)"))
     return out
 
 
@@ -65,13 +68,16 @@ def net_of(invoice: dict, scenario: str, pay_date, profile: dict | None) -> int:
     if scenario == "exact":
         return out
     if scenario == "tds":
-        return out - paise(tds_on(invoice.get("invoiceAmount") or invoice["outstanding"]))
-    if scenario.startswith("flat:"):
-        return int(round(out * (1 - float(scenario[5:]) / 100)))
-    if scenario == "early":
+        return out - paise(tds_on(invoice.get("invoiceAmount") or invoice["outstanding"], taxable_value=invoice.get("taxableValue")))
+    if scenario.startswith("flat:") or scenario.startswith("flat_tds:"):
+        pct = float(scenario.split(":", 1)[1])
+        net = int(round(out * (1 - pct / 100)))
+        return net - (paise(tds_on(invoice.get("invoiceAmount") or invoice["outstanding"], taxable_value=invoice.get("taxableValue"))) if scenario.startswith("flat_tds:") else 0)
+    if scenario in ("early", "early_tds"):
         due, paid = _day(invoice.get("dueDate")), _day(pay_date)
         days = max((due - paid).days, 0) if due and paid else 0
-        return int(round(out * (1 - float((profile or {}).get("yearlyRate") or 0) / 100 * days / 365)))
+        net = int(round(out * (1 - float((profile or {}).get("yearlyRate") or 0) / 100 * days / 365)))
+        return net - (paise(tds_on(invoice.get("invoiceAmount") or invoice["outstanding"], taxable_value=invoice.get("taxableValue"))) if scenario == "early_tds" else 0)
     return out
 
 
@@ -111,6 +117,37 @@ def _candidate_sets(items: list[tuple[dict, int]], target: int, any_combination:
     if any_combination and len(out) < 2:
         for combo in _unique_combinations(items, target - TOLERANCE, target + TOLERANCE, MAX_COMBO):
             add(combo)
+    return out[:6]
+
+
+def _tds_candidate_sets(items: list[tuple[dict, int]], target: int) -> list[list[tuple[dict, int]]]:
+    """A TDS match accepts any deduction from zero through 0.1% of taxable value, not only the exact maximum."""
+    found = []
+    for invoice, gross in items:
+        gross_invoice = float(invoice.get("invoiceAmount") or invoice.get("outstanding") or 0)
+        maximum = max(paise(tds_on(gross_invoice, taxable_value=invoice.get("taxableValue"))), paise(gross_invoice * TDS_PCT))
+        if gross - maximum - TOLERANCE <= target <= gross + TOLERANCE:
+            found.append([(invoice, gross)])
+    # Consecutive oldest-first invoices may be settled together; aggregate the maximum permitted TDS.
+    ordered = items
+    for start in range(len(ordered)):
+        gross_total = 0
+        max_tds = 0
+        for end in range(start, len(ordered)):
+            inv, gross = ordered[end]
+            gross_total += gross
+            gross_invoice = float(inv.get("invoiceAmount") or inv.get("outstanding") or 0)
+            max_tds += max(paise(tds_on(gross_invoice, taxable_value=inv.get("taxableValue"))), paise(gross_invoice * TDS_PCT))
+            if end > start and gross_total - max_tds - TOLERANCE <= target <= gross_total + TOLERANCE:
+                found.append(ordered[start:end + 1])
+                break
+            if gross_total - max_tds > target + TOLERANCE:
+                break
+    unique, out = set(), []
+    for combo in found:
+        key = tuple(i["invoiceNumber"] for i, _ in combo)
+        if key not in unique:
+            unique.add(key); out.append(combo)
     return out[:6]
 
 
@@ -180,9 +217,9 @@ def suggest_allocation(invoices: list[dict], amount, refs=(), profile: dict | No
     # invoices (customers pay in order), then any combination; the simplest explanation wins when it is the only one of its size.
     alternatives = []
     for name, label in scenarios(profile):
-        items = [(i, net_of(i, name, pay_date, profile)) for i in pool]
+        items = [(i, paise(i["outstanding"])) for i in pool] if name == "tds" else [(i, net_of(i, name, pay_date, profile)) for i in pool]
         items = [(i, v) for i, v in items if v > 0]
-        sets = _candidate_sets(items, target, any_combination=(name == "exact"))
+        sets = _tds_candidate_sets(items, target) if name == "tds" else _candidate_sets(items, target, any_combination=(name == "exact"))
         if not sets:
             continue
         smallest = min(len(c) for c in sets)
@@ -202,8 +239,8 @@ def suggest_allocation(invoices: list[dict], amount, refs=(), profile: dict | No
                 conf = ("MEDIUM" if (clear or (single and name == "tds")) else "LOW")
                 if single and name == "tds" and clear:
                     conf = "HIGH"
-            word = {"exact": "", "tds": " less TDS"}.get(name, " less the customer's usual discount")
-            rule = (("Same amount" if single else "Invoices add up") if name == "exact" else ("Amount less TDS" if single else "Invoices add up less TDS")) if name in ("exact", "tds") else label
+            word = {"exact": "", "tds": " less up to 0.1% TDS on taxable value"}.get(name, " less the customer's usual discount")
+            rule = (("Same amount" if single else "Invoices add up") if name == "exact" else ("Amount within TDS deduction range" if single else "Invoices add up within TDS deduction range")) if name in ("exact", "tds") else label
             if not clear:
                 rule += " (simplest of several ways)"
             return {"picks": picks, "rule": rule, "confidence": conf, "alternatives": [], "note": "", "scenario": name}

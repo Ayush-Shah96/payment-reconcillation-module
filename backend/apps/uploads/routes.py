@@ -532,6 +532,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
 
     col_invoice_amount = _find(headers, ("Invoice Amount", "Document Amount", "Doc Amount", "Amount", "Total"))
     col_outstanding = _find(headers, ("Outstanding Amount", "Outstanding", "Pending Amount", "Pending On Account", "Balance", "OS Amt"))
+    col_taxable_value = _find(headers, ("Taxable Value", "Taxable Amount", "Assessable Value", "Value Excluding GST", "Basic Amount"))
     col_invoice_date = _find(headers, ("Invoice Date", "Document Date", "Doc Date", "Date"))
     col_due_date = _find(headers, ("Due Date",))
     col_credit_period = _find(headers, ("Credit Period", "Credit Terms", "CRP"))
@@ -541,7 +542,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     col_salesman = _find(headers, ("Salesman", "Salesman Name", "Sales Rep", "SREP1 Name"))
     col_location = _find(headers, ("Location", "Place", "Branch Location"))
 
-    core_cols = {x for x in (col_customer, col_invoice, col_invoice_amount, col_outstanding, col_invoice_date,
+    core_cols = {x for x in (col_customer, col_invoice, col_invoice_amount, col_outstanding, col_taxable_value, col_invoice_date,
                             col_due_date, col_credit_period, col_days_overdue, col_credit_limit, col_original_credit) if x}
     extra_columns = [h for h in headers if h and h not in core_cols]
     extra_name_map = {
@@ -640,6 +641,8 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             existing = invoice_map.get(invoice_number.casefold())
             previous_outstanding = Decimal(str(existing["outstandingAmount"])) if existing else None
             extras = _json(existing.get("extraFields") if existing else None, {}) or {}
+            if col_taxable_value and row.get(col_taxable_value) not in (None, ""):
+                extras["Taxable Value"] = str(_number(row.get(col_taxable_value)))
             for header in extra_columns:
                 value = row.get(header)
                 if value in (None, ""):
@@ -782,7 +785,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             "extraCount": len(extra_columns), "message": reconciliation_message,
             "inferredPayments": inferred_payments, "disappearedInvoices": disappeared_invoices,
             "filename": filename, "snapshotId": snapshot_id, "forecastRun": forecast_run,
-            "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount,
+            "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount, "taxableValue": col_taxable_value,
                           "outstanding": col_outstanding, "dueDate": col_due_date, "salesman": col_salesman,
                           "location": col_location, "creditLimit": col_credit_limit}}
 

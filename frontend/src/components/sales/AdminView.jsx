@@ -95,6 +95,8 @@ function AdminOffered({ data, tick, onError }) {
   const table = useColumnTable(flat, columns, { sort: { key: 'sp', dir: 'asc' } });
   const bpCols = useMemo(() => [
     { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
+    { key: 'daily_offer_target', label: 'Daily orders target', type: 'number', value: r => r.daily_offer_target },
+    { key: 'daily_sold_target', label: 'Daily sold target', type: 'number', value: r => r.daily_sold_target },
     { key: 'offered', label: 'Offered', type: 'number', value: (r) => r.offered },
     { key: 'sold', label: 'Sold', type: 'number', value: (r) => r.sold },
     { key: 'pct', label: 'Sold %', type: 'number', value: (r) => (r.offered ? Math.round((100 * r.sold) / r.offered) : null) },
@@ -274,11 +276,13 @@ function AdminOffered({ data, tick, onError }) {
 /* ---------- Targets (the super admin picks quantity or value per salesperson) ---------- */
 function AdminTargets({ data, tick, onError, notify }) {
   const [info, setInfo] = useState(null);
-  const [edit, setEdit] = useState({});            // salesperson_id -> { metric, period, amount }
+  const [edit, setEdit] = useState({});            // salesperson_id -> metric + daily offer/sold goals
   const [busy, setBusy] = useState('');
   useEffect(() => { salesApi('/targets').then(setInfo).catch((e) => onError(e.message)); }, [tick, onError]);
   const tgCols = useMemo(() => [
     { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
+    { key: 'daily_offer_target', label: 'Daily orders target', type: 'number', value: r => r.daily_offer_target },
+    { key: 'daily_sold_target', label: 'Daily sold target', type: 'number', value: r => r.daily_sold_target },
     { key: 'metric', label: 'Measured on', type: 'text', value: (r) => (r.target ? r.target.metric_label : 'Automatic') },
     { key: 'period', label: 'Period', type: 'text', value: (r) => (r.target ? r.target.period_label : '') },
     { key: 'amount', label: 'Target', type: 'number', value: (r) => (r.target ? r.target.amount : null) },
@@ -287,12 +291,14 @@ function AdminTargets({ data, tick, onError, notify }) {
   const tgTable = useColumnTable(info?.rows || [], tgCols, { sort: { key: 'name', dir: 'asc' } });
   if (!info) return <div className="text-sm text-[#77839a]">Loading targets…</div>;
   const canEdit = info.can_edit;
-  const draft = (r) => edit[r.salesperson_id] || (r.target ? { metric: r.target.metric, period: r.target.period, amount: String(r.target.amount) } : { metric: 'qty', period: 'month', amount: '' });
+  const draft = (r) => edit[r.salesperson_id] || { metric: r.target?.metric || 'qty', period: r.target?.period || 'month', amount: r.target ? String(r.target.amount) : '', dailyOfferTarget: String(r.daily_offer_target ?? 20), dailySoldTarget: String(r.daily_sold_target ?? 5) };
   const set = (r, patch) => setEdit((e) => ({ ...e, [r.salesperson_id]: { ...draft(r), ...patch } }));
   async function save(r) {
     const d = draft(r); setBusy(r.salesperson_id);
     try {
-      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body: { metric: d.metric, period: d.period, amount: Number(d.amount) } });
+      const body = { dailyOfferTarget: Number(d.dailyOfferTarget), dailySoldTarget: Number(d.dailySoldTarget) };
+      if (d.amount !== '') Object.assign(body, { metric: d.metric, period: d.period, amount: Number(d.amount) });
+      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body });
       setEdit((e) => { const { [r.salesperson_id]: _x, ...rest } = e; return rest; });
       notify(`Target saved for ${r.name}`); setInfo(await salesApi('/targets'));
     } catch (e) { onError(e.message); } finally { setBusy(''); }
@@ -300,7 +306,7 @@ function AdminTargets({ data, tick, onError, notify }) {
   async function clear(r) {
     setBusy(r.salesperson_id);
     try {
-      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body: { clear: true } });
+      await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body: { clear: true, dailyOfferTarget: 20, dailySoldTarget: 5 } });
       setEdit((e) => { const { [r.salesperson_id]: _x, ...rest } = e; return rest; });
       notify(`${r.name} is back on the automatic targets`); setInfo(await salesApi('/targets'));
     } catch (e) { onError(e.message); } finally { setBusy(''); }
@@ -310,14 +316,14 @@ function AdminTargets({ data, tick, onError, notify }) {
       <div>
         <h2 className="text-xl font-extrabold text-[#1b2943]">Targets</h2>
         <p className="mt-1 text-sm text-[#77839a]">
-          {canEdit ? 'Choose for each salesperson what they are measured on: tonnes sold (quantity) or value sold (₹ crore), over a day, a week or a month. ' : 'Only the super admin can change targets. '}
-          Anyone without a target here keeps the automatic daily offers and sold targets. Progress counts sold lines only and updates as they save.
+          {canEdit ? 'Set each salesperson’s daily order target and sold target, plus optional quantity/value goals over a day, week or month. Defaults are 20 orders and 5 sold. ' : 'Only the super admin can change targets. '}
+          Daily targets drive the Offers scorecard; quantity/value goals remain an additional performance measure.
         </p>
       </div>
       <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white">
         <table className="w-full min-w-[820px] text-left text-sm">
           <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
-            <tr>{tgCols.map((c) => <ColumnHeader key={c.key} table={tgTable} column={c.key} />)}{canEdit && <th className="px-3 py-2" />}</tr>
+            <tr><ColumnHeader table={tgTable} column="name"/><th className="px-3 py-2">Daily orders</th><th className="px-3 py-2">Daily sold</th>{tgCols.filter(c => !['name','daily_offer_target','daily_sold_target'].includes(c.key)).map((c) => <ColumnHeader key={c.key} table={tgTable} column={c.key} />)}{canEdit && <th className="px-3 py-2" />}</tr>
           </thead>
           <tbody>
             {tgTable.rows.map((r) => {
@@ -325,6 +331,8 @@ function AdminTargets({ data, tick, onError, notify }) {
               return (
                 <tr key={r.salesperson_id} className="border-t border-[#f0f2f6] align-middle">
                   <td className="px-3 py-2 font-medium">{r.name}</td>
+                  <td className="px-3 py-2">{canEdit ? <input className={`${inputCls} w-20`} type="number" min="0" value={d.dailyOfferTarget} onChange={e=>set(r,{dailyOfferTarget:e.target.value})} aria-label={`Daily order target for ${r.name}`}/> : r.daily_offer_target}</td>
+                  <td className="px-3 py-2">{canEdit ? <input className={`${inputCls} w-20`} type="number" min="0" value={d.dailySoldTarget} onChange={e=>set(r,{dailySoldTarget:e.target.value})} aria-label={`Daily sold target for ${r.name}`}/> : r.daily_sold_target}</td>
                   <td className="px-3 py-2">{canEdit
                     ? <select className={inputCls} value={d.metric} onChange={(e) => set(r, { metric: e.target.value })} aria-label={`Measure for ${r.name}`}>{Object.entries(info.metrics).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
                     : (t ? t.metric_label : <span className="text-[#9aa5b5]">Automatic</span>)}</td>
@@ -338,10 +346,10 @@ function AdminTargets({ data, tick, onError, notify }) {
                   <td className="px-3 py-2">{t ? (
                     <div className="min-w-[180px]"><div className="text-xs"><b>{t.done}</b> of {t.amount} {t.metric === 'qty' ? 'MT' : '₹ Cr'} · {t.pct}%</div>
                       <div className="mt-1 h-2 overflow-hidden rounded bg-[#eef1f6]"><div className={`h-full ${t.pct >= 100 ? 'bg-[#1f8a5b]' : 'bg-[#315bd6]'}`} style={{ width: `${pct}%` }} /></div></div>
-                  ) : <span className="text-[#9aa5b5]">Automatic daily targets</span>}</td>
+                  ) : <span className="text-[#9aa5b5]">Daily goals: {r.daily_offer_target} orders / {r.daily_sold_target} sold</span>}</td>
                   {canEdit && <td className="whitespace-nowrap px-3 py-2 text-right">
-                    <button className={btnPrimary} disabled={busy === r.salesperson_id || !(Number(d.amount) > 0)} onClick={() => save(r)}>Save</button>
-                    {t && <button className={`${btnGhost} ml-2`} disabled={busy === r.salesperson_id} onClick={() => clear(r)}>Use automatic</button>}
+                    <button className={btnPrimary} disabled={busy === r.salesperson_id || d.dailyOfferTarget === '' || d.dailySoldTarget === '' || Number(d.dailyOfferTarget) < 0 || Number(d.dailySoldTarget) < 0 || (d.amount !== '' && !(Number(d.amount) > 0))} onClick={() => save(r)}>Save</button>
+                    <button className={`${btnGhost} ml-2`} disabled={busy === r.salesperson_id} onClick={() => clear(r)}>Reset defaults</button>
                   </td>}
                 </tr>
               );

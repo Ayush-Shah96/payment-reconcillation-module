@@ -26,14 +26,15 @@ def _paise(value) -> int:
     return int(round(float(value or 0) * 100))
 
 
-def tds_paise(invoice_amount) -> int:
-    """TDS a customer deducts on one invoice, in paise: 0.1% of (invoice amount / 1.18)."""
-    return int(round(float(invoice_amount or 0) / (1 + GST_RATE) * TDS_RATE * 100))
+def tds_paise(invoice_amount, taxable_value=None) -> int:
+    """TDS in paise: 0.1% of the explicit OS taxable-value field, or invoice / 1.18 when absent."""
+    base = float(taxable_value) if taxable_value not in (None, "") else float(invoice_amount or 0) / (1 + GST_RATE)
+    return int(round(base * TDS_RATE * 100))
 
 
-def expected_receipt(invoice_amount) -> float:
-    """What a customer pays for a whole invoice when it deducts TDS: invoice amount less 0.1% of its taxable value."""
-    return round(float(invoice_amount or 0) - tds_paise(invoice_amount) / 100, 2)
+def expected_receipt(invoice_amount, taxable_value=None) -> float:
+    """Expected bank receipt for a whole invoice after 0.1% TDS on taxable value excluding GST."""
+    return round(float(invoice_amount or 0) - tds_paise(invoice_amount, taxable_value) / 100, 2)
 
 
 def tds_allowance(invoice: dict, outstanding_paise: int | None = None) -> int:

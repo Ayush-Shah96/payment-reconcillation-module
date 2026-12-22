@@ -369,6 +369,9 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
     t, s = R.today(), R.settings(db)
     is_super = r["role"] == "super_admin"
     ctx = R.context(db, s, t, is_super)
+    personal_goal = ctx.get("target_by_person", {}).get(user["id"], {"offers": 20, "sales": 5})
+    if r["role"] == "salesperson":
+        ctx["target_offers"], ctx["target_sales"] = personal_goal["offers"], personal_goal["sales"]
     customers = customer_rows(db, r, user["id"], t, s)
     prefs = db.execute(text("SELECT hide_intro, photo FROM sales_pref WHERE user_id=:u"),
                        {"u": user["id"]}).mappings().first()
@@ -458,6 +461,8 @@ def calendar_month(month: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$"),
     r = role_for(db, user)
     s, t = R.settings(db), R.today()
     ctx = R.context(db, s, t, r["role"] == "super_admin")
+    personal_goal = ctx.get("target_by_person", {}).get(user["id"], {"offers": 20, "sales": 5})
+    ctx["target_offers"], ctx["target_sales"] = personal_goal["offers"], personal_goal["sales"]
     try:
         y, m = (int(month[:4]), int(month[5:7])) if month else (t.year, t.month)
         first = date(y, m, 1)
@@ -1275,10 +1280,10 @@ def _has_targets(db):
 
 
 def _target_row(db, person, t):
-    if not _has_targets(db):
-        return {"salesperson_id": person["id"], "name": person["name"], "target": None}
-    x = db.execute(text("SELECT metric, period, amount FROM sales_target WHERE salesperson_id=:p"), {"p": person["id"]}).mappings().first()
-    out = {"salesperson_id": person["id"], "name": person["name"], "target": None}
+    x = db.execute(text("SELECT metric, period, amount FROM sales_target WHERE salesperson_id=:p"), {"p": person["id"]}).mappings().first() if _has_targets(db) else None
+    daily = db.execute(text("SELECT COALESCE(daily_offer_target,20) AS offers, COALESCE(daily_sold_target,5) AS sales FROM sales_roles WHERE user_id=:p"), {"p": person["id"]}).mappings().first()
+    out = {"salesperson_id": person["id"], "name": person["name"], "target": None,
+           "daily_offer_target": int((daily or {}).get("offers") or 20), "daily_sold_target": int((daily or {}).get("sales") or 5)}
     if x:
         out["target"] = {"metric": x["metric"], "period": x["period"], "amount": float(x["amount"]),
                          "metric_label": TARGET_METRICS[x["metric"]], "period_label": TARGET_PERIODS[x["period"]],
@@ -1297,7 +1302,7 @@ def get_targets(db: Session = Depends(get_db), user=Depends(_require_user)):
     r = role_for(db, user)
     t = R.today()
     if is_admin(r["role"]):
-        return {"can_edit": r["role"] == "super_admin", "metrics": TARGET_METRICS, "periods": TARGET_PERIODS,
+        return {"can_edit": True, "metrics": TARGET_METRICS, "periods": TARGET_PERIODS,
                 "rows": [_target_row(db, p, t) for p in _people(db)]}
     return {"can_edit": False, "metrics": TARGET_METRICS, "periods": TARGET_PERIODS,
             "rows": [_target_row(db, {"id": user["id"], "name": r["display_name"]}, t)]}
@@ -1305,33 +1310,34 @@ def get_targets(db: Session = Depends(get_db), user=Depends(_require_user)):
 
 @router.put("/sales/targets/{pid}")
 def set_target(pid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Super admin only: set (metric, period, amount) for a salesperson, or {"clear": true} to go back to the automatic targets."""
+    """Admin can set per-salesperson daily offer/sold goals and the existing quantity/value target."""
     r = role_for(db, user)
-    if r["role"] != "super_admin":
-        raise HTTPException(403, "Only the super admin can set targets")
-    if not _has_targets(db):
-        raise HTTPException(503, "Run backend/migrations/20261217_sales_targets.sql first")
-    if pid not in {p["id"] for p in _people(db)}:
-        raise HTTPException(404, "Not a salesperson")
+    if not is_admin(r["role"]): raise HTTPException(403, "Only an admin can set targets")
+    if pid not in {p["id"] for p in _people(db)}: raise HTTPException(404, "Not a salesperson")
+    has_daily = "dailyOfferTarget" in body or "dailySoldTarget" in body
+    if has_daily:
+        try: offers, sold = int(body.get("dailyOfferTarget", 20)), int(body.get("dailySoldTarget", 5))
+        except (TypeError, ValueError): raise HTTPException(400, "Daily offer and sold targets must be whole numbers")
+        if not (1 <= offers <= 100000 and 1 <= sold <= 100000): raise HTTPException(400, "Daily targets must be between 1 and 100000")
+        db.execute(text("UPDATE sales_roles SET daily_offer_target=:o,daily_sold_target=:s WHERE user_id=:p"), {"o": offers, "s": sold, "p": pid})
     if body.get("clear"):
-        db.execute(text("DELETE FROM sales_target WHERE salesperson_id=:p"), {"p": pid})
-        db.commit()
-        return {"success": True, "target": None}
-    metric, period = str(body.get("metric") or ""), str(body.get("period") or "month")
-    try:
-        amount = round(float(body.get("amount")), 2)
-    except (TypeError, ValueError):
-        raise HTTPException(400, "Enter the target as a number")
-    if metric not in TARGET_METRICS or period not in TARGET_PERIODS:
-        raise HTTPException(400, "Pick Quantity or Value, and a period")
-    if not (0 < amount <= 1_000_000):
-        raise HTTPException(400, "The target must be more than 0")
-    db.execute(text('''INSERT INTO sales_target(salesperson_id, metric, period, amount, set_by, updated_at)
-        VALUES (:p,:m,:pe,:a,:u,now()) ON CONFLICT (salesperson_id)
-        DO UPDATE SET metric=excluded.metric, period=excluded.period, amount=excluded.amount, set_by=excluded.set_by, updated_at=now()'''),
-        {"p": pid, "m": metric, "pe": period, "a": amount, "u": user["id"]})
+        if _has_targets(db): db.execute(text("DELETE FROM sales_target WHERE salesperson_id=:p"), {"p": pid})
+        db.commit(); return {"success": True, "target": None}
+    has_metric = any(k in body for k in ("metric", "period", "amount"))
+    if has_metric:
+        if not _has_targets(db): raise HTTPException(503, "Run backend/migrations/20261217_sales_targets.sql first")
+        metric, period = str(body.get("metric") or ""), str(body.get("period") or "month")
+        try: amount = round(float(body.get("amount")), 2)
+        except (TypeError, ValueError): raise HTTPException(400, "Enter the target as a number")
+        if metric not in TARGET_METRICS or period not in TARGET_PERIODS: raise HTTPException(400, "Pick Quantity or Value, and a period")
+        if not (0 < amount <= 1_000_000): raise HTTPException(400, "The target must be more than 0")
+        db.execute(text("""INSERT INTO sales_target(salesperson_id, metric, period, amount, set_by, updated_at)
+            VALUES (:p,:m,:pe,:a,:u,now()) ON CONFLICT (salesperson_id)
+            DO UPDATE SET metric=excluded.metric, period=excluded.period, amount=excluded.amount, set_by=excluded.set_by, updated_at=now()"""),
+            {"p": pid, "m": metric, "pe": period, "a": amount, "u": user["id"]})
+    if not has_daily and not has_metric: raise HTTPException(400, "No target values supplied")
     db.commit()
-    return {"success": True, "target": _target_row(db, {"id": pid, "name": ""}, R.today())["target"]}
+    return {"success": True, **_target_row(db, {"id": pid, "name": ""}, R.today())}
 
 
 @router.get("/sales/admin/pulse")
