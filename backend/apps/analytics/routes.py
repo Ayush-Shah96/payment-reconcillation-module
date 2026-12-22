@@ -1,7 +1,10 @@
 """Implemented analytics API handlers using the original 23-table PostgreSQL schema."""
 from fastapi import APIRouter
 import calendar
+import time
+from fastapi.security import HTTPAuthorizationCredentials
 from zoneinfo import ZoneInfo
+from config.security import decode_token
 from config.settings import settings as app_settings
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
@@ -714,12 +717,51 @@ def forecast_accuracy(request: Request, db: Session = Depends(get_db), user=Depe
             "note": "Forecast snapshots are disabled to keep this implementation compatible with the existing database schema."}
 
 
+# The browser reports about once a minute, so one beat never legitimately carries much more than that.
+USAGE_MAX_BEAT_SECONDS = 90
+
+
+def _usage_user(credentials: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)):
+    """The person really signed in. Deliberately ignores the impersonation cookie: time an administrator spends
+    viewing as someone else must not be credited to that other person."""
+    if not credentials:
+        raise HTTPException(401, "Unauthorized")
+    uid = str(decode_token(credentials.credentials).get("sub") or "")
+    user = _one(db, 'SELECT id,"isActive" AS active FROM public."User" WHERE id=:id', {"id": uid})
+    if not user or not user["active"]:
+        raise HTTPException(401, "Unauthorized")
+    return user
+
+
+def _creditable_seconds(claimed: int, last_counted: float | None, now: float) -> int:
+    """A person cannot use the app for longer than the time that has passed since it was last counted,
+    however many tabs, windows, browsers or computers report it."""
+    claimed = max(0, min(USAGE_MAX_BEAT_SECONDS, claimed))
+    if last_counted is None:
+        return claimed
+    return max(0, min(claimed, int(now - last_counted + 1)))
+
+
 @router.post("/usage/heartbeat")
-def usage_heartbeat(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    seconds=max(0,min(3600,int(body.get("seconds") or body.get("activeSeconds") or 0)))
-    if not seconds: return {"ok":True,"added":0}
-    # One writer at a time: both counters are single JSON values, so two people's beats used to overwrite each other.
+def usage_heartbeat(body: dict, db: Session = Depends(get_db), user=Depends(_usage_user)):
+    # Tabs still running the old tracker (no "v") also count time spent in other programs: ignore them until reloaded.
+    seconds=int(body.get("seconds") or 0) if body.get("v")==2 else 0
+    if seconds<=0: return {"ok":True,"added":0}
+    # One writer at a time: the counters are single JSON values, so two people's beats used to overwrite each other.
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('usage_heartbeat'))"))
+    from apps.settings.mapping import user_merges
+    person=user_merges(db).get(user['id'],user['id'])  # logins mapped to one person share one clock
+    seen_row=_one(db,'SELECT id,value FROM public."AppSetting" WHERE key=:k LIMIT 1',{"k":"usage_last_counted_json"})
+    seen=_json(seen_row.get("value") if seen_row else None,{}) or {}
+    now=time.time()
+    seconds=_creditable_seconds(seconds,seen.get(person),now)
+    if not seconds:
+        db.commit(); return {"ok":True,"added":0}
+    seen[person]=now
+    if seen_row:
+        db.execute(text('UPDATE public."AppSetting" SET value=:v,"updatedAt"=now() WHERE id=:id'),{"v":json.dumps(seen),"id":seen_row["id"]})
+    else:
+        db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:k,:v,now())'),{"id":_id(),"k":"usage_last_counted_json","v":json.dumps(seen)})
     today=_business_today()
     cutoff=(today-timedelta(days=365)).isoformat()
     def bump(setting_key, item_key, amount):

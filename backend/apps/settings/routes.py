@@ -19,7 +19,7 @@ def get_settings(db: Session = Depends(get_db), credentials: HTTPAuthorizationCr
     if account["role"] not in ("ADMIN", "SUPER_ADMIN", "SUPERADMIN"):
         secret_markers=("secret", "password", "token", "private_key", "client_secret", "api_key")
         rows=[r for r in rows if not any(marker in r["key"].lower() for marker in secret_markers)]
-    private_app_keys = {"usage_daily_json", "usage_app_daily_json", "customer_average_payment_days", "user_merge_map", "company_alias_map", "user_departments"}
+    private_app_keys = {"usage_daily_json", "usage_app_daily_json", "usage_last_counted_json", "customer_average_payment_days", "user_merge_map", "company_alias_map", "user_departments"}
     return {r["key"]:r["value"] for r in rows
             if not r["key"].startswith(("user_tab_access:", "discounting_option_preferences:"))
             and r["key"] not in private_app_keys}

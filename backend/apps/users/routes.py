@@ -179,7 +179,7 @@ def _purge_user(db, uid):
     # Settings kept outside the user's own row.
     db.execute(text('DELETE FROM public."AppSetting" WHERE key LIKE :a OR key LIKE :b OR key LIKE :c'),
                {"a": TAB_ACCESS_SETTING_PREFIX + uid, "b": f"analytics_projections:{uid}", "c": f"discounting_option_preferences:%{uid}"})
-    for key in ("usage_daily_json", "usage_app_daily_json", "user_merge_map", "user_departments"):
+    for key in ("usage_daily_json", "usage_app_daily_json", "usage_last_counted_json", "user_merge_map", "user_departments"):
         row = _one(db, 'SELECT id,value FROM public."AppSetting" WHERE key=:k LIMIT 1', {"k": key})
         data = _json(row.get("value") if row else None, {}) or {}
         if not isinstance(data, dict):
