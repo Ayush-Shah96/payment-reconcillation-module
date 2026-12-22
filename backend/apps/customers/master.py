@@ -88,8 +88,9 @@ def _number(v: Any, label: str):
     return round(n, 2)
 
 
-def clean_row(body: dict) -> dict:
-    """One master row from user input (screen or file). Raises ValueError with a sentence a person can act on."""
+def clean_row(body: dict, *, keep_custom: bool = False) -> dict:
+    """One master row from user input (screen or file). Raises ValueError with a sentence a person can act on.
+    keep_custom: a salesman typed on the screen is kept as written when it is not on the list (an uploaded sheet saves NONE)."""
     name = re.sub(r"\s+", " ", str(body.get("name") or body.get("customerName") or "")).strip()
     if not name:
         raise ValueError("Customer name is required")
@@ -97,7 +98,7 @@ def clean_row(body: dict) -> dict:
     return {
         "name": name[:200], "nameKey": normalize_customer_name(name),
         "paymentTerms": (str(pick("paymentTerms", "Payment Terms") or "").strip() or None),
-        "salesman": canonical(pick("salesman", "Salesman")) or NONE_LABEL,   # only the salesman list; other text becomes NONE
+        "salesman": canonical(pick("salesman", "Salesman")) or (str(pick("salesman", "Salesman")).strip()[:120] if keep_custom else NONE_LABEL),
         "reviewer": (str(pick("reviewer", "Reviewer") or "").strip()[:120] or None),
         "avgEarly": _number(pick("avgEarly", "Average Early Days"), "Average early days"),
         "avgDelay": _number(pick("avgDelay", "Average Delay Days"), "Average delay days"),
@@ -312,7 +313,7 @@ def put_row(body: dict, db: Session = Depends(get_db), user=Depends(_require_use
     """Add or change one customer. originalName: what the row was called before, for a rename."""
     _not_salesperson(user)
     try:
-        row = clean_row(body)
+        row = clean_row(body, keep_custom=True)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     existing = lookup(db)

@@ -63,7 +63,8 @@ export default function CustomerMaster({ canEdit = true }) {
     const col = COLUMNS.find((c) => c.key === edit.col);
     setEdit(null);
     if (!row || String(row[col.key] ?? '') === String(edit.value)) return;
-    if (await put({ ...row, [col.key]: edit.value }, col.key === 'name' ? row.name : undefined)) toast('Saved');
+    // The old name always goes along: without it the server reads the edit as a second customer of the same name and refuses it.
+    if (await put({ ...row, [col.key]: edit.value }, row.name)) toast('Saved');
   }
   async function upload(file) {
     if (!file) return;

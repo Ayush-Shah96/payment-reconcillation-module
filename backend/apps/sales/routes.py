@@ -255,6 +255,9 @@ def customer_rows(db, r, uid, t, s):
                COALESCE(sr.display_name, c.owner_label, 'Unassigned') AS owner,
                c.is_star, c.is_ignored, c.email_to, c.email_cc, c.contact_name,
                c.payment_terms, c.deliver_from, c.signature,
+               -- 3 is the existing star; the priority column only tells 2 from 1 (read through to_jsonb so an older table still loads)
+               CASE WHEN c.is_star THEN 3 WHEN to_jsonb(c)->>'priority' = '2' THEN 2 ELSE 1 END AS priority,
+               ''' + UNOWNED_SQL + ''' AS unassigned,
                COALESCE((SELECT jsonb_agg(cp.product ORDER BY cp.product)
                          FROM sales_customer_product cp WHERE cp.customer_id=c.id), '[]'::jsonb) AS bought,
                COALESCE((SELECT jsonb_agg(DISTINCT l.product)
@@ -741,16 +744,19 @@ def set_deal_type(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
 
 @router.post("/sales/customers/{cid}/star")
 def toggle_star(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Salespersons can star / unstar their own customers. Admins can star any."""
+    """Priority stars: 3 very important, 2 less important, 1 not important. Salespeople: own and unassigned customers. Admins: any.
+    Level 3 is the existing star (is_star), so the shorter offer limits and the admin screens keep working. {"star": bool} is still accepted."""
     r = role_for(db, user)
     may_touch_customer(db, r, user, cid)
-    star = bool(body.get("star"))
-    res = db.execute(text("UPDATE sales_customer SET is_star=:s, updated_at=now(), updated_by=:by WHERE id=:id"),
-                     {"s": star, "by": user["id"], "id": cid})
+    level = body.get("level", 3 if body.get("star") else 1)
+    if level not in (1, 2, 3):
+        raise HTTPException(400, "Stars must be 1, 2 or 3")
+    res = db.execute(text("UPDATE sales_customer SET is_star=:s, priority=:p, updated_at=now(), updated_by=:by WHERE id=:id"),
+                     {"s": level == 3, "p": level, "by": user["id"], "id": cid})
     if not res.rowcount:
         raise HTTPException(404, "Customer not found")
     db.commit()
-    return {"success": True, "is_star": star}
+    return {"success": True, "level": level, "is_star": level == 3}
 
 
 @router.post("/sales/customers/{cid}/offer-withdraw")

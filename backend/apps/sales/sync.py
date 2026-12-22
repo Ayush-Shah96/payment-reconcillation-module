@@ -115,7 +115,7 @@ def push_offers_to_master(db, user, customer_ids: list[str]) -> int:
                 "status": "Active" if c["active"] else "Not Active"}
         if cur and all((cur.get(a) or "") == (want[b] or "") for a, b in (("paymentTerms", "paymentTerms"), ("salesman", "salesman"), ("status", "status"))):
             continue                                                  # the master already says the same
-        out.append(M.clean_row(want))
+        out.append(M.clean_row(want, keep_custom=True))
     if not out:
         return 0
     M.save_rows(db, user, out, clear_blank=False, audit_text=f"Customer master updated from Offers: {', '.join(r['name'] for r in out[:3])}", sync_offers=False)
@@ -136,6 +136,7 @@ def ensure_sales_schema(db) -> None:
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_name text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_email text",
         "ALTER TABLE sales_roles ADD COLUMN IF NOT EXISTS lead_cc text",
+        "ALTER TABLE sales_customer ADD COLUMN IF NOT EXISTS priority smallint",     # salesperson's 1-3 stars
         # every offer email copied / downloaded for a customer is kept, so one customer can be offered several times a day
         # and one offer can be withdrawn without touching the others
         """CREATE TABLE IF NOT EXISTS sales_offer_event (
