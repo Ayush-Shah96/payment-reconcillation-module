@@ -330,28 +330,32 @@ def today_offers(db, r, uid, t):
     return [offer_payload(x) for x in rows]
 
 
-def offered_not_accepted(db, uid, t):
-    """The salesperson's last offer day before today: customers offered then with no sale, not sold since,
-    each flagged if the salesperson crossed it out."""
-    try:
-        day = db.execute(text("SELECT max(entry_date) FROM sales_offer WHERE salesperson_id=:u AND entry_date<:t"),
-                         {"u": uid, "t": t}).scalar()
-        if not day:
-            return {"date": None, "rows": []}
-        rows = db.execute(text('''
-            SELECT o.customer_id, c.name AS customer,
-                   EXISTS (SELECT 1 FROM sales_offer_dismissal d WHERE d.salesperson_id=o.salesperson_id
-                           AND d.customer_id=o.customer_id AND d.entry_date=o.entry_date) AS crossed
-            FROM sales_offer o JOIN sales_customer c ON c.id=o.customer_id
-            WHERE o.salesperson_id=:u AND o.entry_date=:d
-              AND NOT EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id)
-              AND NOT EXISTS (SELECT 1 FROM sales_offer o2 JOIN sales_offer_line l2 ON l2.offer_id=o2.id
-                              WHERE o2.customer_id=o.customer_id AND o2.entry_date>o.entry_date)
-            ORDER BY c.name'''), {"u": uid, "d": day}).mappings().all()
-        return {"date": day.isoformat(), "rows": [dict(x) for x in rows]}
-    except Exception:
-        db.rollback()   # table not migrated yet: the list is simply empty
+def last_offer_day(db, uid, t):
+    """The salesperson's last offer day before today (yesterday, or Saturday when today is Monday)."""
+    return db.execute(text("SELECT max(entry_date) FROM sales_offer WHERE salesperson_id=:u AND entry_date<:t"),
+                      {"u": uid, "t": t}).scalar()
+
+
+def previous_offers(db, uid, t):
+    """Everything the salesperson offered or sold on the last offer day, with the sold lines so they can still be changed today."""
+    day = last_offer_day(db, uid, t)
+    if not day:
         return {"date": None, "rows": []}
+    crossed = "false"
+    if db.execute(text("SELECT to_regclass('public.sales_offer_dismissal')")).scalar():     # the list shows even without it
+        crossed = """EXISTS (SELECT 1 FROM sales_offer_dismissal d WHERE d.salesperson_id=o.salesperson_id
+                     AND d.customer_id=o.customer_id AND d.entry_date=o.entry_date)"""
+    rows = db.execute(text(f'''
+        SELECT o.customer_id, c.name AS customer, {crossed} AS crossed,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('product', l.product, 'qty', l.qty_mt, 'rate', l.rate_per_kg,
+                   'deliver', l.deliver_from, 'pay', l.payment_terms, 'freight', l.freight, 'notes', l.notes) ORDER BY l.line_no)
+                 FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines,
+               EXISTS (SELECT 1 FROM sales_offer o2 JOIN sales_offer_line l2 ON l2.offer_id=o2.id
+                       WHERE o2.customer_id=o.customer_id AND o2.entry_date>o.entry_date) AS sold_later
+        FROM sales_offer o JOIN sales_customer c ON c.id=o.customer_id
+        WHERE o.salesperson_id=:u AND o.entry_date=:d
+        ORDER BY c.name'''), {"u": uid, "d": day}).mappings().all()
+    return {"date": day.isoformat(), "rows": [{**dict(x), "sold": bool(x["lines"])} for x in rows]}
 
 
 def template_for(db, uid):
@@ -418,7 +422,7 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
         "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]] if is_admin(r["role"]) else [],
         "products": products,
         "offers_today": today_offers(db, r, user["id"], t),
-        "offered_yesterday": (offered_not_accepted(db, user["id"], t) if r["role"] in ("salesperson", "super_admin") else {"date": None, "rows": []}),
+        "offered_yesterday": (previous_offers(db, user["id"], t) if r["role"] in ("salesperson", "super_admin") else {"date": None, "rows": []}),
         "day_confirmed": confirmed.isoformat() if confirmed else None,
         "template": template_for(db, user["id"]),
         "format_rows": format_rows(db, user["id"]),
@@ -516,24 +520,35 @@ def dismiss_yesterday(body: dict, db: Session = Depends(get_db), user=Depends(_r
 # ---------- salesperson actions ----------
 @router.post("/sales/entries")
 def save_entry(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Save one customer for today: Offered and/or the sold lines. Nothing ticked removes today's offer."""
+    """Save one customer: Offered and/or the sold lines. Nothing ticked removes the offer.
+    Without body.entry_date this is today. With it, an existing entry of the last offer day is changed."""
     r = role_for(db, user)
     need_salesperson(r)
     t = R.today()
     cid = str(body.get("customer_id") or "")
     may_touch_customer(db, r, user, cid)
+    if body.get("entry_date") and str(body["entry_date"]) != t.isoformat():
+        d = last_offer_day(db, user["id"], t)
+        if not d or str(body["entry_date"]) != d.isoformat():
+            raise HTTPException(400, "Only today and your last offer day can be changed. Reload the page.")
+        if not db.execute(text("SELECT 1 FROM sales_offer WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u"),
+                          {"d": d, "c": cid, "u": user["id"]}).first():
+            raise HTTPException(409, "You have no offer for this customer on that day.")
+        t = d
     lines = clean_lines(db, body.get("lines") or [])
     offered = bool(body.get("offered")) or bool(lines)
     if not offered:
         db.execute(text("DELETE FROM sales_offer WHERE entry_date=:d AND customer_id=:c"), {"d": t, "c": cid})
         db.execute(text("""UPDATE sales_offer_event SET withdrawn_at=now(), withdraw_reason='Unticked'
             WHERE entry_date=:d AND customer_id=:c AND withdrawn_at IS NULL"""), {"d": t, "c": cid})
-        unconfirm_day(db, user["id"], t)
+        if t == R.today():
+            unconfirm_day(db, user["id"], t)
         db.commit()
         return {"success": True, "offered": False, "sold": False}
     oid = upsert_offer(db, user["id"], cid, t, note=body.get("note"), touch_note="note" in body)
     write_lines(db, oid, lines)
-    unconfirm_day(db, user["id"], t)
+    if t == R.today():
+        unconfirm_day(db, user["id"], t)
     db.commit()
     return {"success": True, "offered": True, "sold": bool(lines)}
 

@@ -154,6 +154,12 @@ def ensure_sales_schema(db) -> None:
             withdrawn_at timestamptz,
             withdraw_reason text)""",
         "CREATE INDEX IF NOT EXISTS sales_offer_event_day ON sales_offer_event(entry_date, customer_id)",
+        # customers a salesperson crossed out of the "offered yesterday" list
+        """CREATE TABLE IF NOT EXISTS sales_offer_dismissal (
+            salesperson_id text NOT NULL,
+            customer_id text NOT NULL,
+            entry_date date NOT NULL,
+            PRIMARY KEY (salesperson_id, customer_id, entry_date))""",
     ):
         db.execute(text(stmt))
 

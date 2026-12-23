@@ -94,6 +94,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const undoStack = useRef([]);
   const [showIntro, setShowIntro] = useState(false);
   const [yCrossed, setYCrossed] = useState({});
+  const [yEdit, setYEdit] = useState(null);             // { id, lines }: a previous-day entry being changed
+  const [yBusy, setYBusy] = useState('');
   const searchRef = useRef(null);
   const [focusedCust, setFocusedCust] = useState(null);  // keyboard: highlighted customer id
   const [customerLocked, setCustomerLocked] = useState(false); // Enter locks a company before its actions are navigated
@@ -314,6 +316,25 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     catch (e) { setYCrossed((m) => ({ ...m, [r.customer_id]: !next })); onError(e.message); }
   }
 
+  const yPending = yday.rows.filter((r) => !r.sold && !r.sold_later && !isCrossed(r) && !offerOf[r.customer_id]?.sold);
+  const yRow = yEdit ? yday.rows.find((r) => r.customer_id === yEdit.id) : null;
+
+  // Changes the entry on its own date, so yesterday's figures are corrected and today's stay as they are.
+  async function savePrevious(row, lines, offered = true) {
+    setYBusy(row.customer_id);
+    try {
+      await salesApi('/entries', { method: 'POST', body: { customer_id: row.customer_id, entry_date: yday.date, offered, lines: lines.map(cleanLine) } });
+      setYEdit(null);
+      notify(`Saved for ${shortDate(yday.date)}: ${shortName(row.customer)}`);
+      await reload();
+    } catch (e) { onError(e.message); } finally { setYBusy(''); }
+  }
+
+  function removePrevious(row) {
+    const what = row.sold ? 'the offer and the sold lines' : 'the offer';
+    if (window.confirm(`Remove ${what} for ${shortName(row.customer)} on ${shortDate(yday.date)}?`)) savePrevious(row, [], false);
+  }
+
   async function dismissIntro(permanent) {
     setShowIntro(false);
     if (permanent) { try { await salesApi('/prefs', { method: 'PUT', body: { hide_intro: true } }); } catch { /* keep going */ } }
@@ -466,23 +487,38 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                 </ol>
               ) : <p className="text-[12px] text-[#77839a]">No offers yet today.</p>}
             </aside>
-            <aside className="flex-1 overflow-hidden p-3" aria-label="Offered yesterday, not accepted">
+            <aside className="flex min-h-0 flex-1 flex-col p-3" aria-label="Offered yesterday">
               <div className="mb-1 flex items-center justify-between gap-2">
                 <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}</h3>
-                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white">{yday.rows.filter((r) => !isCrossed(r) && !offerOf[r.customer_id]?.sold).length}</span>
+                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white" title="Not sold yet">{yPending.length}</span>
               </div>
-              <p className="mb-2 text-[10px] text-[#77839a]">No sale yet. Press ✕ to cross out.</p>
+              <p className="mb-2 text-[10px] text-[#77839a]">Press Sold or Edit to change it. ✕ crosses out.</p>
               {yday.rows.length ? (
-                <ul className="max-h-[32vh] space-y-1 overflow-auto text-[12px]">
-                  {yday.rows.filter((r) => !offerOf[r.customer_id]?.sold).map((r) => (
-                    <li key={r.customer_id} className="flex items-center justify-between gap-2">
-                      <button className={`min-w-0 truncate text-left hover:underline ${isCrossed(r) ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)}>{r.customer}</button>
-                      <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
-                        aria-label={`${isCrossed(r) ? 'Bring back' : 'Cross out'} ${r.customer}`} title={isCrossed(r) ? 'Bring back' : 'Cross out'}>{isCrossed(r) ? '↺' : '✕'}</button>
-                    </li>
-                  ))}
+                <ul className="min-h-0 flex-1 space-y-1.5 overflow-auto text-[12px]">
+                  {yday.rows.map((r) => {
+                    const busy = yBusy === r.customer_id;
+                    const crossed = !r.sold && isCrossed(r);
+                    return (
+                      <li key={r.customer_id}>
+                        <button className={`block w-full truncate text-left hover:underline ${crossed ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)} title={r.customer}>{r.customer}</button>
+                        <div className="flex items-center gap-1">
+                          {r.sold && <span className="rounded bg-[#e3f5ec] px-1 text-[10px] font-semibold text-[#1f8a5b]">SOLD</span>}
+                          {!r.sold && (r.sold_later || offerOf[r.customer_id]?.sold) && <span className="text-[10px] text-[#1f8a5b]">sold since</span>}
+                          <span className="flex-1" />
+                          <button disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : [emptyLine()] })}
+                            className="rounded border border-[#e4e9f1] px-1.5 text-[11px] text-[#315bd6] hover:bg-[#f4f7ff]"
+                            aria-label={`${r.sold ? 'Edit sale of' : 'Mark sold'} ${r.customer}`}>{r.sold ? 'Edit' : 'Sold'}</button>
+                          {r.sold && <button disabled={busy} onClick={() => { if (window.confirm(`Mark ${shortName(r.customer)} as not sold on ${shortDate(yday.date)}?`)) savePrevious(r, []); }}
+                            className="rounded border border-[#e4e9f1] px-1.5 text-[11px] text-[#4c5a71] hover:bg-[#f1f2f5]" aria-label={`Not sold ${r.customer}`}>Not sold</button>}
+                          <button disabled={busy} onClick={() => removePrevious(r)} className="rounded px-1 text-[11px] text-[#c0392b] underline" aria-label={`Remove offer ${r.customer}`}>Remove</button>
+                          {!r.sold && <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
+                            aria-label={`${crossed ? 'Bring back' : 'Cross out'} ${r.customer}`} title={crossed ? 'Bring back' : 'Cross out'}>{crossed ? '↺' : '✕'}</button>}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
-              ) : <p className="text-[12px] text-[#77839a]">Nothing pending.</p>}
+              ) : <p className="text-[12px] text-[#77839a]">No offers on an earlier day.</p>}
             </aside>
           </div>
         </div>
@@ -498,6 +534,14 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             onChange={({ lines }) => setDrafts((d) => ({ ...d, [editCustomer.id]: { lines } }))}
             onSave={() => saveEntry(editCustomer, drafts[editCustomer.id]?.lines || [emptyLine()])}
             onCancel={() => cancelEditor(editCustomer)} />
+        </Modal>
+      )}
+      {yRow && (
+        <Modal title={`Sold on ${shortDate(yday.date)} · ${shortName(yRow.customer)}`} onClose={() => setYEdit(null)} width="max-w-[760px]">
+          <EntryEditor customerName={yRow.customer} lines={yEdit.lines} note="" products={data.products} busy={yBusy === yRow.customer_id}
+            onChange={({ lines }) => setYEdit({ id: yRow.customer_id, lines })}
+            onSave={() => savePrevious(yRow, yEdit.lines)}
+            onCancel={() => setYEdit(null)} />
         </Modal>
       )}
       {mailCustomer && (
