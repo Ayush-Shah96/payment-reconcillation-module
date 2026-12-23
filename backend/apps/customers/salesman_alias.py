@@ -13,15 +13,15 @@ NONE_LABEL = "NONE"
 
 # canonical label -> (kind, other spellings people / older files use)
 SALESMEN: dict[str, tuple[str, tuple[str, ...]]] = {
-    "AMIT VORA BULK": ("in-house", ("Amit Vora", "Amit", "Amit-Vora")),
-    "REENA DAS-BULK": ("in-house", ("Reena Das", "Reena")),
-    "UMANG - BULK": ("in-house", ("Umang Shah", "Umang")),
-    "PRACHI M. - BULK": ("in-house", ("Prachi Mayekar", "Prachi M", "Prachi")),
-    "RAGINI MISHRA-BULK": ("in-house", ("Ragini Mishra", "Ragini")),
+    "AMIT-BULK": ("in-house", ("AMIT VORA BULK", "Amit Vora", "Amit", "Amit-Vora")),
+    "REENA-BULK": ("in-house", ("REENA DAS-BULK", "Reena Das", "Reena")),
+    "UMANG-BULK": ("in-house", ("UMANG - BULK", "Umang Shah", "Umang")),
+    "PRACHI-BULK": ("in-house", ("PRACHI M. - BULK", "Prachi Mayekar", "Prachi M", "Prachi")),
+    "RAGINI-BULK": ("in-house", ("RAGINI MISHRA-BULK", "Ragini Mishra", "Ragini")),
     "BHAVANA KENNY-BULK": ("in-house", ("Bhavana Kenny", "Bhavana")),
     "KEVAL KAMDAR - BULK": ("in-house", ("Keval Kamdar", "Keval")),
-    "AARTI KATKE- BULK": ("in-house", ("Aarti Katke", "Aarti")),
-    "SAMIK -BULK": ("in-house", ("Samik Chauhan", "Samik")),
+    "AARTI-BULK": ("in-house", ("AARTI KATKE- BULK", "Aarti Katke", "Aarti")),
+    "SAMIK-BULK": ("in-house", ("SAMIK -BULK", "Samik Chauhan", "Samik")),
     "HITEN VITHALANI - BULK": ("in-house", ("Hiten Vithalani", "Hiten")),
     "JINESH BHARAT SHAH": ("broker", ("Jinesh Shah", "Jinesh")),
     "ATUL GANDHI": ("broker", ("Atul",)),
