@@ -68,6 +68,8 @@ const OFFER_COLS = [
 ];
 // How many rows the offers table draws at once. Totals, filters and Copy table always use every row.
 const PAGE = 500;
+// Logins left off the Offers screen's salesperson list, table and "No offers yet" card.
+const NOT_ON_BOARD = ['dilip rajiwale', 'rajesh dholakia'];
 const offerCount = (rs) => new Set(rs.map((r) => r.id)).size;
 // Monday to Saturday, the same working days the server uses for "a day" averages.
 function workingDays(a, b) {
@@ -126,7 +128,6 @@ function AdminOffered({ data, tick, onError }) {
   const [products, setProducts] = useState([]);    // ticked products
   const [rows, setRows] = useState([]);
   const [span, setSpan] = useState({ from: today, to: today }); // the dates the server actually answered for
-  const [targets, setTargets] = useState({});
   const [hidden, setHidden] = useState(['date']);
   const [showCols, setShowCols] = useState(false);
   const [limit, setLimit] = useState(PAGE);
@@ -138,14 +139,12 @@ function AdminOffered({ data, tick, onError }) {
       .catch((e) => onError(e.message));
     return () => { alive = false; };
   }, [from, to, tick, onError]);
-  useEffect(() => {
-    salesApi('/targets').then((d) => setTargets(Object.fromEntries((d.rows || []).map((r) => [r.salesperson_id, r])))).catch((e) => onError(e.message));
-  }, [tick, onError]);
   useEffect(() => { setLimit(PAGE); }, [from, to, mode, custQ, people, products]);
 
   const all = useMemo(() => flatten(rows), [rows]);
+  const team = useMemo(() => data.people.filter((p) => !NOT_ON_BOARD.includes(p.name.trim().toLowerCase())), [data.people]);
   const names = (list) => [...new Set(list.filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const spOptions = useMemo(() => names([...data.people.map((p) => p.name), ...all.map((r) => r.sp), ...people]), [data.people, all, people]);
+  const spOptions = useMemo(() => names([...team.map((p) => p.name), ...all.map((r) => r.sp).filter((n) => !NOT_ON_BOARD.includes(String(n).trim().toLowerCase())), ...people]), [team, all, people]);
   const productOptions = useMemo(() => names([...all.map((r) => r.product), ...products]), [all, products]);
   const custOptions = useMemo(() => names(all.map((r) => r.customer)), [all]);
   const flat = useMemo(() => all.filter((r) => (mode === 'all' || r.status === 'Sold')
@@ -163,24 +162,21 @@ function AdminOffered({ data, tick, onError }) {
     mt: soldRows.reduce((s, r) => s + (r.qty || 0), 0), value: soldRows.reduce((s, r) => s + r.value, 0),
   };
   const days = Math.max(1, workingDays(span.from, span.to));
-  const quiet = from === to ? data.people.filter((p) => !rows.some((r) => r.salesperson_id === p.id)) : [];
+  const quiet = from === to ? team.filter((p) => !rows.some((r) => r.salesperson_id === p.id)) : [];
 
   // "By salesperson" is worked out from exactly the rows the offers table shows, so every filter applies to both.
   const narrowed = !!(custQ.trim() || products.length || table.active.length);
-  const bpRows = data.people.filter((p) => !people.length || people.includes(p.name)).map((p) => {
+  const bpRows = team.filter((p) => !people.length || people.includes(p.name)).map((p) => {
     const mine = list.filter((r) => r.spId === p.id);
     const sold = mine.filter((r) => r.status === 'Sold');
     const o = offerCount(mine), sl = offerCount(sold);
     return { id: p.id, name: p.name, offered: o, sold: sl, pct: o ? Math.round((100 * sl) / o) : null,
-      daily_offer_target: targets[p.id]?.daily_offer_target ?? null, daily_sold_target: targets[p.id]?.daily_sold_target ?? null,
       offered_per_day: Math.round((100 * o) / days) / 100, sold_per_day: Math.round((100 * sl) / days) / 100,
       mt: sold.reduce((s, r) => s + (r.qty || 0), 0), value: sold.reduce((s, r) => s + r.value, 0) };
   }).filter((p) => !narrowed || p.offered > 0);
 
   const bpAll = [
     { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
-    { key: 'daily_offer_target', label: 'Daily orders target', type: 'number', value: (r) => r.daily_offer_target },
-    { key: 'daily_sold_target', label: 'Daily sold target', type: 'number', value: (r) => r.daily_sold_target },
     { key: 'offered', label: 'Offered', type: 'number', value: (r) => r.offered },
     { key: 'sold', label: 'Sold', type: 'number', value: (r) => r.sold },
     { key: 'pct', label: 'Sold %', type: 'number', value: (r) => r.pct, show: (r) => (r.pct == null ? '–' : `${r.pct}%`) },
