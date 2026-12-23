@@ -62,8 +62,8 @@ We are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
 Rate : @Rs.{{ITEM_RATE}}/Kg* + 18% IGST (9% CGST + 9% SGST), Delivered{{IF:ITEM_FROM}} from {{ITEM_FROM}}{{/IF}}{{IF:LOCATION_TO}} to your {{LOCATION_TO}}{{/IF}}
-{{IF:ITEM_QTY}}Quantity : {{ITEM_QTY_TBD}}
-{{/IF}}{{IF:MULTI}}------------------------------------------------------------------------------------------------------------------------
+Quantity : {{ITEM_QTY_TBD}}
+{{IF:MULTI}}------------------------------------------------------------------------------------------------------------------------
 {{/IF}}{{/EACH_ITEM}}{{IF:!MULTI}}
 {{/IF}}Delivery : {{DELIVERY}}
 Payment Terms : {{PAYMENT_TERMS}}

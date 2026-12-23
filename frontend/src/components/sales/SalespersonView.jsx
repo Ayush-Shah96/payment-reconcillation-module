@@ -9,7 +9,7 @@ import { mergeFormats, COLUMN_LABELS } from './defaultFormats';
 import ProductInput from './ProductInput';
 import ReviewDay from './ReviewDay';
 import Meetings from './Meetings';
-import { Modal, DetailsDialog, InstructionsDialog, btnGhost } from './Dialogs';
+import { Modal, DetailsDialog, InstructionsDialog, btnGhost, btnPrimary, inputCls } from './Dialogs';
 import { shortName, daysAgoText, shortDate } from './util';
 
 const FILTERS = [
@@ -96,6 +96,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [yCrossed, setYCrossed] = useState({});
   const [yEdit, setYEdit] = useState(null);             // { id, lines }: a previous-day entry being changed
   const [yBusy, setYBusy] = useState('');
+  const [offerEdit, setOfferEdit] = useState(null);     // { id, name, date, items }: what was offered, being corrected
+  const [offerBusy, setOfferBusy] = useState(false);
   const [openRow, setOpenRow] = useState('');           // the one customer expanded in the Offers Panel
   const searchRef = useRef(null);
   const [focusedCust, setFocusedCust] = useState(null);  // keyboard: highlighted customer id
@@ -296,7 +298,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const openSoldRef = useRef(null);
   function openSold(c) {
     const entry = offerOf[c.id];
-    const lines = drafts[c.id]?.lines || (entry?.sold ? entry.lines.map(toEditable) : [emptyLine()]);
+    const typed = drafts[c.id]?.lines?.some((l) => l.product || l.qty || l.rate);          // an untouched empty box does not count
+    const lines = typed ? drafts[c.id].lines : entry?.sold ? entry.lines.map(toEditable) : soldFromOffer(entry);
     setDrafts((d) => ({ ...d, [c.id]: { lines } }));
     setEditing(c.id);
   }
@@ -336,6 +339,21 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     if (window.confirm(`Remove ${what} for ${shortName(row.customer)} on ${shortDate(yday.date)}?`)) savePrevious(row, [], false);
   }
 
+  function editOffer(customerId, name, entry, date = null) {
+    const items = offeredItems(entry).map((x) => ({ ...x, product: x.product || '', qty: x.qty ?? '', rate: x.rate ?? '', freight: x.freight || '', from: x.from || '' }));
+    setOfferEdit({ id: customerId, name, date, items: items.length ? items : [{ product: '', qty: '', rate: '', freight: '', from: '' }] });
+  }
+
+  async function saveOffer() {
+    setOfferBusy(true);
+    try {
+      await salesApi('/offers/details', { method: 'POST', body: { customer_id: offerEdit.id, entry_date: offerEdit.date, items: offerEdit.items } });
+      notify(`Offer updated: ${shortName(offerEdit.name)}`);
+      setOfferEdit(null);
+      await reload();
+    } catch (e) { onError(e.message); } finally { setOfferBusy(false); }
+  }
+
   async function dismissIntro(permanent) {
     setShowIntro(false);
     if (permanent) { try { await salesApi('/prefs', { method: 'PUT', body: { hide_intro: true } }); } catch { /* keep going */ } }
@@ -347,7 +365,9 @@ export default function SalespersonView({ data, reload, onError, notify }) {
 
   const mailCustomer = mailFor ? data.customers.find((c) => c.id === mailFor) : null;
   const withdrawCustomer = withdrawFor ? data.customers.find((c) => c.id === withdrawFor.id) : null;
-  const withdrawEvent = withdrawCustomer ? (offerOf[withdrawCustomer.id]?.events || []).find((e) => String(e.id) === String(withdrawFor.eventId)) || null : null;
+  // The offer being withdrawn: today's, or the one of the last offer day.
+  const withdrawEntry = !withdrawCustomer ? null : withdrawFor.date ? yday.rows.find((r) => r.customer_id === withdrawCustomer.id) : offerOf[withdrawCustomer.id];
+  const withdrawEvent = (withdrawEntry?.events || []).find((e) => String(e.id) === String(withdrawFor?.eventId)) || null;
   const detailsCustomer = detailsFor ? data.customers.find((c) => c.id === detailsFor) : null;
 
   const sortedDisplayCustomers = (() => {
@@ -483,11 +503,15 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     const key = `today:${o.customer_id}`;
                     const busy = busyId === o.customer_id;
                     return (
-                      <PanelRow key={o.id} name={o.customer} sold={o.sold} lines={o.lines} open={openRow === key}
+                      <PanelRow key={o.id} name={o.customer} sold={o.sold} lines={o.sold ? o.lines : offeredItems(o)} open={openRow === key}
                         onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(o.customer_id); }}>
-                        {c && <PanelButton primary disabled={busy} onClick={() => openSold(c)} label={`${o.sold ? 'Edit sale' : 'Add sale'} for ${o.customer} today`}>{o.sold ? 'Edit sale' : 'Add sale'}</PanelButton>}
-                        {c && (o.events || []).length > 0 && !o.sold && <PanelButton danger disabled={busy} onClick={() => setWithdrawFor({ id: c.id, eventId: null })} label={`Withdraw today's offer to ${o.customer}`}>Withdraw</PanelButton>}
-                        {c && !(o.events || []).length && <PanelButton danger disabled={busy} onClick={() => toggleOffered(c, false)} label={`Remove today's offer to ${o.customer}`}>Remove</PanelButton>}
+                        {c && <PanelButton primary disabled={busy} onClick={() => openSold(c)} label={`${o.sold ? 'Edit sale' : 'Mark sold'} for ${o.customer} today`}>{o.sold ? 'Edit sale' : 'Mark sold'}</PanelButton>}
+                        {c && !o.sold && <PanelButton disabled={busy} onClick={() => editOffer(c.id, o.customer, o)} label={`Edit today's offer to ${o.customer}`}>Edit</PanelButton>}
+                        {c && o.sold && <PanelButton disabled={busy} label={`Not sold ${o.customer} today`}
+                          onClick={() => { if (window.confirm(`Mark ${shortName(o.customer)} as not sold today?`)) saveEntry(c, []); }}>Not sold</PanelButton>}
+                        {c && <PanelButton danger disabled={busy} label={`Withdraw today's offer to ${o.customer}`}
+                          onClick={() => (o.sold ? toggleOffered(c, false) : o.events?.length ? setWithdrawFor({ id: c.id, eventId: null })
+                            : window.confirm(`Withdraw today's offer to ${shortName(o.customer)}?`) && toggleOffered(c, false))}>Withdraw</PanelButton>}
                       </PanelRow>
                     );
                   })}
@@ -503,15 +527,17 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     const busy = yBusy === r.customer_id;
                     const crossed = !r.sold && isCrossed(r);
                     return (
-                      <PanelRow key={r.customer_id} name={r.customer} sold={r.sold} lines={r.lines} crossed={crossed} open={openRow === key}
+                      <PanelRow key={r.customer_id} name={r.customer} sold={r.sold} lines={r.sold ? r.lines : offeredItems(r)} crossed={crossed} open={openRow === key}
                         soldSince={!r.sold && (r.sold_later || !!offerOf[r.customer_id]?.sold)}
                         onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(r.customer_id); }}>
-                        <PanelButton primary disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : [emptyLine()] })}
-                          label={`${r.sold ? 'Edit sale' : 'Add sale'} for ${r.customer}`}>{r.sold ? 'Edit sale' : 'Add sale'}</PanelButton>
+                        <PanelButton primary disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : soldFromOffer(r) })}
+                          label={`${r.sold ? 'Edit sale' : 'Mark sold'} for ${r.customer}`}>{r.sold ? 'Edit sale' : 'Mark sold'}</PanelButton>
+                        {!r.sold && <PanelButton disabled={busy} onClick={() => editOffer(r.customer_id, r.customer, r, yday.date)} label={`Edit offer ${r.customer}`}>Edit</PanelButton>}
                         {r.sold && <PanelButton disabled={busy} label={`Not sold ${r.customer}`}
                           onClick={() => { if (window.confirm(`Mark ${shortName(r.customer)} as not sold on ${shortDate(yday.date)}?`)) savePrevious(r, []); }}>Not sold</PanelButton>}
                         {!r.sold && <PanelButton onClick={() => toggleCross(r)} label={`${crossed ? 'Bring back' : 'Cross out'} ${r.customer}`}>{crossed ? 'Bring back' : 'Cross out'}</PanelButton>}
-                        <PanelButton danger disabled={busy} onClick={() => removePrevious(r)} label={`Remove offer ${r.customer}`}>Remove</PanelButton>
+                        <PanelButton danger disabled={busy} label={`Withdraw offer ${r.customer}`}
+                          onClick={() => (r.sold || !r.events?.length || !data.customers.some((x) => x.id === r.customer_id) ? removePrevious(r) : setWithdrawFor({ id: r.customer_id, eventId: null, date: yday.date }))}>Withdraw</PanelButton>
                       </PanelRow>
                     );
                   })}
@@ -542,6 +568,12 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             onCancel={() => setYEdit(null)} />
         </Modal>
       )}
+      {offerEdit && (
+        <Modal title={`Edit offer${offerEdit.date ? ` of ${shortDate(offerEdit.date)}` : ''} · ${shortName(offerEdit.name)}`} onClose={() => setOfferEdit(null)} width="max-w-[760px]">
+          <OfferEditor items={offerEdit.items} products={data.products} busy={offerBusy} onChange={(items) => setOfferEdit((o) => ({ ...o, items }))}
+            onSave={saveOffer} onCancel={() => setOfferEdit(null)} />
+        </Modal>
+      )}
       {mailCustomer && (
         <EmailOffer customer={mailCustomer} offer={offerOf[mailCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setMailFor(null)} onError={onError}
@@ -550,7 +582,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       )}
       {showTarget && <MyBoard data={data} offeredCount={offeredCount} soldCount={soldCount} todayValue={todayValue} onClose={() => { setShowTarget(false); setTimeout(() => searchRef.current?.focus(), 50); }} />}
       {withdrawCustomer && (
-        <EmailOffer withdraw customer={withdrawCustomer} eventId={withdrawEvent?.id ?? null} eventItems={withdrawEvent?.items || null} offer={offerOf[withdrawCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
+        <EmailOffer withdraw customer={withdrawCustomer} eventId={withdrawEvent?.id ?? null} eventItems={withdrawEvent?.items || offeredItems(withdrawEntry)} offer={withdrawEntry} entryDate={withdrawFor.date || null} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setWithdrawFor(null)} onError={onError} onCustomerChanged={() => reload()}
           onMarked={() => { setWithdrawFor(null); notify(`Offer withdrawn: ${shortName(withdrawCustomer.name)}`); reload(); }} />
       )}
@@ -585,7 +617,7 @@ function PanelRow({ name, sold, soldSince, crossed, lines, open, onToggle, child
       </button>
       {open && (
         <div className="px-2 pb-2 pl-6">
-          {sold && (lines || []).map((l, i) => (
+          {(lines || []).filter((l) => l.product || l.qty || l.rate).map((l, i) => (
             <div key={i} className="mb-1 text-[11px] leading-4 text-[#4c5a71]">{[l.product || 'Product not filled', l.qty ? `${l.qty} MT` : '', l.rate ? `₹${l.rate}/kg` : ''].filter(Boolean).join(' · ')}</div>
           ))}
           <div className="flex flex-wrap gap-1.5 pt-0.5">{children}</div>
@@ -598,6 +630,49 @@ function PanelRow({ name, sold, soldSince, crossed, lines, open, onToggle, child
 function PanelButton({ primary, danger, label, children, ...rest }) {
   const tone = primary ? 'bg-[#315bd6] text-white hover:bg-[#2748ad]' : danger ? 'ml-auto text-[#c0392b] hover:bg-[#fdecea]' : 'border border-[#d5d9e2] bg-white text-[#4c5a71] hover:bg-[#f1f2f5]';
   return <button type="button" aria-label={label} className={`rounded-md px-2 py-1 text-[11px] font-semibold disabled:opacity-50 ${tone}`} {...rest}>{children}</button>;
+}
+
+/* What was offered: the newest offer email still standing, else what is kept with the entry. */
+function offeredItems(entry) {
+  const events = entry?.events || [];
+  const latest = events.length ? events[events.length - 1].items : null;
+  return (latest?.length ? latest : entry?.quote?.items) || [];
+}
+
+/* Mark sold starts from what was offered. A range or other text in quantity or rate is left for the salesperson to fill. */
+function soldFromOffer(entry) {
+  const number = (v) => (String(v ?? '').trim() !== '' && Number.isFinite(Number(String(v).replace(/,/g, ''))) ? String(v) : '');
+  const lines = offeredItems(entry).filter((x) => x.product || x.qty || x.rate)
+    .map((x) => ({ ...emptyLine(), product: x.product || '', qty: number(x.qty), rate: number(x.rate), freight: x.freight || '', deliver: x.from || '' }));
+  return lines.length ? lines : [emptyLine()];
+}
+
+function OfferEditor({ items, products, busy, onChange, onSave, onCancel }) {
+  const set = (i, k, v) => onChange(items.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const label = 'block text-[10px] font-semibold uppercase tracking-wide text-gray-400';
+  const input = `${inputCls} !min-h-[30px] !py-1 mt-1`;
+  return (
+    <div>
+      {items.map((it, i) => (
+        <div key={i} className="mb-2.5 grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-[#d9e2f5] bg-[#f6f9ff] p-3 sm:grid-cols-6">
+          <label className={`${label} col-span-2 sm:col-span-3`}>Product<div className="mt-1"><ProductInput value={it.product} products={products} onChange={(v) => set(i, 'product', v)} /></div></label>
+          <label className={label}>Qty (MT)<input className={input} value={it.qty} onChange={(e) => set(i, 'qty', e.target.value)} /></label>
+          <label className={label}>Rate (₹/kg)<input className={input} inputMode="decimal" value={it.rate} onChange={(e) => set(i, 'rate', e.target.value)} /></label>
+          <label className={label}>Freight<input className={input} value={it.freight} onChange={(e) => set(i, 'freight', e.target.value)} /></label>
+          <label className={`${label} col-span-2 sm:col-span-5`}>Dispatch from<input className={input} value={it.from} onChange={(e) => set(i, 'from', e.target.value)} /></label>
+          {items.length > 1 && <div className="flex items-end justify-end"><button className={`${btnGhost} !min-h-[30px]`} onClick={() => onChange(items.filter((_, j) => j !== i))} aria-label={`Remove product ${i + 1}`}>×</button></div>}
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button className="text-[12px] text-[#315bd6]" onClick={() => onChange([...items, { product: '', qty: '', rate: '', freight: '', from: '' }])}>+ Another product</button>
+        <div className="flex gap-2">
+          <button className={btnGhost} onClick={onCancel}>Cancel</button>
+          <button className={btnPrimary} disabled={busy} onClick={onSave}>{busy ? 'Saving…' : 'Save offer'}</button>
+        </div>
+      </div>
+      <p className="mt-2 text-[11px] text-[#77839a]">This corrects your record of the offer. It does not send a new email.</p>
+    </div>
+  );
 }
 
 function toEditable(l) {

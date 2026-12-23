@@ -346,7 +346,11 @@ def previous_offers(db, uid, t):
         crossed = """EXISTS (SELECT 1 FROM sales_offer_dismissal d WHERE d.salesperson_id=o.salesperson_id
                      AND d.customer_id=o.customer_id AND d.entry_date=o.entry_date)"""
     rows = db.execute(text(f'''
-        SELECT o.customer_id, c.name AS customer, {crossed} AS crossed,
+        SELECT o.customer_id, c.name AS customer, {crossed} AS crossed, o.quote,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('id', e.id,
+                   'items', COALESCE(e.quote->'items', '[]'::jsonb)) ORDER BY e.id)
+                 FROM sales_offer_event e WHERE e.entry_date=o.entry_date AND e.customer_id=o.customer_id
+                   AND e.salesperson_id=o.salesperson_id AND e.withdrawn_at IS NULL), '[]'::jsonb) AS events,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('product', l.product, 'qty', l.qty_mt, 'rate', l.rate_per_kg,
                    'deliver', l.deliver_from, 'pay', l.payment_terms, 'freight', l.freight, 'notes', l.notes) ORDER BY l.line_no)
                  FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines,
@@ -551,6 +555,53 @@ def save_entry(body: dict, db: Session = Depends(get_db), user=Depends(_require_
         unconfirm_day(db, user["id"], t)
     db.commit()
     return {"success": True, "offered": True, "sold": bool(lines)}
+
+
+def _entry_day(db, uid, value, t):
+    """Today, or the salesperson's last offer day when that date is given: the two days the Offers Panel can change."""
+    if not value or str(value) == t.isoformat():
+        return t
+    d = last_offer_day(db, uid, t)
+    if not d or str(value) != d.isoformat():
+        raise HTTPException(400, "Only today and your last offer day can be changed. Reload the page.")
+    return d
+
+
+@router.post("/sales/offers/details")
+def edit_offer(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Correct what was offered (product, quantity, rate, freight, dispatch point). Sold lines are not touched and no email
+    is sent. Quantity and rate are kept as typed, as in the offer window (a quantity may be a range)."""
+    r = role_for(db, user)
+    need_salesperson(r)
+    t = R.today()
+    cid = str(body.get("customer_id") or "")
+    may_touch_customer(db, r, user, cid)
+    d = _entry_day(db, user["id"], body.get("entry_date"), t)
+    row = db.execute(text("SELECT id, quote FROM sales_offer WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u"),
+                     {"d": d, "c": cid, "u": user["id"]}).mappings().first()
+    if not row:
+        raise HTTPException(409, "You have no offer for this customer on that day. Reload the page.")
+    typed = []
+    for l in body.get("items") or []:
+        item = {**l, **{k: str(l.get(k) if l.get(k) is not None else "").strip() for k in ("product", "qty", "rate", "freight", "from")}}
+        if item["product"] or item["qty"] or item["rate"]:
+            item["product"] = product_name(db, item["product"]) or ""
+            typed.append(item)
+    if not typed:
+        raise HTTPException(400, "Enter at least one product.")
+
+    def merged(quote):          # the items carry their other fields (tanker size, notes ...); the rest of the quote stays
+        return json.dumps({**(quote or {}), "items": typed})
+
+    event = db.execute(text("""SELECT id, quote FROM sales_offer_event WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u
+        AND withdrawn_at IS NULL ORDER BY id DESC LIMIT 1"""), {"d": d, "c": cid, "u": user["id"]}).mappings().first()
+    if event:
+        db.execute(text("UPDATE sales_offer_event SET quote=CAST(:q AS jsonb) WHERE id=:id"), {"q": merged(event["quote"]), "id": event["id"]})
+    db.execute(text("UPDATE sales_offer SET quote=CAST(:q AS jsonb), saved_at=now() WHERE id=:id"), {"q": merged(row["quote"]), "id": row["id"]})
+    if d == t:
+        unconfirm_day(db, user["id"], t)
+    db.commit()
+    return {"success": True}
 
 
 @router.post("/sales/customers/{cid}/offer-email")
@@ -781,16 +832,18 @@ def toggle_star(cid: str, body: dict, db: Session = Depends(get_db), user=Depend
 
 @router.post("/sales/customers/{cid}/offer-withdraw")
 def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Withdraws one of today's offers (body.event_id) or, without it, the latest one. The customer is unticked when no offer is
+    """Withdraws one offer of today, or of the last offer day (body.entry_date): body.event_id or, without it, the latest one. The customer is unticked when no offer is
     left and nothing was sold; with another offer still out it stays ticked, and with a sale it stays green."""
     r = role_for(db, user)
     need_salesperson(r)
     t = R.today()
     may_touch_customer(db, r, user, cid)
+    today, t = t, _entry_day(db, user["id"], body.get("entry_date"), t)
     row = db.execute(text("""SELECT o.id, o.quote, EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id) AS sold
         FROM sales_offer o WHERE o.entry_date=:d AND o.customer_id=:c"""), {"d": t, "c": cid}).mappings().first()
-    if not row:
-        raise HTTPException(409, "There is no offer today to withdraw.")
+    if not row or (t != today and not db.execute(text("SELECT 1 FROM sales_offer WHERE id=:id AND salesperson_id=:u"),
+                                                {"id": row["id"], "u": user["id"]}).first()):
+        raise HTTPException(409, "There is no offer on that day to withdraw.")
     active = db.execute(text("""SELECT id, quote FROM sales_offer_event WHERE entry_date=:d AND customer_id=:c AND salesperson_id=:u
         AND withdrawn_at IS NULL ORDER BY id"""), {"d": t, "c": cid, "u": user["id"]}).mappings().all()
     if not active and row["sold"]:
@@ -815,7 +868,8 @@ def withdraw_offer(cid: str, body: dict, db: Session = Depends(get_db), user=Dep
                    {"q": json.dumps(left[-1]["quote"]) if left[-1]["quote"] else None, "id": row["id"]})
     elif not row["sold"]:
         db.execute(text("DELETE FROM sales_offer WHERE id=:id"), {"id": row["id"]})
-    unconfirm_day(db, user["id"], t)
+    if t == today:
+        unconfirm_day(db, user["id"], t)
     db.commit()
     return {"success": True, "offers_left": len(left), "still_offered": bool(left) or bool(row["sold"])}
 

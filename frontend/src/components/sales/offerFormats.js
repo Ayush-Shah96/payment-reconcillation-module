@@ -29,7 +29,7 @@ export const TOKEN_HELP = [
   ['{{OFFER_TABLE}}', 'A table (columns chosen below)'], ['{{NOTES}}', 'Extra note typed by the salesperson'],
   ['{{EACH_ITEM}}', 'Start of a block repeated per product'], ['{{/EACH_ITEM}}', 'End of that block'],
   ['{{ITEM}}', 'Product (with its note)'], ['{{ITEM_RATE}}', 'Rate'], ['{{ITEM_QTY}}', 'Quantity'], ['{{ITEM_QTY_FULL}}', 'Quantity / To be discussed / As per mutual understanding'],
-  ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FREIGHT}}', 'Freight (Rs/Kg), the transport charge'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
+  ['{{ITEM_QTY_TBD}}', 'Quantity typed, else To be discussed'], ['{{ITEM_FREIGHT}}', 'Freight (Rs/Kg), the transport charge'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
   ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{MULTI}}', 'Has a value when there is more than one product (use with IF, for the lines between products)'], ['{{ITEM_NOTE}}', 'Note on the product'],
   ['{{INPUT:Label=default}}', 'A box for the salesperson'],
   ['{{REASON}}', 'Withdrawal reason'], ['{{OFFERED_AT}}', 'When the offer was sent'],
@@ -149,8 +149,14 @@ export function withFreightLine(format) {
   return { ...format, body: body.replace(/^.*\{\{ITEM_RATE\}\}.*$/m, (line) => `${line}\nFreight : @Rs.{{ITEM_FREIGHT}}/Kg`) };
 }
 
+/* A copy of Delivered saved by an administrator may still hide the Quantity line when no quantity is typed. */
+export function withQuantityLine(format) {
+  const body = String(format?.body || '');
+  return { ...format, body: body.replace(/\{\{IF:ITEM_QTY\}\}(Quantity\s*:\s*\{\{ITEM_QTY_TBD\}\}\n?)\{\{\/IF\}\}/g, '$1') };
+}
+
 export function renderFormat(saved, c) { // eslint-disable-line no-param-reassign
-  const format = withFreightLine(saved);
+  const format = withQuantityLine(withFreightLine(saved));
   const { customer, items, form, user, signature, offeredAt, columns } = c;
   const list = items.length ? items : [{ product: '', qty: '', rate: '' }];
   const vPhrase = validityPhrase(c.validity, c.todayIso);
@@ -221,7 +227,7 @@ export function renderFormat(saved, c) { // eslint-disable-line no-param-reassig
       ITEM_FREIGHT: String(r.freight || '').trim() ? mark(String(r.freight).trim()) : '',     // no freight typed: no line
       ITEM_QTY: q,
       ITEM_QTY_FULL: q ? `${q} / To be discussed / As Per Mutual understanding` : '',
-      ITEM_QTY_TBD: q ? `${q} - To be discussed` : '',
+      ITEM_QTY_TBD: q || 'To be discussed',
       ITEM_FROM: (r.from || form.deliver) ? mark(r.from || form.deliver) : '',
       ITEM_DELIVERY: (() => {
         if (r.delivery) return mark(r.delivery);

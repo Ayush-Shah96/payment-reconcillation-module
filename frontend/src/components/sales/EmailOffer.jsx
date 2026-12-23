@@ -8,7 +8,7 @@ import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { inputFields, markedToHtml } from './offerFormats';
 import { COLUMN_LABELS } from './defaultFormats';
 import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, copyRich, markedToHtml as emailHtml } from './email';
-import { shortName, isPhone, timeHasPassed, time12, todayIsoLocal, densityFor } from './util';
+import { shortName, shortDate, isPhone, timeHasPassed, time12, todayIsoLocal, densityFor } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
 const OFFER_FORMAT_ORDER = ['bt', 'delivered', 'exworks', 'cipla', 'direct'];
@@ -21,7 +21,7 @@ export function Marked({ text }) {
   return <div className="text-sm leading-6" dangerouslySetInnerHTML={{ __html: markedToHtml(text, true) }} />;
 }
 
-export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, eventId = null, eventItems = null, onMarked, onClose, onError, onCustomerChanged }) {
+export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, eventId = null, eventItems = null, entryDate = null, onMarked, onClose, onError, onCustomerChanged }) {
   const todayIso = todayIsoLocal();
   const formats = formatsProp;
   const columns = Object.keys(columnsProp).length ? columnsProp : COLUMN_LABELS;
@@ -47,7 +47,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     delivery: '',
     reason: '',
     withdraw,
-    offeredAt: offer?.quote?.validity ? '' : 'earlier today',
+    offeredAt: entryDate ? `on ${shortDate(entryDate)}` : offer?.quote?.validity ? '' : 'earlier today',
   });
   // Keep the five customer-facing formats in the exact order used by the offer workflow.
   const offerFormats = formats
@@ -99,7 +99,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   async function mark(channel) {
     if (withdraw) {
       await salesApi(`/customers/${customer.id}/offer-withdraw`, {
-        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel, event_id: eventId },
+        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel, event_id: eventId, entry_date: entryDate },
       });
     } else {
       await salesApi(`/customers/${customer.id}/offer-email`, {
