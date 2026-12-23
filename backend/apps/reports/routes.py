@@ -1,241 +1,230 @@
-"""Master Data > Reports (administrators only): the salesman-wise overdue outstanding workbooks and the exposure sheet.
-
-The outstanding workbooks are built afresh from the invoices of the newest upload, in the look of the team's own workbook.
-The delay baseline is a fixed reference file (weighted_delay_baseline.xlsx, next to this module): replace the file to update it.
-"""
-from __future__ import annotations
-
-import io
-import re
-from copy import copy
-from datetime import date, datetime
-from pathlib import Path
-
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
-from sqlalchemy.orm import Session
-
-from apps.analytics.payment_days import normalize_customer_name
-from apps.customers import master as M
-from apps.customers.salesman_alias import NONE_LABEL, SALESMEN, canonical
-from apps.legacy_api.common import _json, _require_user, _rows, _setting, _upload_admin, get_db
+"""Collections-compatible reports API backed by the Corporate PostgreSQL layer."""
+from zoneinfo import ZoneInfo
+from config.settings import settings as app_settings
+from fastapi import APIRouter
+from apps.legacy_api.common import *
+from apps.legacy_api.common import (
+    _id, _dict, _rows, _one, _json, _iso, _num, _require_user, _admin,
+    _audit, _setting, _customer_scope_sql,
+)
 
 router = APIRouter(tags=["Reports"])
-TEMPLATE = Path(__file__).with_name("os_template.xlsx")
-BASELINE = Path(__file__).with_name("weighted_delay_baseline.xlsx")
+from apps.reports.os_reports import router as os_reports_router   # Master Data > Reports
+router.include_router(os_reports_router)
 
 
-def _day(v) -> date | None:
-    return v.date() if isinstance(v, datetime) else v
+def _today():
+    return datetime.now(ZoneInfo(app_settings.business_timezone)).date()
 
 
-def upload_date(db) -> date:
-    """The date of the newest outstanding file: every report is as on that day."""
-    rows = _rows(db, 'SELECT "asOn" FROM public."Snapshot" WHERE "isActive" ORDER BY "uploadedAt" DESC LIMIT 1')
-    if not rows:
-        raise HTTPException(404, "No outstanding file has been uploaded yet.")
-    return _day(rows[0]["asOn"])
+def _date(value):
+    return value.date() if isinstance(value, datetime) else value
 
 
-INVOICES = '''SELECT i."customerId" AS cid, c.name AS customer, i."invoiceNumber" AS number, i."invoiceDate" AS "invoiceDate",
-    i."dueDate" AS "dueDate", i."invoiceAmount" AS amount, i."outstandingAmount" AS os, i."creditPeriod" AS terms, i."extraFields" AS extra
-    FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" '''
+def _date_label(value):
+    value = _date(value)
+    return value.strftime("%d/%m/%Y") if value else ""
 
 
-def _line(customer, number, invoice_date, due, amount, os_amount, terms, extra) -> dict:
-    extra = _json(extra, {}) or {}
-    due, invoice_date = _day(due), _day(invoice_date)
-    terms = int(terms or 0) or ((due - invoice_date).days if due and invoice_date else 0) or "(blank)"
-    return {"customer": customer, "number": number, "invoiceDate": invoice_date, "due": due, "amount": float(amount or 0),
-            "os": float(os_amount or 0), "terms": terms, "item": str(extra.get("Item Description") or "")}
+def _base_invoice_query(extra=""):
+    return '''SELECT i.id,i."invoiceNumber" AS "invoiceNumber",i."invoiceDate" AS "invoiceDate",
+        i."dueDate" AS "dueDate",i."invoiceAmount" AS "invoiceAmount",
+        i."outstandingAmount" AS "outstandingAmount",i."daysOverdue" AS "daysOverdue",
+        i."isPaid" AS "isPaid",i."customerId" AS "customerId",c.name AS "customerName",
+        c.email1 AS "customerEmail",c."isPaid" AS "customerPaid",c."isSnoozed" AS "customerSnoozed",
+        i."extraFields" AS "extraFields"
+        FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" ''' + extra
 
 
-def open_lines(db) -> list[dict]:
-    """Every invoice that is open now."""
-    rows = _rows(db, INVOICES + 'WHERE i."isPaid"=false AND c."isPaid"=false ORDER BY i."invoiceDate", i."invoiceNumber"')
-    return [_line(r["customer"], r["number"], r["invoiceDate"], r["dueDate"], r["amount"], r["os"], r["terms"], r["extra"]) for r in rows]
+@router.get("/reports")
+def reports(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    kind = (request.query_params.get("type") or "overdue").lower()
+    today = _today()
+    scope_sql, scope_params = _customer_scope_sql(db, user, "c")
+    hide_negative = str(_setting(db, "hide_negative_invoices", "true")).lower() != "false"
+    common_params = {**scope_params, "today": today, "hide_negative": hide_negative}
+    negative_clause = '(:hide_negative=false OR i."outstandingAmount">=0)'
+
+    if kind in ("overdue", "aging", "outstanding", "srep15", "head20", "not_due", "watchlist"):
+        where = [
+            'i."isPaid"=false', 'c."isPaid"=false', scope_sql, negative_clause,
+        ]
+        if kind in ("overdue", "aging", "outstanding", "srep15", "head20", "watchlist"):
+            where.append('c."isSnoozed"=false')
+        if kind in ("overdue", "aging", "outstanding"):
+            where.append('i."dueDate" IS NOT NULL AND i."dueDate"::date<:today')
+            min_days = 1
+        elif kind == "srep15":
+            where.append('i."dueDate" IS NOT NULL AND i."dueDate"::date<=:today-15')
+            min_days = 15
+        elif kind == "head20":
+            where.append('i."dueDate" IS NOT NULL AND i."dueDate"::date<=:today-20')
+            min_days = 20
+        elif kind == "not_due":
+            where.append('i."dueDate" IS NOT NULL AND i."dueDate"::date>=:today')
+            min_days = 0
+        else:
+            where.append('(i."dueDate"::date<:today OR i."dueDate"::date BETWEEN :today AND :today+7)')
+            min_days = 0
+        rows = _rows(db, _base_invoice_query("WHERE " + " AND ".join(where) + ' ORDER BY c.name,i."dueDate" NULLS LAST'), common_params)
+        output = []
+        for row in rows:
+            due = _date(row.get("dueDate"))
+            days = (today - due).days if due else int(row.get("daysOverdue") or 0)
+            if kind in ("overdue", "aging", "outstanding", "srep15", "head20") and days < min_days:
+                continue
+            extra = _json(row.get("extraFields"), {}) or {}
+            base = {
+                "Customer": row["customerName"], "Email": row.get("customerEmail") or "",
+                "InvoiceNo": row["invoiceNumber"], "InvoiceDate": _date_label(row.get("invoiceDate")),
+                "DueDate": _date_label(row.get("dueDate")), "InvoiceAmount": _num(row.get("invoiceAmount")),
+                "Outstanding": _num(row.get("outstandingAmount")), "DaysOverdue": days,
+            }
+            if kind == "watchlist":
+                base = {"Customer": row["customerName"], "Email": row.get("customerEmail") or "",
+                        "InvoiceNo": row["invoiceNumber"], "DueDate": _date_label(row.get("dueDate")),
+                        "Outstanding": _num(row.get("outstandingAmount")), "DaysOverdue": days,
+                        "Status": "Upcoming" if due and due >= today else "Overdue"}
+            else:
+                base.update({f"Extra_{key}": str(value if value is not None else "") for key, value in extra.items()})
+            output.append(base)
+        return {"rows": output}
+
+    if kind == "commitments":
+        rows = _rows(db, '''SELECT c.amount,c."promisedDate" AS "promisedDate",c.status::text AS status,
+            c."fulfilledAmount" AS "fulfilledAmount",c.note,c."committedBy" AS "committedBy",
+            cu.name AS "customerName",i."invoiceNumber" AS "invoiceNumber"
+            FROM public."Commitment" c JOIN public."Customer" cu ON cu.id=c."customerId"
+            LEFT JOIN public."Invoice" i ON i.id=c."invoiceId"
+            WHERE ''' + scope_sql + ' ORDER BY c."promisedDate"', scope_params)
+        return {"rows": [{"Customer": r["customerName"], "InvoiceNo": r.get("invoiceNumber") or "",
+                          "Amount": _num(r["amount"]), "PromisedDate": _date_label(r["promisedDate"]),
+                          "CommittedBy": r.get("committedBy") or "", "Status": r["status"],
+                          "FulfilledAmount": _num(r["fulfilledAmount"]), "Note": r.get("note") or ""} for r in rows]}
+
+    if kind in ("payments", "realisations"):
+        clauses = [scope_sql]
+        params = dict(scope_params)
+        if kind == "realisations":
+            from_value = request.query_params.get("from")
+            to_value = request.query_params.get("to")
+            if from_value:
+                try:
+                    params["from_date"] = date.fromisoformat(from_value)
+                except ValueError:
+                    raise HTTPException(400, "from must be YYYY-MM-DD")
+                clauses.append('p."paymentDate"::date>=:from_date')
+            if to_value:
+                try:
+                    params["to_date"] = date.fromisoformat(to_value)
+                except ValueError:
+                    raise HTTPException(400, "to must be YYYY-MM-DD")
+                clauses.append('p."paymentDate"::date<=:to_date')
+        rows = _rows(db, '''SELECT p.amount,p."paymentDate" AS "paymentDate",p.source::text AS source,
+            p.note,i."invoiceNumber" AS "invoiceNumber",cu.name AS "customerName"
+            FROM public."Payment" p JOIN public."Invoice" i ON i.id=p."invoiceId"
+            JOIN public."Customer" cu ON cu.id=i."customerId"
+            WHERE ''' + " AND ".join(clauses) + ' ORDER BY cu.name,p."paymentDate" ' + ("ASC" if kind == "realisations" else "DESC"), params)
+        if kind == "payments":
+            return {"rows": [{"Customer": r["customerName"], "InvoiceNo": r["invoiceNumber"],
+                              "Amount": _num(r["amount"]), "PaymentDate": _date_label(r["paymentDate"]),
+                              "Source": r["source"], "Note": r.get("note") or ""} for r in rows]}
+        return {"rows": [{"Customer": r["customerName"], "InvoiceNo": r["invoiceNumber"],
+                          "PaymentDate": _date_label(r["paymentDate"]), "AmountCollected": _num(r["amount"]),
+                          "Source": "Manual" if r["source"] == "MANUAL" else "Inferred" if r["source"] == "SNAPSHOT_INFERRED" else "Imported",
+                          "Reference": r.get("note") or ""} for r in rows]}
+
+    if kind in ("srep", "srep_shortage"):
+        invoices = _rows(db, _base_invoice_query('''WHERE i."isPaid"=false AND c."isPaid"=false AND c."isSnoozed"=false
+            AND (:hide_negative=false OR i."outstandingAmount">=0) AND ''' + scope_sql + ' ORDER BY i."dueDate" NULLS LAST'), common_params)
+        staff_cache = {}
+        groups = {}
+        for inv in invoices:
+            extras = _json(inv.get("extraFields"), {}) or {}
+            if kind == "srep_shortage":
+                is_shortage = any(re.match(r"^(shortage|deduction)\??$", str(k), re.I) and str(v).strip().lower() in ("y", "yes")
+                                  for k, v in extras.items() if isinstance(v, str))
+                if not is_shortage:
+                    continue
+            cid = inv["customerId"]
+            if cid not in staff_cache:
+                link = _one(db, '''SELECT st.name FROM public."CustomerStaff" cs JOIN public."Staff" st ON st.id=cs."staffId"
+                    WHERE cs."customerId"=:cid AND cs.role::text IN ('SALES_TEAM','SREP1','SREP2','SREP3')
+                    ORDER BY CASE cs.role::text WHEN 'SALES_TEAM' THEN 0 WHEN 'SREP1' THEN 1 WHEN 'SREP2' THEN 2 ELSE 3 END,cs.id LIMIT 1''', {"cid": cid})
+                staff_cache[cid] = (link or {}).get("name") or "UNASSIGNED"
+            manager = staff_cache[cid]
+            customer = inv["customerName"]
+            group = groups.setdefault(manager, {})
+            data = group.setdefault(customer, {"totalOverdue": 0.0, "oldestDue": None, "totalOutstanding": 0.0})
+            outstanding = _num(inv["outstandingAmount"])
+            due = _date(inv.get("dueDate"))
+            data["totalOutstanding"] += outstanding
+            if due and due < today:
+                data["totalOverdue"] += outstanding
+            if due and (data["oldestDue"] is None or due < data["oldestDue"]):
+                data["oldestDue"] = due
+        sheets = []
+        for manager, customers in sorted(groups.items(), key=lambda item: (item[0] == "UNASSIGNED", item[0].lower())):
+            out_rows = [{"customerName": name, "totalOverdue": values["totalOverdue"],
+                         "oldestDueDate": values["oldestDue"].isoformat() if values["oldestDue"] else "",
+                         "totalOutstanding": values["totalOutstanding"],
+                         "oldestOverdueDays": max(0, (today - values["oldestDue"]).days) if values["oldestDue"] and values["oldestDue"] < today else 0}
+                        for name, values in customers.items()]
+            out_rows.sort(key=lambda x: x["totalOverdue"], reverse=True)
+            sheets.append({"srepName": manager, "rows": out_rows})
+        return {"sheets": sheets, "companyName": _setting(db, "company_name", "Your Company") or "Your Company"}
+
+    if kind == "customer_summary":
+        rows = _rows(db, _base_invoice_query('''WHERE i."isPaid"=false AND c."isPaid"=false
+            AND (:hide_negative=false OR i."outstandingAmount">=0) AND ''' + scope_sql + ' ORDER BY i."dueDate" NULLS LAST'), common_params)
+        by_customer = {}
+        for row in rows:
+            customer = row["customerName"]
+            data = by_customer.setdefault(customer, {"due": 0.0, "notDue": 0.0})
+            due = _date(row.get("dueDate"))
+            if due and due < today:
+                data["due"] += _num(row["outstandingAmount"])
+            else:
+                data["notDue"] += _num(row["outstandingAmount"])
+        result = [{"customerName": name, "due": values["due"], "notDue": values["notDue"],
+                   "total": values["due"] + values["notDue"]} for name, values in by_customer.items()]
+        result.sort(key=lambda x: x["total"], reverse=True)
+        return {"rows": result, "companyName": _setting(db, "company_name", "Your Company") or "Your Company"}
+
+    if kind in ("disputes", "refunds", "adjustments", "reconciliation"):
+        return {"rows": []}
+    if kind in ("audit", "activity"):
+        _admin(user)
+        rows = _rows(db, '''SELECT l.id,l.action,l.details,l."createdAt" AS "createdAt",u.name AS "userName"
+            FROM public."UserActionLog" l LEFT JOIN public."User" u ON u.id=l."userId"
+            ORDER BY l."createdAt" DESC LIMIT 2000''')
+        return {"rows": rows}
+    return {"rows": []}
 
 
-def assign(db, lines: list[dict]) -> list[str]:
-    """Puts the Customer Master's salesman and reviewer on every line; returns the reviewers the master names."""
-    index = M.lookup(db)
-    for l in lines:
-        m = index.get(normalize_customer_name(l["customer"])) or {}
-        name = str(m.get("salesman") or "").strip()
-        l["salesman"] = (canonical(name) or name) if name else NONE_LABEL
-        l["reviewer"] = str(m.get("reviewer") or "").strip()
-    names = {}
-    for m in index.values():
-        v = str(m.get("reviewer") or "").strip()
-        if v:
-            names.setdefault(v.lower(), v)
-    return sorted(names.values(), key=str.lower)
+@router.get("/report-configs")
+def report_configs(db: Session = Depends(get_db), user=Depends(_require_user)):
+    return _rows(db, '''SELECT id,name,config,"userId" AS "userId","createdAt" AS "createdAt"
+        FROM public."ReportConfig" WHERE "userId" IN ('',:uid) ORDER BY "createdAt" DESC''', {"uid": user["id"]})
 
 
-def overdue_by_salesman(lines: list[dict], as_on: date, reviewer: str = "") -> dict[str, dict[str, list[dict]]]:
-    """{salesman: {customer: [invoices due on or before the upload date, oldest first]}}."""
-    out: dict[str, dict[str, list[dict]]] = {}
-    for l in lines:
-        if not l["due"] or l["due"] > as_on or l["os"] <= 0:
-            continue
-        if reviewer and l["reviewer"].lower() != reviewer.lower():
-            continue
-        out.setdefault(l["salesman"], {}).setdefault(l["customer"], []).append({**l, "days": (as_on - l["due"]).days})
-    for customers in out.values():
-        for invoices in customers.values():
-            invoices.sort(key=lambda x: x["invoiceDate"] or date.min)
-    return dict(sorted(out.items(), key=lambda kv: _sheet_order(kv[0])))
+@router.post("/report-configs")
+def save_report_config(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    rid = _id()
+    db.execute(text('''INSERT INTO public."ReportConfig" (id,name,config,"userId","createdAt")
+        VALUES (:id,:name,CAST(:config AS jsonb),:uid,now())'''),
+        {"id": rid, "name": body.get("name") or "Saved report", "config": json.dumps(body.get("config") or {}), "uid": user["id"]})
+    db.commit()
+    return _one(db, 'SELECT id,name,config,"userId" AS "userId","createdAt" AS "createdAt" FROM public."ReportConfig" WHERE id=:id', {"id": rid})
 
 
-def _sheet_order(salesman: str):
-    """The order of the sheets in the workbook the team already uses; others follow by name, Unassigned last."""
-    usual = ["AARTI-BULK", "AMIT-BULK", "SAMIK-BULK", "RAGINI-BULK"]
-    return (salesman == NONE_LABEL, usual.index(salesman) if salesman in usual else len(usual), salesman.lower())
-
-
-def exposure(lines: list[dict], as_on: date) -> list[dict]:
-    by: dict[str, dict] = {}
-    for l in lines:
-        x = by.setdefault(l["customer"], {"customer": l["customer"], "due": 0.0, "notDue": 0.0})
-        x["due" if l["due"] and l["due"] <= as_on else "notDue"] += l["os"]
-    for x in by.values():
-        x["total"] = x["due"] + x["notDue"]
-    return sorted(by.values(), key=lambda x: (-x["total"], x["customer"]))
-
-
-# ---------- Excel ----------
-# column widths that differ from the template on a salesman's own sheet
-WIDTHS = {'AMIT-BULK': {'A': 49.85546875, 'C': 42.85546875}, 'SAMIK-BULK': {'A': 44.42578125, 'D': 7.7109375}, 'RAGINI-BULK': {'C': 42.85546875}}
-
-
-def _sheet_title(name: str, used: set) -> str:
-    base = re.sub(r"[\[\]:*?/\\]", " ", re.sub(r"[\s-]*BULK$", "", name, flags=re.I)).strip()[:28] or "Sheet"
-    title, n = base, 2
-    while title.lower() in used:
-        title, n = f"{base} {n}", n + 1
-    used.add(title.lower())
-    return title
-
-
-def _heading(salesman: str) -> str:
-    """The name in the top corner, written as the team writes it ("AARTI KATKE- BULK")."""
-    others = SALESMEN.get(salesman, ("", ()))[1]
-    return others[0] if others and "BULK" in others[0].upper() else salesman
-
-
-def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict]) -> bytes:
-    """Fills os_template.xlsx, which holds the look of the team's own workbook: one example of every kind of row."""
-    from openpyxl import load_workbook
-    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-
-    wb = load_workbook(TEMPLATE)
-    proto, expo_ws = wb["SALESMAN"], wb["EXPOSURE"]
-    looks = [[copy(proto.cell(r, c)._style) for c in range(1, 11)] for r in (3, 4, 5)]     # invoice, customer total, grand total
-    rules = [rule for rng in proto.conditional_formatting for rule in rng.rules]
-    total_expo = {x["customer"]: x["total"] / 1e7 for x in expo}
-    company_expo = sum(total_expo.values())
-
-    def put(ws, row, col, value, look=None):
-        if isinstance(value, str):
-            value = ILLEGAL_CHARACTERS_RE.sub("", value)
-        c = ws.cell(row=row, column=col)
-        c.value = value
-        if isinstance(value, str) and value.startswith("="):     # names from uploaded files are text, never formulas
-            c.data_type = "s"
-        if look is not None:
-            c._style = copy(look)
-
-    used: set = set()
-    for salesman, customers in by_salesman.items():
-        ws = wb.copy_worksheet(proto)
-        ws.title = _sheet_title(salesman, used)
-        for column, width in WIDTHS.get(salesman, {}).items():
-            ws.column_dimensions[column].width = width
-        put(ws, 1, 1, _heading(salesman))
-        put(ws, 1, 2, f"{company} OVER DUE OUTSTANDING AS ON ")
-        put(ws, 1, 10, as_on)
-        ws.delete_rows(3, 3)
-        r, grand_amount, grand_os = 3, 0.0, 0.0
-        for customer in sorted(customers, key=str.upper):
-            amount = os_total = 0.0
-            for inv in customers[customer]:
-                values = (customer, inv["invoiceDate"], inv["item"], inv["number"], inv["due"], inv["terms"], inv["days"],
-                          inv["amount"] or None, inv["os"], total_expo.get(customer, 0))
-                for col, value in enumerate(values, 1):
-                    put(ws, r, col, value, looks[0][col - 1])
-                amount += inv["amount"]
-                os_total += inv["os"]
-                r += 1
-            for col in range(1, 11):
-                put(ws, r, col, {1: f"{customer} Total", 8: amount, 9: os_total, 10: 0}.get(col), looks[1][col - 1])
-            r += 1
-            grand_amount, grand_os = grand_amount + amount, grand_os + os_total
-        for col in range(1, 11):
-            put(ws, r, col, {1: "Grand Total", 8: grand_amount, 9: grand_os, 10: company_expo}.get(col), looks[2][col - 1])
-        for rule in rules:                                       # overdue days above 10 are highlighted
-            ws.conditional_formatting.add(f"G3:G{r}", copy(rule))
-    wb.remove(proto)
-    wb.move_sheet(expo_ws, len(wb.sheetnames) - 1 - wb.sheetnames.index(expo_ws.title))
-
-    looks = [[copy(expo_ws.cell(r, c)._style) for c in range(1, 5)] for r in (4, 5)]
-    expo_ws.delete_rows(4, 2)
-    put(expo_ws, 1, 1, f"{company} EXPOSURE AS ON {as_on:%d/%m/%Y}")
-    r = 4
-    for x in expo:
-        for col, value in enumerate((x["customer"], x["due"] or None, x["notDue"] or None, x["total"]), 1):
-            put(expo_ws, r, col, value, looks[0][col - 1])
-        r += 1
-    for col, value in enumerate(("Grand Total", *(sum(x[k] for x in expo) for k in ("due", "notDue", "total"))), 1):
-        put(expo_ws, r, col, value, looks[1][col - 1])
-    wb.active = 0
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
-
-
-# ---------- API ----------
-def _collect(db):
-    as_on = upload_date(db)
-    lines = open_lines(db)
-    reviewers = assign(db, lines)
-    return as_on, lines, reviewers
-
-
-@router.get("/master-data/reports")
-def cards(db: Session = Depends(get_db), user=Depends(_require_user)):
-    """What the outstanding workbooks hold right now."""
-    _upload_admin(user)
-    as_on, lines, _reviewers = _collect(db)
-    by = overdue_by_salesman(lines, as_on)
-    expo = exposure(lines, as_on)
-    return {"as_on": as_on.isoformat(),
-            "all": {"salesmen": len(by), "overdue": sum(i["os"] for c in by.values() for v in c.values() for i in v)},
-            "exposure": {"customers": len(expo), "total": sum(x["total"] for x in expo)}}
-
-
-@router.get("/master-data/reports/baseline")
-def baseline(user=Depends(_require_user)):
-    """The Baseline sheet of the weighted delay workbook: a fixed reference, served as saved."""
-    _upload_admin(user)
-    if not BASELINE.exists():
-        raise HTTPException(404, "The baseline file is not on the server.")
-    return Response(BASELINE.read_bytes(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": 'attachment; filename="Weighted_Delay_Baseline.xlsx"'})
-
-
-@router.get("/master-data/reports/download")
-def download(report: str = Query("os", pattern="^(os|exposure)$"), reviewer: str = "",
-             db: Session = Depends(get_db), user=Depends(_require_user)):
-    _upload_admin(user)
-    as_on, lines, _reviewers = _collect(db)
-    company = str(_setting(db, "company_name", "") or "").strip()
-    company = (company if company and company != "Your Company" else "CHEMNINE LLP").upper()
-    by = overdue_by_salesman(lines, as_on, reviewer) if report == "os" else {}
-    if report == "os" and not by:
-        raise HTTPException(404, "Nothing is overdue for this choice.")
-    body = build_workbook(company, as_on, by, exposure(lines, as_on))
-    who = re.sub(r"[^A-Za-z0-9]+", "_", reviewer).strip("_").upper() or "ALL"
-    name = f"{who}_OS.xlsx" if report == "os" else "EXPOSURE.xlsx"
-    return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+@router.delete("/report-configs")
+def delete_report_config(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    rid = request.query_params.get("id")
+    if not rid:
+        raise HTTPException(400, "Missing id")
+    result = db.execute(text('DELETE FROM public."ReportConfig" WHERE id=:id AND "userId"=:uid'), {"id": rid, "uid": user["id"]})
+    if not result.rowcount:
+        raise HTTPException(404, "Report config not found")
+    db.commit()
+    return {"ok": True}
