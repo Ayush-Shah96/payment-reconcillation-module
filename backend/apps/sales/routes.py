@@ -1249,7 +1249,7 @@ def admin_offers(frm: Optional[date] = Query(None, alias="from"), to: Optional[d
         JOIN sales_roles sr ON sr.user_id=o.salesperson_id
         WHERE o.entry_date BETWEEN :a AND :b
         ORDER BY o.entry_date DESC, sr.display_name, c.name
-        LIMIT 5000'''), {"a": a, "b": b}).mappings().all()
+        LIMIT 100000'''), {"a": a, "b": b}).mappings().all()
     return {"from": a.isoformat(), "to": b.isoformat(), "rows": [offer_payload(x) for x in rows]}
 
 

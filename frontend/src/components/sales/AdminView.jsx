@@ -1,5 +1,5 @@
 'use client';
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from './Dialogs';
 import { LineChart } from './Scorecard';
@@ -32,7 +32,6 @@ export default function AdminView({ data, reload, onError, notify, tick = 0 }) {
 }
 
 /* ---------- Offered ---------- */
-const GROUPS = [['none', 'No subtotals'], ['sp', 'Salesperson'], ['date', 'Day'], ['product', 'Product'], ['customer', 'Customer'], ['status', 'Status']];
 const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const addDays = (s, n) => { const d = new Date(`${s}T00:00:00`); d.setDate(d.getDate() + n); return iso(d); };
 const n2 = (v, d = 2) => Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -67,7 +66,55 @@ const OFFER_COLS = [
   { key: 'freight', label: 'Freight', type: 'text', value: (r) => FREIGHT(r.freight) },
   { key: 'notes', label: 'Notes', type: 'text', value: (r) => r.notes },
 ];
-const ALL_KEYS = OFFER_COLS.map((c) => c.key);
+// How many rows the offers table draws at once. Totals, filters and Copy table always use every row.
+const PAGE = 500;
+const offerCount = (rs) => new Set(rs.map((r) => r.id)).size;
+// Monday to Saturday, the same working days the server uses for "a day" averages.
+function workingDays(a, b) {
+  let n = 0;
+  for (let d = a; d <= b; d = addDays(d, 1)) if (new Date(`${d}T00:00:00`).getDay() !== 0) n += 1;
+  return n;
+}
+
+// Tick as many as you like; nothing ticked means everything.
+function MultiPick({ label, all, options, picked, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
+    const key = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('mousedown', outside); document.removeEventListener('keydown', key); };
+  }, [open]);
+  const listed = options.filter((o) => o.toLowerCase().includes(q.trim().toLowerCase()));
+  const toggle = (o) => onChange(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o]);
+  return (
+    <div ref={box} className={`${labelCls} relative`}>{label}
+      <button type="button" aria-haspopup="dialog" aria-expanded={open} aria-label={`${label} filter`} onClick={() => { setQ(''); setOpen((v) => !v); }}
+        className={`${inputCls} mt-1 flex w-48 items-center justify-between gap-2 text-left normal-case ${picked.length ? '!border-[#1b4f99] !bg-[#EDF3FB]' : ''}`}>
+        <span className="truncate">{!picked.length ? all : picked.length === 1 ? picked[0] : `${picked.length} selected`}</span><span aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div role="dialog" aria-label={`Choose ${label.toLowerCase()}`} className="absolute left-0 top-full z-30 mt-1 w-64 rounded-[10px] border border-[#d5d9e3] bg-white p-2 text-xs font-medium normal-case tracking-normal text-[#374151] shadow-lg">
+          <input autoFocus type="search" className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label={`Search ${label.toLowerCase()}`} />
+          <div className="mt-1 max-h-56 overflow-auto">
+            {listed.map((o) => (
+              <label key={o} className="flex cursor-pointer items-center gap-2 px-1 py-1"><input type="checkbox" checked={picked.includes(o)} onChange={() => toggle(o)} /><span className="truncate" title={o}>{o}</span></label>
+            ))}
+            {!listed.length && <div className="px-1 py-2 text-[#848b98]">No matching value.</div>}
+          </div>
+          <div className="mt-1 flex justify-between border-t border-[#eef0f4] pt-1">
+            <button type="button" className="px-2 py-1 font-bold text-[#1b4f99] disabled:text-[#a7acb8]" disabled={!picked.length} onClick={() => onChange([])}>Clear</button>
+            <button type="button" className="rounded-md bg-[#00072d] px-3 py-1 font-bold text-white" onClick={() => setOpen(false)}>Done</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function AdminOffered({ data, tick, onError }) {
   const today = data.today;
@@ -75,64 +122,85 @@ function AdminOffered({ data, tick, onError }) {
   const [to, setTo] = useState(today);
   const [mode, setMode] = useState('all');         // all offers | sold only
   const [custQ, setCustQ] = useState('');
-  const [group, setGroup] = useState('none');
+  const [people, setPeople] = useState([]);        // ticked salespeople
+  const [products, setProducts] = useState([]);    // ticked products
   const [rows, setRows] = useState([]);
-  const [period, setPeriod] = useState('day');
-  const [byPerson, setByPerson] = useState(null);
+  const [span, setSpan] = useState({ from: today, to: today }); // the dates the server actually answered for
+  const [targets, setTargets] = useState({});
   const [hidden, setHidden] = useState(['date']);
   const [showCols, setShowCols] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => {
-    salesApi(`/admin/offers?from=${from}&to=${to}`).then((d) => setRows(d.rows)).catch((e) => onError(e.message));
+    let alive = true;                              // a slow answer for an older date range is ignored
+    salesApi(`/admin/offers?from=${from}&to=${to}`)
+      .then((d) => { if (alive) { setRows(d.rows); setSpan({ from: d.from || from, to: d.to || to }); } })
+      .catch((e) => onError(e.message));
+    return () => { alive = false; };
   }, [from, to, tick, onError]);
   useEffect(() => {
-    salesApi(`/admin/by-salesperson?period=${period}`).then(setByPerson).catch((e) => onError(e.message));
-  }, [period, tick, onError]);
+    salesApi('/targets').then((d) => setTargets(Object.fromEntries((d.rows || []).map((r) => [r.salesperson_id, r])))).catch((e) => onError(e.message));
+  }, [tick, onError]);
+  useEffect(() => { setLimit(PAGE); }, [from, to, mode, custQ, people, products]);
 
-  const flat = useMemo(() => flatten(rows).filter((r) => (mode === 'all' || r.status === 'Sold')
-    && (!custQ || r.customer.toLowerCase().includes(custQ.toLowerCase()))), [rows, mode, custQ]);
+  const all = useMemo(() => flatten(rows), [rows]);
+  const names = (list) => [...new Set(list.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const spOptions = useMemo(() => names([...data.people.map((p) => p.name), ...all.map((r) => r.sp), ...people]), [data.people, all, people]);
+  const productOptions = useMemo(() => names([...all.map((r) => r.product), ...products]), [all, products]);
+  const custOptions = useMemo(() => names(all.map((r) => r.customer)), [all]);
+  const flat = useMemo(() => all.filter((r) => (mode === 'all' || r.status === 'Sold')
+    && (!people.length || people.includes(r.sp))
+    && (!products.length || products.includes(r.product))
+    && (!custQ.trim() || r.customer.toLowerCase().includes(custQ.trim().toLowerCase()))), [all, mode, custQ, people, products]);
   const columns = useMemo(() => OFFER_COLS.filter((c) => (mode === 'all' || c.key !== 'status')), [mode]);
   const table = useColumnTable(flat, columns, { sort: { key: 'sp', dir: 'asc' } });
-  const bpCols = useMemo(() => [
-    { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
-    { key: 'daily_offer_target', label: 'Daily orders target', type: 'number', value: r => r.daily_offer_target },
-    { key: 'daily_sold_target', label: 'Daily sold target', type: 'number', value: r => r.daily_sold_target },
-    { key: 'offered', label: 'Offered', type: 'number', value: (r) => r.offered },
-    { key: 'sold', label: 'Sold', type: 'number', value: (r) => r.sold },
-    { key: 'pct', label: 'Sold %', type: 'number', value: (r) => (r.offered ? Math.round((100 * r.sold) / r.offered) : null) },
-    { key: 'opd', label: 'Offers a day', type: 'number', value: (r) => r.offered_per_day },
-    { key: 'spd', label: 'Sold a day', type: 'number', value: (r) => r.sold_per_day },
-    { key: 'value', label: 'Value (Cr)', type: 'number', value: (r) => r.value_crore },
-  ], []);
-  const bpTable = useColumnTable(byPerson?.rows || [], bpCols, { sort: { key: 'name', dir: 'asc' } });
   const shownCols = columns.filter((c) => !hidden.includes(c.key));
   const list = table.rows;
 
-  const offerCount = (rs) => new Set(rs.map((r) => r.id)).size;
   const soldRows = list.filter((r) => r.status === 'Sold');
   const totals = {
     offered: offerCount(list), sold: offerCount(soldRows), lines: soldRows.length,
     mt: soldRows.reduce((s, r) => s + (r.qty || 0), 0), value: soldRows.reduce((s, r) => s + r.value, 0),
   };
-  const days = Math.max(1, Math.round((new Date(`${to}T00:00:00`) - new Date(`${from}T00:00:00`)) / 86400000) + 1);
+  const days = Math.max(1, workingDays(span.from, span.to));
   const quiet = from === to ? data.people.filter((p) => !rows.some((r) => r.salesperson_id === p.id)) : [];
 
-  const keyOf = (r) => ({ sp: r.sp, date: r.date, product: r.product || '—', customer: r.customer, status: r.status }[group]);
-  const blocks = useMemo(() => {
-    if (group === 'none') return [{ key: null, items: list }];
-    const m = new Map();
-    for (const r of list) { const k = keyOf(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
-    return [...m.entries()].map(([key, items]) => ({ key, items }));
-  }, [list, group]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "By salesperson" is worked out from exactly the rows the offers table shows, so every filter applies to both.
+  const narrowed = !!(custQ.trim() || products.length || table.active.length);
+  const bpRows = data.people.filter((p) => !people.length || people.includes(p.name)).map((p) => {
+    const mine = list.filter((r) => r.spId === p.id);
+    const sold = mine.filter((r) => r.status === 'Sold');
+    const o = offerCount(mine), sl = offerCount(sold);
+    return { id: p.id, name: p.name, offered: o, sold: sl, pct: o ? Math.round((100 * sl) / o) : null,
+      daily_offer_target: targets[p.id]?.daily_offer_target ?? null, daily_sold_target: targets[p.id]?.daily_sold_target ?? null,
+      offered_per_day: Math.round((100 * o) / days) / 100, sold_per_day: Math.round((100 * sl) / days) / 100,
+      mt: sold.reduce((s, r) => s + (r.qty || 0), 0), value: sold.reduce((s, r) => s + r.value, 0) };
+  }).filter((p) => !narrowed || p.offered > 0);
+
+  const bpAll = [
+    { key: 'name', label: 'Salesperson', type: 'text', value: (r) => r.name },
+    { key: 'daily_offer_target', label: 'Daily orders target', type: 'number', value: (r) => r.daily_offer_target },
+    { key: 'daily_sold_target', label: 'Daily sold target', type: 'number', value: (r) => r.daily_sold_target },
+    { key: 'offered', label: 'Offered', type: 'number', value: (r) => r.offered },
+    { key: 'sold', label: 'Sold', type: 'number', value: (r) => r.sold },
+    { key: 'pct', label: 'Sold %', type: 'number', value: (r) => r.pct, show: (r) => (r.pct == null ? '–' : `${r.pct}%`) },
+    { key: 'opd', label: 'Offers a day', type: 'number', value: (r) => r.offered_per_day },
+    { key: 'spd', label: 'Sold a day', type: 'number', value: (r) => r.sold_per_day },
+    { key: 'mt', label: 'Volume (MT)', type: 'number', value: (r) => r.mt, show: (r) => n2(r.mt, 1) },
+    { key: 'value', label: 'Value (₹ Cr)', type: 'number', value: (r) => r.value, show: (r) => n2(r.value) },
+  ];
+  // "Sold only" drops the offers that were not sold, so the offered figures would only repeat the sold ones.
+  const bpCols = mode === 'all' ? bpAll : bpAll.filter((c) => !['offered', 'pct', 'opd'].includes(c.key));
+  const bpTable = useColumnTable(bpRows, bpCols, { sort: { key: 'name', dir: 'asc' } });
 
   const sumCells = (rs, label, cls) => {
     const sold = rs.filter((r) => r.status === 'Sold');
     const first = shownCols.findIndex((c) => c.key === 'qty' || c.key === 'value');
-    const span = first < 0 ? shownCols.length : Math.max(1, first);
+    const width = first < 0 ? shownCols.length : Math.max(1, first);
     return (
       <tr className={`${cls} text-center font-semibold text-white`}>
-        <td colSpan={span} className="px-3 py-1.5">{label}: {mode === 'all' ? `${offerCount(rs)} offered, ` : ''}{offerCount(sold)} sold</td>
-        {shownCols.slice(span).map((c) => <td key={c.key} className="px-3 py-1.5">{c.key === 'qty' ? `${n2(sold.reduce((s, r) => s + (r.qty || 0), 0), 1)} MT` : c.key === 'value' ? `₹${n2(sold.reduce((s, r) => s + r.value, 0))} Cr` : ''}</td>)}
+        <td colSpan={width} className="px-3 py-1.5">{label}: {mode === 'all' ? `${offerCount(rs)} offered, ` : ''}{offerCount(sold)} sold</td>
+        {shownCols.slice(width).map((c) => <td key={c.key} className="px-3 py-1.5">{c.key === 'qty' ? `${n2(sold.reduce((s, r) => s + (r.qty || 0), 0), 1)} MT` : c.key === 'value' ? `₹${n2(sold.reduce((s, r) => s + r.value, 0))} Cr` : ''}</td>)}
       </tr>
     );
   };
@@ -159,11 +227,20 @@ function AdminOffered({ data, tick, onError }) {
     const body = list.map((r) => shownCols.map((c) => { const v = c.value(r); return v == null ? '' : v; }));
     navigator.clipboard?.writeText([head, ...body].map((x) => x.join('\t')).join('\n'));
   }
-  const preset = (a, b) => { setFrom(a); setTo(b); };
   const monthStart = `${today.slice(0, 7)}-01`;
-  const fyStart = Number(today.slice(5, 7)) >= 4 ? `${today.slice(0, 4)}-04-01` : `${Number(today.slice(0, 4)) - 1}-04-01`;
+  const month = Number(today.slice(5, 7)), year = Number(today.slice(0, 4));
+  const quarterStart = `${year}-${String(month - ((month - 1) % 3)).padStart(2, '0')}-01`;
+  const fyStart = `${month >= 4 ? year : year - 1}-04-01`;
+  const weekStart = addDays(today, -((new Date(`${today}T00:00:00`).getDay() + 6) % 7));
+  const yesterday = addDays(today, -1);
+  const presets = [['Today', today, today], ['Yesterday', yesterday, yesterday], ['This week', weekStart, today], ['Last 7 days', addDays(today, -6), today],
+    ['This month', monthStart, today], ['This quarter', quarterStart, today], ['This year', fyStart, today],
+    ...(data.rules?.history_start ? [['Since start', data.rules.history_start, today]] : [])];
   const range = from === to ? shortDate(from) + (from === today ? ' (today)' : '') : `${shortDate(from)} – ${shortDate(to)}`;
-  const chip = 'rounded-full border border-[#e4e9f1] bg-white px-3 py-1 text-xs font-semibold text-[#4c5a71] hover:bg-[#f8f9fb]';
+  const filtered = from !== today || to !== today || mode !== 'all' || narrowed || people.length > 0;
+  const clearAll = () => { setFrom(today); setTo(today); setMode('all'); setCustQ(''); setPeople([]); setProducts([]); table.clear(); bpTable.clear(); };
+  const chip = (on) => `rounded-full border px-3 py-1 text-xs font-semibold ${on ? 'border-[#1b2943] bg-[#1b2943] text-white' : 'border-[#e4e9f1] bg-white text-[#4c5a71] hover:bg-[#f8f9fb]'}`;
+  const head = 'bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]';
 
   return (
     <div className="space-y-4">
@@ -180,32 +257,31 @@ function AdminOffered({ data, tick, onError }) {
         {from === to && <Stat label="No offers yet" value={quiet.length ? quiet.map((p) => p.name).join(', ') : 'Everyone has'} small />}
       </div>
 
-      <div className="rounded-[14px] border border-[#e4e9f1] bg-white">
-        <div className="flex flex-wrap items-end gap-3 border-b border-[#e4e9f1] p-4">
+      <div className="rounded-[14px] border border-[#e4e9f1] bg-white p-4" role="group" aria-label="Filters for both tables">
+        <div className="flex flex-wrap items-end gap-3">
           <div className={labelCls}>Show
-            <span className="mt-1 inline-flex overflow-hidden rounded-[10px] border border-[#e4e9f1]">
+            <span className="mt-1 flex overflow-hidden rounded-[10px] border border-[#e4e9f1]">
               {[['all', 'All offers'], ['sold', 'Sold only']].map(([k, l]) => (
-                <button key={k} type="button" aria-pressed={mode === k} onClick={() => { setMode(k); if (k === 'sold' && group === 'status') setGroup('none'); }}
+                <button key={k} type="button" aria-pressed={mode === k} onClick={() => { setMode(k); if (k === 'sold') table.setFilter('status', null); }}
                   className={`px-3 py-2 text-xs font-semibold ${mode === k ? 'bg-[#1b2943] text-white' : 'bg-white text-[#4c5a71]'}`}>{l}</button>
               ))}
             </span>
           </div>
-          <label className={labelCls}>From<input type="date" className={inputCls} value={from} max={today} onChange={(e) => { setFrom(e.target.value); if (to < e.target.value) setTo(e.target.value); }} /></label>
-          <label className={labelCls}>To<input type="date" className={inputCls} value={to} max={today} onChange={(e) => { setTo(e.target.value); if (from > e.target.value) setFrom(e.target.value); }} /></label>
-          <div className="mb-1 flex flex-wrap gap-1.5">
-            <button className={chip} onClick={() => preset(today, today)}>Today</button>
-            <button className={chip} onClick={() => preset(addDays(today, -1), addDays(today, -1))}>Yesterday</button>
-            <button className={chip} onClick={() => preset(addDays(today, -6), today)}>Last 7 days</button>
-            <button className={chip} onClick={() => preset(monthStart, today)}>This month</button>
-            <button className={chip} onClick={() => preset(fyStart, today)}>This year</button>
-          </div>
-          <label className={labelCls}>Customer<input className={inputCls} value={custQ} onChange={(e) => setCustQ(e.target.value)} placeholder="Type to filter" /></label>
-          <label className={labelCls}>Subtotals by
-            <select className={inputCls} value={group} onChange={(e) => setGroup(e.target.value)}>
-              {GROUPS.filter(([k]) => mode === 'all' || k !== 'status').map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-            </select>
-          </label>
+          <label className={labelCls}>From<input type="date" className={inputCls} value={from} max={today} onChange={(e) => { if (!e.target.value) return; setFrom(e.target.value); if (to < e.target.value) setTo(e.target.value); }} /></label>
+          <label className={labelCls}>To<input type="date" className={inputCls} value={to} max={today} onChange={(e) => { if (!e.target.value) return; setTo(e.target.value); if (from > e.target.value) setFrom(e.target.value); }} /></label>
+          <MultiPick label="Salesperson" all="All salespeople" options={spOptions} picked={people} onChange={setPeople} />
+          <MultiPick label="Product" all="All products" options={productOptions} picked={products} onChange={setProducts} />
+          <label className={labelCls}>Customer<input className={inputCls} list="admin-offer-customers" value={custQ} onChange={(e) => setCustQ(e.target.value)} placeholder="Type to filter" />
+            <datalist id="admin-offer-customers">{custOptions.map((c) => <option key={c} value={c} />)}</datalist></label>
         </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {presets.map(([l, a, b]) => <button key={l} type="button" aria-pressed={from === a && to === b} className={chip(from === a && to === b)} onClick={() => { setFrom(a); setTo(b); }}>{l}</button>)}
+          <span className="flex-1" />
+          <button type="button" className={btnGhost} disabled={!filtered} onClick={clearAll}>Clear all filters</button>
+        </div>
+      </div>
+
+      <div className="rounded-[14px] border border-[#e4e9f1] bg-white">
         <div className="flex flex-wrap items-center gap-2 px-4 py-2">
           <ActiveFilters table={table} />
           <span className="flex-1" />
@@ -221,21 +297,19 @@ function AdminOffered({ data, tick, onError }) {
             <button className="text-xs font-semibold text-[#2448b6]" onClick={() => setHidden([])}>Show all</button>
           </div>
         )}
-        <div className="overflow-x-auto">
+        {/* Fixed height: extra rows scroll in here instead of pushing "By salesperson" down the page. */}
+        <div className="h-[420px] overflow-auto border-y border-[#e4e9f1]" data-testid="offers-scroll">
           <table className="w-full min-w-[900px] text-left text-sm">
-            <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
+            <thead className={`sticky top-0 z-10 ${head}`}>
               <tr>{shownCols.map((c) => <ColumnHeader key={c.key} table={table} column={c.key} />)}</tr>
+              {list.length > 0 && sumCells(list, 'Total', 'bg-[#1e3a8a] text-sm normal-case tracking-normal')}
             </thead>
             <tbody>
-              {list.length > 0 && sumCells(list, 'Total', 'bg-[#1e3a8a]')}
-              {blocks.map((g, i) => (
-                <Fragment key={g.key ?? i}>
-                  {g.key !== null && sumCells(g.items, String(g.key), 'bg-[#315bd6]')}
-                  {g.items.map((r) => (
-                    <tr key={r.key} className="border-t border-[#f0f2f6]">{shownCols.map((c) => cell(r, c.key))}</tr>
-                  ))}
-                </Fragment>
+              {list.slice(0, limit).map((r) => (
+                <tr key={r.key} className="border-t border-[#f0f2f6]">{shownCols.map((c) => cell(r, c.key))}</tr>
               ))}
+              {list.length > limit && <tr className="border-t border-[#f0f2f6]"><td colSpan={shownCols.length} className="px-4 py-3 text-center">
+                <button type="button" className={btnGhost} onClick={() => setLimit((n) => n + PAGE)}>Show more ({(list.length - limit).toLocaleString('en-IN')} rows left)</button></td></tr>}
               {!list.length && <tr><td colSpan={shownCols.length} className="px-4 py-8 text-center text-[#77839a]">No {mode === 'all' ? 'offers' : 'sales'} for these filters.</td></tr>}
             </tbody>
           </table>
@@ -244,34 +318,26 @@ function AdminOffered({ data, tick, onError }) {
       </div>
 
       <div className="rounded-[14px] border border-[#e4e9f1] bg-white p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold text-[#1b2943]">By salesperson</h3>
-          <span className="inline-flex overflow-hidden rounded-[10px] border border-[#e4e9f1]">
-            {[['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year'], ['all', 'Since start']].map(([k, l]) => (
-              <button key={k} type="button" aria-pressed={period === k} onClick={() => setPeriod(k)}
-                className={`px-3 py-1.5 text-xs font-semibold ${period === k ? 'bg-[#1b2943] text-white' : 'bg-white text-[#4c5a71]'}`}>{l}</button>
-            ))}
-          </span>
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-semibold text-[#1b2943]">By salesperson · {range}</h3>
+          <span className="text-xs text-[#77839a]">Follows the filters above · {days} working {days === 1 ? 'day' : 'days'}</span>
         </div>
-        {byPerson && (
-          <>
-          <ActiveFilters table={bpTable} />
-          <table className="w-full text-sm">
-            <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]"><tr>{bpCols.map((c) => <ColumnHeader key={c.key} table={bpTable} column={c.key} className="!text-center" />)}</tr></thead>
+        <ActiveFilters table={bpTable} />
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] text-sm">
+            <thead className={head}><tr>{bpCols.map((c) => <ColumnHeader key={c.key} table={bpTable} column={c.key} className="!text-center" />)}</tr></thead>
             <tbody className="divide-y divide-[#f0f2f6]">
               {bpTable.rows.map((r) => (
-                <tr key={r.id}><td className="py-1.5 font-medium">{r.name}</td><td className="text-center">{r.offered}</td><td className="text-center">{r.sold}</td>
-                  <td className="text-center">{r.offered ? `${Math.round((100 * r.sold) / r.offered)}%` : '–'}</td><td className="text-center">{r.offered_per_day}</td><td className="text-center">{r.sold_per_day}</td><td className="text-center">{r.value_crore.toFixed(2)} Cr</td></tr>
+                <tr key={r.id}>{bpCols.map((c) => <td key={c.key} className={c.key === 'name' ? 'py-1.5 font-medium' : 'text-center tabular-nums'}>{c.show ? c.show(r) : c.value(r) ?? '–'}</td>)}</tr>
               ))}
+              {!bpTable.rows.length && <tr><td colSpan={bpCols.length} className="px-4 py-6 text-center text-[#77839a]">No salesperson matches these filters.</td></tr>}
             </tbody>
           </table>
-          </>
-        )}
+        </div>
       </div>
     </div>
   );
 }
-
 
 /* ---------- Targets (the super admin picks quantity or value per salesperson) ---------- */
 function AdminTargets({ data, tick, onError, notify }) {
@@ -767,4 +833,3 @@ function UploadList({ onClose, onApplied, onError, autoMaster = false }) {
     </Modal>
   );
 }
-
