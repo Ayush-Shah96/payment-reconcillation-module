@@ -96,6 +96,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [yCrossed, setYCrossed] = useState({});
   const [yEdit, setYEdit] = useState(null);             // { id, lines }: a previous-day entry being changed
   const [yBusy, setYBusy] = useState('');
+  const [openRow, setOpenRow] = useState('');           // the one customer expanded in the Offers Panel
   const searchRef = useRef(null);
   const [focusedCust, setFocusedCust] = useState(null);  // keyboard: highlighted customer id
   const [customerLocked, setCustomerLocked] = useState(false); // Enter locks a company before its actions are navigated
@@ -473,52 +474,49 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2"><path d="M1 1l12 12M13 1L1 13"/></svg>
               </button>
             </div>
-            <aside className="shrink-0 border-b border-[#e4e9f1] p-3" aria-label="Offered today">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered today</h3>
-                <span className="rounded-full bg-[#315bd6] px-2 py-0.5 text-xs font-bold text-white">{todayOffers.length}</span>
-              </div>
+            <aside className="flex max-h-[45%] shrink-0 flex-col border-b border-[#e4e9f1]" aria-label="Offered today">
+              <PanelHead title="Offered today" count={todayOffers.length} tone="bg-[#315bd6]" />
               {todayOffers.length ? (
-                <ol className="max-h-[36vh] list-inside list-decimal space-y-1 overflow-auto text-[12px] text-[#1b2943]">
-                  {todayOffers.map((o) => (
-                    <li key={o.id}><button className="text-left hover:underline" onClick={() => jumpTo(o.customer_id)}>{o.customer}</button>
-                      {o.sold && <span className="ml-1 rounded bg-[#e3f5ec] px-1 text-[10px] font-semibold text-[#1f8a5b]">SOLD</span>}</li>
-                  ))}
-                </ol>
-              ) : <p className="text-[12px] text-[#77839a]">No offers yet today.</p>}
-            </aside>
-            <aside className="flex min-h-0 flex-1 flex-col p-3" aria-label="Offered yesterday">
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <h3 className="text-[12px] font-semibold text-[#1b2943]">Offered {yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}</h3>
-                <span className="rounded-full bg-[#e8a33d] px-2 py-0.5 text-xs font-bold text-white" title="Not sold yet">{yPending.length}</span>
-              </div>
-              <p className="mb-2 text-[10px] text-[#77839a]">Press Sold or Edit to change it. ✕ crosses out.</p>
-              {yday.rows.length ? (
-                <ul className="min-h-0 flex-1 space-y-1.5 overflow-auto text-[12px]">
-                  {yday.rows.map((r) => {
-                    const busy = yBusy === r.customer_id;
-                    const crossed = !r.sold && isCrossed(r);
+                <ul className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+                  {todayOffers.map((o) => {
+                    const c = data.customers.find((x) => x.id === o.customer_id);
+                    const key = `today:${o.customer_id}`;
+                    const busy = busyId === o.customer_id;
                     return (
-                      <li key={r.customer_id}>
-                        <button className={`block w-full truncate text-left hover:underline ${crossed ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`} onClick={() => jumpTo(r.customer_id)} title={r.customer}>{r.customer}</button>
-                        <div className="flex items-center gap-1">
-                          {r.sold && <span className="rounded bg-[#e3f5ec] px-1 text-[10px] font-semibold text-[#1f8a5b]">SOLD</span>}
-                          {!r.sold && (r.sold_later || offerOf[r.customer_id]?.sold) && <span className="text-[10px] text-[#1f8a5b]">sold since</span>}
-                          <span className="flex-1" />
-                          <button disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : [emptyLine()] })}
-                            className="rounded border border-[#e4e9f1] px-1.5 text-[11px] text-[#315bd6] hover:bg-[#f4f7ff]"
-                            aria-label={`${r.sold ? 'Edit sale of' : 'Mark sold'} ${r.customer}`}>{r.sold ? 'Edit' : 'Sold'}</button>
-                          {r.sold && <button disabled={busy} onClick={() => { if (window.confirm(`Mark ${shortName(r.customer)} as not sold on ${shortDate(yday.date)}?`)) savePrevious(r, []); }}
-                            className="rounded border border-[#e4e9f1] px-1.5 text-[11px] text-[#4c5a71] hover:bg-[#f1f2f5]" aria-label={`Not sold ${r.customer}`}>Not sold</button>}
-                          <button disabled={busy} onClick={() => removePrevious(r)} className="rounded px-1 text-[11px] text-[#c0392b] underline" aria-label={`Remove offer ${r.customer}`}>Remove</button>
-                          {!r.sold && <button onClick={() => toggleCross(r)} className="shrink-0 rounded px-1.5 text-xs text-[#77839a] hover:bg-[#f1f2f5]"
-                            aria-label={`${crossed ? 'Bring back' : 'Cross out'} ${r.customer}`} title={crossed ? 'Bring back' : 'Cross out'}>{crossed ? '↺' : '✕'}</button>}
-                        </div>
-                      </li>
+                      <PanelRow key={o.id} name={o.customer} sold={o.sold} lines={o.lines} open={openRow === key}
+                        onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(o.customer_id); }}>
+                        {c && <PanelButton primary disabled={busy} onClick={() => openSold(c)} label={`${o.sold ? 'Edit sale' : 'Add sale'} for ${o.customer} today`}>{o.sold ? 'Edit sale' : 'Add sale'}</PanelButton>}
+                        {c && (o.events || []).length > 0 && !o.sold && <PanelButton danger disabled={busy} onClick={() => setWithdrawFor({ id: c.id, eventId: null })} label={`Withdraw today's offer to ${o.customer}`}>Withdraw</PanelButton>}
+                        {c && !(o.events || []).length && <PanelButton danger disabled={busy} onClick={() => toggleOffered(c, false)} label={`Remove today's offer to ${o.customer}`}>Remove</PanelButton>}
+                      </PanelRow>
                     );
                   })}
                 </ul>
-              ) : <p className="text-[12px] text-[#77839a]">No offers on an earlier day.</p>}
+              ) : <p className="px-3 pb-3 text-[12px] text-[#77839a]">No offers yet today.</p>}
+            </aside>
+            <aside className="flex min-h-0 flex-1 flex-col" aria-label="Offered yesterday">
+              <PanelHead title={`Offered ${yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}`} count={yPending.length} tone="bg-[#e8a33d]" hint="Not sold yet" />
+              {yday.rows.length ? (
+                <ul className="min-h-0 flex-1 overflow-auto px-2 pb-20">
+                  {yday.rows.map((r) => {
+                    const key = `before:${r.customer_id}`;
+                    const busy = yBusy === r.customer_id;
+                    const crossed = !r.sold && isCrossed(r);
+                    return (
+                      <PanelRow key={r.customer_id} name={r.customer} sold={r.sold} lines={r.lines} crossed={crossed} open={openRow === key}
+                        soldSince={!r.sold && (r.sold_later || !!offerOf[r.customer_id]?.sold)}
+                        onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(r.customer_id); }}>
+                        <PanelButton primary disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : [emptyLine()] })}
+                          label={`${r.sold ? 'Edit sale' : 'Add sale'} for ${r.customer}`}>{r.sold ? 'Edit sale' : 'Add sale'}</PanelButton>
+                        {r.sold && <PanelButton disabled={busy} label={`Not sold ${r.customer}`}
+                          onClick={() => { if (window.confirm(`Mark ${shortName(r.customer)} as not sold on ${shortDate(yday.date)}?`)) savePrevious(r, []); }}>Not sold</PanelButton>}
+                        {!r.sold && <PanelButton onClick={() => toggleCross(r)} label={`${crossed ? 'Bring back' : 'Cross out'} ${r.customer}`}>{crossed ? 'Bring back' : 'Cross out'}</PanelButton>}
+                        <PanelButton danger disabled={busy} onClick={() => removePrevious(r)} label={`Remove offer ${r.customer}`}>Remove</PanelButton>
+                      </PanelRow>
+                    );
+                  })}
+                </ul>
+              ) : <p className="px-3 text-[12px] text-[#77839a]">No offers on an earlier day.</p>}
             </aside>
           </div>
         </div>
@@ -564,6 +562,42 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     </div>
     </div>
   );
+}
+
+function PanelHead({ title, count, tone, hint }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between px-3 py-2.5">
+      <h3 className="text-[12px] font-semibold text-[#1b2943]">{title}</h3>
+      <span className={`rounded-full px-2 py-0.5 text-xs font-bold text-white ${tone}`} title={hint}>{count}</span>
+    </div>
+  );
+}
+
+/* A customer in the Offers Panel: just the name until it is expanded, then the sale and its actions. */
+function PanelRow({ name, sold, soldSince, crossed, lines, open, onToggle, children }) {
+  return (
+    <li className={`rounded-lg ${open ? 'my-1 border border-[#d9e2f5] bg-[#f6f9ff]' : 'border border-transparent hover:bg-[#f4f6fa]'}`}>
+      <button type="button" aria-expanded={open} onClick={onToggle} title={name} className="flex w-full items-center gap-1.5 px-1.5 py-1.5 text-left">
+        <svg className={`h-3 w-3 shrink-0 text-[#9aa5b5] transition-transform ${open ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" /></svg>
+        <span className={`min-w-0 flex-1 text-[12px] leading-4 ${open ? 'font-semibold' : 'truncate'} ${crossed ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`}>{name}</span>
+        {sold && <span className="shrink-0 rounded-full bg-[#e3f5ec] px-1.5 text-[10px] font-semibold leading-4 text-[#1f8a5b]">Sold</span>}
+        {soldSince && <span className="shrink-0 text-[10px] text-[#1f8a5b]">sold since</span>}
+      </button>
+      {open && (
+        <div className="px-2 pb-2 pl-6">
+          {sold && (lines || []).map((l, i) => (
+            <div key={i} className="mb-1 text-[11px] leading-4 text-[#4c5a71]">{[l.product || 'Product not filled', l.qty ? `${l.qty} MT` : '', l.rate ? `₹${l.rate}/kg` : ''].filter(Boolean).join(' · ')}</div>
+          ))}
+          <div className="flex flex-wrap gap-1.5 pt-0.5">{children}</div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function PanelButton({ primary, danger, label, children, ...rest }) {
+  const tone = primary ? 'bg-[#315bd6] text-white hover:bg-[#2748ad]' : danger ? 'ml-auto text-[#c0392b] hover:bg-[#fdecea]' : 'border border-[#d5d9e2] bg-white text-[#4c5a71] hover:bg-[#f1f2f5]';
+  return <button type="button" aria-label={label} className={`rounded-md px-2 py-1 text-[11px] font-semibold disabled:opacity-50 ${tone}`} {...rest}>{children}</button>;
 }
 
 function toEditable(l) {
