@@ -42,17 +42,6 @@ export function CustomerDetailModal({ customer, onClose, onRefresh }) {
         setMarkingPaid(null);
         onRefresh();
     }
-    async function handleSnooze(days) {
-        const until = new Date();
-        until.setDate(until.getDate() + days);
-        await fetch(`/api/customers/${customer.id}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ isSnoozed: true, snoozedUntil: until.toISOString() }),
-        });
-        onRefresh();
-        onClose();
-    }
     function openWhatsApp() {
         const phone = customer.phone?.replace(/[^0-9]/g, '') || '';
         if (!phone) {
@@ -79,7 +68,6 @@ export function CustomerDetailModal({ customer, onClose, onRefresh }) {
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="font-semibold text-gray-900 text-[16px] truncate">{customer.name}</h2>
               {customer.maxDaysOverdue > 90 && (<span className="px-2 py-0.5 text-[10px] font-bold rounded bg-red-100 text-red-700 border border-red-200">CRITICAL</span>)}
-              {customer.isSnoozed && (<span className="px-2 py-0.5 text-[10px] font-medium rounded bg-gray-100 text-gray-500 border border-gray-200">Snoozed</span>)}
             </div>
             <div className="flex gap-2 mt-1 text-[12px] text-gray-500 flex-wrap items-center">
               {getCustomerEmails(customer).map((em) => (<button key={em} onClick={() => copyText(em, 'Email')} title="Copy email" className="flex items-center gap-1 hover:text-[#1b4f99] hover:underline group">
@@ -168,17 +156,6 @@ export function CustomerDetailModal({ customer, onClose, onRefresh }) {
                 </div>
               </div>
 
-              {/* Quick snooze */}
-              <div className="border border-gray-200 rounded-lg overflow-hidden">
-                <div className="bg-gray-50 px-4 py-2 border-b border-gray-200">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Snooze Customer</p>
-                </div>
-                <div className="px-4 py-3 flex gap-2 flex-wrap">
-                  {[3, 7, 14, 30].map((d) => (<button key={d} onClick={() => handleSnooze(d)} className="px-3 py-1.5 text-[12px] border border-gray-300 rounded-lg hover:bg-gray-50 text-gray-600">
-                      {d} days
-                    </button>))}
-                </div>
-              </div>
             </div>)}
 
           {tab === 'invoices' && (<div className="p-4">

@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSession } from 'next-auth/react';
 import { useDebounce } from '@/lib/useDebounce';
-import { formatCurrency, agingBadgeColor, formatDate, getCustomerEmails, getCustomerCcEmails, todayISO } from '@/lib/utils';
+import { formatCurrency, agingBadgeColor, formatDate, getCustomerEmails, getCustomerCcEmails } from '@/lib/utils';
 import { EmailModal } from '@/components/dashboard/EmailModal';
 import { WhatsAppModal } from '@/components/dashboard/WhatsAppModal';
 import { CommitmentModal } from '@/components/dashboard/CommitmentModal';
@@ -84,13 +84,11 @@ export default function DashboardPage() {
     const [dueTill, setDueTill] = useState(saved.dueTill || '');
     const [invSortKey, setInvSortKey] = useState('daysOverdue');
     const [invSortDir, setInvSortDir] = useState('desc');
-    const [showSnoozed, setShowSnoozed] = useState(saved.showSnoozed === 'true');
     const [appliedAging, setAppliedAging] = useState(saved.aging || '');
     const [appliedStatusFilter, setAppliedStatusFilter] = useState(saved.statusFilter || '');
     const [appliedAmtMin, setAppliedAmtMin] = useState(saved.amtMin || '');
     const [appliedAmtMax, setAppliedAmtMax] = useState(saved.amtMax || '');
     const [appliedDueTill, setAppliedDueTill] = useState(saved.dueTill || '');
-    const [appliedShowSnoozed, setAppliedShowSnoozed] = useState(saved.showSnoozed === 'true');
     // New comprehensive filters
     const [odMin, setOdMin] = useState(saved.odMin || '');
     const [odMax, setOdMax] = useState(saved.odMax || '');
@@ -122,7 +120,6 @@ export default function DashboardPage() {
         setAmtMin('');
         setAmtMax('');
         setDueTill('');
-        setShowSnoozed(false);
         setOdMin('');
         setOdMax('');
         setInvDateFrom('');
@@ -139,7 +136,6 @@ export default function DashboardPage() {
         setAppliedAmtMin('');
         setAppliedAmtMax('');
         setAppliedDueTill('');
-        setAppliedShowSnoozed(false);
         setAppliedOdMin('');
         setAppliedOdMax('');
         setAppliedInvDateFrom('');
@@ -169,7 +165,6 @@ export default function DashboardPage() {
         setAppliedAmtMin(amtMin);
         setAppliedAmtMax(amtMax);
         setAppliedDueTill(dueTill);
-        setAppliedShowSnoozed(showSnoozed);
         setAppliedOdMin(odMin);
         setAppliedOdMax(odMax);
         setAppliedInvDateFrom(invDateFrom);
@@ -190,7 +185,6 @@ export default function DashboardPage() {
         setAmtMin(appliedAmtMin);
         setAmtMax(appliedAmtMax);
         setDueTill(appliedDueTill);
-        setShowSnoozed(appliedShowSnoozed);
         setOdMin(appliedOdMin);
         setOdMax(appliedOdMax);
         setInvDateFrom(appliedInvDateFrom);
@@ -205,7 +199,7 @@ export default function DashboardPage() {
         setSalesmanIds(appliedSalesmanIds);
         setSrepId(appliedSrepId);
     }
-    const isFilterDirty = aging !== appliedAging || statusFilter !== appliedStatusFilter || amtMin !== appliedAmtMin || amtMax !== appliedAmtMax || dueTill !== appliedDueTill || showSnoozed !== appliedShowSnoozed || odMin !== appliedOdMin || odMax !== appliedOdMax || invDateFrom !== appliedInvDateFrom || invDateTo !== appliedInvDateTo || dueDateFrom !== appliedDueDateFrom || invAmtMin !== appliedInvAmtMin || invAmtMax !== appliedInvAmtMax || invNum !== appliedInvNum || payStatus !== appliedPayStatus || customerEmail !== appliedCustomerEmail || customerPhone !== appliedCustomerPhone || JSON.stringify(salesmanIds) !== JSON.stringify(appliedSalesmanIds) || srepId !== appliedSrepId;
+    const isFilterDirty = aging !== appliedAging || statusFilter !== appliedStatusFilter || amtMin !== appliedAmtMin || amtMax !== appliedAmtMax || dueTill !== appliedDueTill || odMin !== appliedOdMin || odMax !== appliedOdMax || invDateFrom !== appliedInvDateFrom || invDateTo !== appliedInvDateTo || dueDateFrom !== appliedDueDateFrom || invAmtMin !== appliedInvAmtMin || invAmtMax !== appliedInvAmtMax || invNum !== appliedInvNum || payStatus !== appliedPayStatus || customerEmail !== appliedCustomerEmail || customerPhone !== appliedCustomerPhone || JSON.stringify(salesmanIds) !== JSON.stringify(appliedSalesmanIds) || srepId !== appliedSrepId;
     const [staffList, setStaffList] = useState([]);
     const [salesmanOptions, setSalesmanOptions] = useState([]);
     const { data: sessionData } = useSession();
@@ -215,9 +209,6 @@ export default function DashboardPage() {
     const [commitmentModal, setCommitmentModal] = useState(null);
     const [detailModal, setDetailModal] = useState(null);
     const [noteModal, setNoteModal] = useState(null);
-    const [snoozeMenu, setSnoozeMenu] = useState(null);
-    const [snoozeCustomDate, setSnoozeCustomDate] = useState('');
-    const snoozeRef = useRef(null);
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [starredCustomerIds, setStarredCustomerIds] = useState(() => typeof window !== 'undefined' ? getSavedStarredCustomers() : new Set());
     const [showStarredOnly, setShowStarredOnly] = useState(false);
@@ -233,10 +224,10 @@ export default function DashboardPage() {
     // Persist filters to localStorage
     useEffect(() => {
         try {
-            localStorage.setItem('dash_filters', JSON.stringify({ search, aging: appliedAging, statusFilter: appliedStatusFilter, sortKey, sortDir, view, amtMin: appliedAmtMin, amtMax: appliedAmtMax, dueTill: appliedDueTill, showSnoozed: appliedShowSnoozed ? 'true' : '', odMin: appliedOdMin, odMax: appliedOdMax, invDateFrom: appliedInvDateFrom, invDateTo: appliedInvDateTo, dueDateFrom: appliedDueDateFrom, invAmtMin: appliedInvAmtMin, invAmtMax: appliedInvAmtMax, invNum: appliedInvNum, payStatus: appliedPayStatus, customerEmail: appliedCustomerEmail, customerPhone: appliedCustomerPhone, salesmanIds: appliedSalesmanIds, srepId: appliedSrepId }));
+            localStorage.setItem('dash_filters', JSON.stringify({ search, aging: appliedAging, statusFilter: appliedStatusFilter, sortKey, sortDir, view, amtMin: appliedAmtMin, amtMax: appliedAmtMax, dueTill: appliedDueTill, odMin: appliedOdMin, odMax: appliedOdMax, invDateFrom: appliedInvDateFrom, invDateTo: appliedInvDateTo, dueDateFrom: appliedDueDateFrom, invAmtMin: appliedInvAmtMin, invAmtMax: appliedInvAmtMax, invNum: appliedInvNum, payStatus: appliedPayStatus, customerEmail: appliedCustomerEmail, customerPhone: appliedCustomerPhone, salesmanIds: appliedSalesmanIds, srepId: appliedSrepId }));
         }
         catch { }
-    }, [search, appliedAging, appliedStatusFilter, sortKey, sortDir, view, appliedAmtMin, appliedAmtMax, appliedDueTill, appliedShowSnoozed, appliedOdMin, appliedOdMax, appliedInvDateFrom, appliedInvDateTo, appliedDueDateFrom, appliedInvAmtMin, appliedInvAmtMax, appliedInvNum, appliedPayStatus, appliedCustomerEmail, appliedCustomerPhone, appliedSalesmanIds, appliedSrepId]);
+    }, [search, appliedAging, appliedStatusFilter, sortKey, sortDir, view, appliedAmtMin, appliedAmtMax, appliedDueTill, appliedOdMin, appliedOdMax, appliedInvDateFrom, appliedInvDateTo, appliedDueDateFrom, appliedInvAmtMin, appliedInvAmtMax, appliedInvNum, appliedPayStatus, appliedCustomerEmail, appliedCustomerPhone, appliedSalesmanIds, appliedSrepId]);
     const loadData = useCallback(async () => {
         setLoadError('');
         const seq = ++loadSeqRef.current;
@@ -247,8 +238,7 @@ export default function DashboardPage() {
             params.set('search', debouncedSearch);
         if (appliedAging)
             params.set('aging', appliedAging);
-        if (appliedShowSnoozed || appliedStatusFilter === 'snoozed')
-            params.set('snoozed', 'true');
+        params.set('snoozed', 'true'); // snoozing was removed: no customer is ever left out
         if (appliedStatusFilter === 'overdue')
             params.set('overdue', 'true');
         if (appliedStatusFilter === 'critical')
@@ -397,7 +387,7 @@ export default function DashboardPage() {
         } finally {
             if (!stale()) setLoading(false);
         }
-    }, [debouncedSearch, appliedAging, appliedStatusFilter, appliedShowSnoozed, appliedDueTill, appliedAmtMin, appliedAmtMax]);
+    }, [debouncedSearch, appliedAging, appliedStatusFilter, appliedDueTill, appliedAmtMin, appliedAmtMax]);
     // No longer defaulting dueTill — it was a hidden filter that caused stat card mismatches
     useEffect(() => {
         Promise.all([
@@ -413,14 +403,6 @@ export default function DashboardPage() {
     const SALES_ROLES = ['SALES_TEAM', 'SREP1', 'SREP2', 'SREP3'];
     const staffSreps = staffList.filter((s) => s.role && SALES_ROLES.includes(s.role));
     useEffect(() => { loadData(); }, [loadData]);
-    useEffect(() => {
-        function handler(e) {
-            if (snoozeRef.current && !snoozeRef.current.contains(e.target))
-                setSnoozeMenu(null);
-        }
-        document.addEventListener('mousedown', handler);
-        return () => document.removeEventListener('mousedown', handler);
-    }, []);
     function toggleExpand(id) {
         setExpandedIds((prev) => {
             const next = new Set(prev);
@@ -459,24 +441,6 @@ export default function DashboardPage() {
         if (sortKey !== col)
             return <span className="text-gray-300 ml-0.5 text-[9px]">↕</span>;
         return <span className="text-[#1b4f99] ml-0.5 font-bold text-[9px]">{sortDir === 'asc' ? '↑' : '↓'}</span>;
-    }
-    async function handleSnooze(customerId, days) {
-        const until = new Date();
-        until.setDate(until.getDate() + days);
-        await fetch(`/api/customers/${customerId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ isSnoozed: true, snoozedUntil: until.toISOString() }),
-        });
-        setSnoozeMenu(null);
-        toastWithUndo('Customer snoozed', async () => {
-            await fetch(`/api/customers/${customerId}`, {
-                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ isSnoozed: false, snoozedUntil: null }),
-            });
-            loadData();
-        });
-        loadData();
     }
     async function handleMarkPaid(invoiceId, isPaid) {
         try {
@@ -707,16 +671,6 @@ export default function DashboardPage() {
     function toggleSelectAll() {
         setSelectedIds(selectedIds.size === filtered.length ? new Set() : new Set(filtered.map((c) => c.id)));
     }
-    async function bulkSnooze(days) {
-        const until = new Date();
-        until.setDate(until.getDate() + days);
-        await Promise.all([...selectedIds].map((id) => fetch(`/api/customers/${id}`, {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ isSnoozed: true, snoozedUntil: until.toISOString() }),
-        })));
-        setSelectedIds(new Set());
-        loadData();
-    }
     async function bulkEmail() {
         if (selectedCustomers.length > 0)
             setEmailModal({ customer: selectedCustomers[0] });
@@ -784,7 +738,7 @@ export default function DashboardPage() {
         { label: '61–90 Days', value: '61-90', amount: kpi.aging.bucket61_90, count: kpi.aging.count61_90, colorVal: 'text-red-600', border: 'border-l-red-500' },
         { label: '90+ Days', value: '90+', amount: kpi.aging.bucket90plus, count: kpi.aging.count90plus, colorVal: 'text-red-800 font-bold', border: 'border-l-red-800' },
     ] : [];
-    const hasActiveFilters = !!(appliedAging || appliedDueTill || appliedAmtMin || appliedAmtMax || appliedStatusFilter || appliedShowSnoozed || appliedOdMin || appliedOdMax || appliedInvDateFrom || appliedInvDateTo || appliedDueDateFrom || appliedInvAmtMin || appliedInvAmtMax || appliedInvNum || appliedPayStatus !== 'all' || appliedCustomerEmail || appliedCustomerPhone || appliedSalesmanIds.length > 0 || appliedSrepId);
+    const hasActiveFilters = !!(appliedAging || appliedDueTill || appliedAmtMin || appliedAmtMax || appliedStatusFilter || appliedOdMin || appliedOdMax || appliedInvDateFrom || appliedInvDateTo || appliedDueDateFrom || appliedInvAmtMin || appliedInvAmtMax || appliedInvNum || appliedPayStatus !== 'all' || appliedCustomerEmail || appliedCustomerPhone || appliedSalesmanIds.length > 0 || appliedSrepId);
     if (loading)
         return (<div className="p-4 md:p-6 space-y-4">
       <div className="kpi-scroll-row grid grid-cols-4 gap-3">
@@ -937,10 +891,6 @@ export default function DashboardPage() {
                   SREP: {staffSreps.find(s => s.id === appliedSrepId)?.name || appliedSrepId}
                   <button onClick={() => { setSrepId(''); setAppliedSrepId(''); }} className="hover:text-indigo-900 ml-0.5">&times;</button>
                 </span>)}
-              {appliedShowSnoozed && (<span className="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-50 border border-gray-200 rounded-md text-[11px] font-medium text-gray-600">
-                  Incl. Snoozed
-                  <button onClick={() => { setShowSnoozed(false); setAppliedShowSnoozed(false); }} className="hover:text-gray-800 ml-0.5">&times;</button>
-                </span>)}
               <button onClick={clearAllFilters} className="px-2 py-0.5 text-[11px] text-red-600 hover:text-red-800 font-medium underline underline-offset-2">
                 Clear all
               </button>
@@ -1073,7 +1023,7 @@ export default function DashboardPage() {
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-medium text-gray-600 mb-1">Quick Status</label>
-                        <select value={statusFilter === 'snoozed' ? '' : statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-full border border-gray-300 rounded-md px-2.5 py-1.5 text-[12.5px] focus:outline-none focus:border-[#1b4f99] bg-[#f4f3ef]">
+                        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-full border border-gray-300 rounded-md px-2.5 py-1.5 text-[12.5px] focus:outline-none focus:border-[#1b4f99] bg-[#f4f3ef]">
                           <option value="">All status</option>
                           <option value="overdue">Overdue</option>
                           <option value="not-due">Not Yet Due</option>
@@ -1087,12 +1037,6 @@ export default function DashboardPage() {
                           <option value="unpaid">Unpaid only</option>
                           <option value="paid">Paid only</option>
                         </select>
-                      </div>
-                      <div className="flex items-end pb-2">
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input type="checkbox" checked={showSnoozed} onChange={(e) => setShowSnoozed(e.target.checked)} className="w-3.5 h-3.5 accent-[#1b4f99]"/>
-                          <span className="text-[12px] text-gray-600">{showSnoozed ? 'Including' : 'Excluding'} snoozed</span>
-                        </label>
                       </div>
                     </div>
                   </div>
@@ -1127,15 +1071,6 @@ export default function DashboardPage() {
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 Export Selected
               </button>
-              <div className="relative group">
-                <button className="flex items-center gap-1.5 px-3 py-1 bg-white/10 hover:bg-white/20 rounded-md text-[12px] font-medium border border-white/10 transition-colors">
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                  Snooze All ▾
-                </button>
-                <div className="hidden group-hover:block absolute top-full left-0 mt-1 bg-white text-gray-800 rounded-lg shadow-xl border border-[#e0ddd4] py-1.5 z-50 min-w-[140px]">
-                  {[3, 7, 14, 30].map((d) => (<button key={d} onClick={() => bulkSnooze(d)} className="flex items-center w-full px-4 py-2 text-[12.5px] hover:bg-[#f4f3ef] text-gray-700">{d} days</button>))}
-                </div>
-              </div>
               <button onClick={() => setSelectedIds(new Set())} className="ml-auto text-white/50 hover:text-white text-[12px] px-2 py-1 hover:bg-white/10 rounded">
                 ✕ Clear selection
               </button>
@@ -1156,37 +1091,9 @@ export default function DashboardPage() {
                     <p className="text-sm text-gray-400 mb-5">Try adjusting your search or filters</p>
                     <button onClick={clearAllFilters} className="bg-[#18181b] hover:bg-[#2d2c28] text-white px-5 py-2 rounded-lg text-[13px] font-medium">Clear all filters</button>
                   </>)}
-              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setSnoozeMenu={setSnoozeMenu} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll} starredCustomerIds={starredCustomerIds} toggleStarredCustomer={toggleStarredCustomer}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
+              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll} starredCustomerIds={starredCustomerIds} toggleStarredCustomer={toggleStarredCustomer}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
           </div>
         </div>
-
-      {/* Snooze dropdown */}
-      {snoozeMenu && (<div ref={snoozeRef} className="fixed z-50 bg-white border border-[#e0ddd4] rounded-lg shadow-xl py-1 min-w-[160px]" style={{
-                top: snoozeMenu.y > window.innerHeight - 300 ? window.innerHeight - 320 : snoozeMenu.y,
-                left: snoozeMenu.x > window.innerWidth - 220 ? window.innerWidth - 230 : snoozeMenu.x
-            }}>
-          <div className="px-3 py-1.5 bg-amber-50 border-b border-[#e0ddd4]">
-          <p className="text-[10px] text-amber-700 leading-relaxed">💤 While snoozed, customer won't receive any automated emails, WhatsApp messages, or rule-based actions from preset or custom automations until the snooze expires.</p>
-        </div>
-        {[{ label: '3 days', days: 3 }, { label: '7 days', days: 7 }, { label: '14 days', days: 14 }, { label: '30 days', days: 30 }].map((o) => (<button key={o.days} onClick={() => handleSnooze(snoozeMenu.customerId, o.days)} className="flex items-center w-full px-4 py-2 text-[12.5px] hover:bg-[#f4f3ef] text-gray-700">
-              {o.label}
-            </button>))}
-          <div className="border-t border-[#e0ddd4] mt-1 pt-1 px-3 pb-2">
-            <p className="text-[10px] text-gray-400 font-semibold uppercase tracking-wide mb-1">Custom date</p>
-            <div className="flex gap-1">
-              <input type="date" value={snoozeCustomDate} onChange={(e) => setSnoozeCustomDate(e.target.value)} min={todayISO()} className="flex-1 border border-[#c5c2ae] rounded px-2 py-1 text-[11.5px] focus:outline-none focus:border-[#1b4f99]"/>
-              <button disabled={!snoozeCustomDate} onClick={() => {
-                if (!snoozeCustomDate)
-                    return;
-                const days = Math.ceil((new Date(snoozeCustomDate).getTime() - Date.now()) / 86400000);
-                handleSnooze(snoozeMenu.customerId, Math.max(1, days));
-                setSnoozeCustomDate('');
-            }} className="px-2 py-1 bg-[#18181b] text-white rounded text-[11px] disabled:opacity-40 hover:bg-[#2d2c28]">
-                Set
-              </button>
-            </div>
-          </div>
-        </div>)}
 
       {emailModal && <EmailModal customer={emailModal.customer} onClose={() => setEmailModal(null)} onSent={loadData}/>}
       {whatsAppModal && <WhatsAppModal customer={whatsAppModal.customer} invoice={whatsAppModal.invoice} onClose={() => setWhatsAppModal(null)} onSent={loadData}/>}
@@ -1207,7 +1114,7 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
     </div>);
 }
 // ── Customer Table ─────────────────────────────────────────────────────────────
-function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setSnoozeMenu, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll, starredCustomerIds, toggleStarredCustomer }) {
+function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll, starredCustomerIds, toggleStarredCustomer }) {
     const [visibleStart, setVisibleStart] = useState(0);
     const [visibleCount, setVisibleCount] = useState(50);
     const [companySearch, setCompanySearch] = useState('');
@@ -1338,7 +1245,6 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
                     <td className="px-3 py-2.5" onClick={() => toggleExpand(c.id)}>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-gray-900">{c.name}</span>
-                        {c.isSnoozed && <span className="px-1.5 py-0.5 text-[9.5px] font-semibold rounded bg-amber-50 text-amber-600 border border-amber-100">💤 Snoozed</span>}
                       </div>
                       {c.note && (<div className="mt-0.5">
                           <span className="text-[10.5px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-100">{c.note}</span>
@@ -1366,10 +1272,6 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
                         <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(c)} icon={<svg className="w-3.5 h-3.5 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
                         <ActionBtn title="Record Commitment" onClick={() => setCommitmentModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-purple-50 hover:text-purple-600"/>
                         <ActionBtn title="Add Note" onClick={() => setNoteModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
-                        <ActionBtn title="Snooze" onClick={(e) => {
-                    const rect = e.target.closest('button').getBoundingClientRect();
-                    setSnoozeMenu({ customerId: c.id, x: rect.left, y: rect.bottom + 4 });
-                }} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
                       </div>
                     </td>
                   </tr>
