@@ -90,7 +90,7 @@ def _number(v: Any, label: str):
 
 def clean_row(body: dict, *, keep_custom: bool = False) -> dict:
     """One master row from user input (screen or file). Raises ValueError with a sentence a person can act on.
-    keep_custom: a salesman typed on the screen is kept as written when it is not on the list (an uploaded sheet saves NONE)."""
+    keep_custom: a salesman typed on the screen is kept as written when it is not on the list (an uploaded sheet saves Unassigned)."""
     name = re.sub(r"\s+", " ", str(body.get("name") or body.get("customerName") or "")).strip()
     if not name:
         raise ValueError("Customer name is required")
@@ -380,7 +380,7 @@ def parse_master_sheet(raw: list[list[Any]]) -> tuple[list[dict], list[str], lis
             continue
         said = str(get("salesman") or "").strip()
         if said and canonical(said) is None:
-            problems.append(f"Row {n} ({row['name'][:40]}): salesman \"{said[:40]}\" is not on the salesman list, saved as NONE.")
+            problems.append(f"Row {n} ({row['name'][:40]}): salesman \"{said[:40]}\" is not on the salesman list, saved as Unassigned.")
         if row["nameKey"] in seen:
             problems.append(f"Row {n} ({row['name'][:40]}) repeats an earlier customer; the later row is used.")
         seen[row["nameKey"]] = row
