@@ -29,7 +29,7 @@ export const TOKEN_HELP = [
   ['{{OFFER_TABLE}}', 'A table (columns chosen below)'], ['{{NOTES}}', 'Extra note typed by the salesperson'],
   ['{{EACH_ITEM}}', 'Start of a block repeated per product'], ['{{/EACH_ITEM}}', 'End of that block'],
   ['{{ITEM}}', 'Product (with its note)'], ['{{ITEM_RATE}}', 'Rate'], ['{{ITEM_QTY}}', 'Quantity'], ['{{ITEM_QTY_FULL}}', 'Quantity / To be discussed / As per mutual understanding'],
-  ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
+  ['{{ITEM_QTY_TBD}}', 'Quantity - To be discussed'], ['{{ITEM_FREIGHT}}', 'Freight (Rs/Kg), the transport charge'], ['{{ITEM_FROM}}', 'Product’s port / dispatch point'], ['{{ITEM_DELIVERY}}', 'Product’s delivery (own text, else the format default)'],
   ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{MULTI}}', 'Has a value when there is more than one product (use with IF, for the lines between products)'], ['{{ITEM_NOTE}}', 'Note on the product'],
   ['{{INPUT:Label=default}}', 'A box for the salesperson'],
   ['{{REASON}}', 'Withdrawal reason'], ['{{OFFERED_AT}}', 'When the offer was sent'],
@@ -67,7 +67,7 @@ export function validityPhrase(validity, todayIso) {
    A line holding an optional token (location, payment terms, delivery, quantity, a box ...) with no value is dropped,
    unless the same line carries something required (product, rate, validity), then only the empty token vanishes. */
 export const OPTIONAL_TOKENS = new Set(['LOCATION_FROM', 'LOCATION_TO', 'LOCATION_FROM_UPPER', 'LOCATION_TO_UPPER', 'LOCATIONS', 'PAYMENT_TERMS', 'DELIVERY',
-  'ITEM_NOTE', 'ITEM_QTY', 'ITEM_QTY_FULL', 'ITEM_QTY_TBD', 'ITEM_FROM', 'ITEM_DELIVERY', 'SPECIFIC_GRAVITY']);
+  'ITEM_NOTE', 'ITEM_QTY', 'ITEM_QTY_FULL', 'ITEM_QTY_TBD', 'ITEM_FROM', 'ITEM_DELIVERY', 'ITEM_FREIGHT', 'SPECIFIC_GRAVITY']);
 const REQUIRED_RE = /\{\{\s*(?:ITEM|ITEM_RATE|PRODUCTS|PRODUCTS_UPPER|CUSTOMER_NAME|CUSTOMER_CODE|SALUTATION|CONTACT|VALIDITY|OFFERED_AT|OFFER_TABLE)\s*\}\}/;
 export const isBlank = (v) => v === undefined || v === null || String(v).replace(/[\u0001\u0002\s]/g, '') === '';
 
@@ -142,7 +142,15 @@ export function pipeTable(headers, rows, captionLines = []) {
   return [...captionLines.map((l) => `|^${l}|`), line(headers), `|${w.map((n) => '-'.repeat(n + 2)).join('|')}|`, ...rows.map(line)].join('\n');
 }
 
-export function renderFormat(format, c) { // eslint-disable-line no-param-reassign
+/* The BT order always has a Freight line, also in a copy of the format an administrator saved before freight existed. */
+export function withFreightLine(format) {
+  const body = String(format?.body || '');
+  if (format?.key !== 'bt' || body.includes('{{ITEM_FREIGHT}}')) return format;
+  return { ...format, body: body.replace(/^.*\{\{ITEM_RATE\}\}.*$/m, (line) => `${line}\nFreight : @Rs.{{ITEM_FREIGHT}}/Kg`) };
+}
+
+export function renderFormat(saved, c) { // eslint-disable-line no-param-reassign
+  const format = withFreightLine(saved);
   const { customer, items, form, user, signature, offeredAt, columns } = c;
   const list = items.length ? items : [{ product: '', qty: '', rate: '' }];
   const vPhrase = validityPhrase(c.validity, c.todayIso);
@@ -210,6 +218,7 @@ export function renderFormat(format, c) { // eslint-disable-line no-param-reassi
       ITEM: (r.product ? mark(r.product) : '[product]') + (r.note ? ` - ${mark(r.note)}` : ''),
       ITEM_NOTE: r.note ? mark(r.note) : '',
       ITEM_RATE: r.rate ? mark(r.rate) : '[rate]',
+      ITEM_FREIGHT: String(r.freight || '').trim() ? mark(String(r.freight).trim()) : '',     // no freight typed: no line
       ITEM_QTY: q,
       ITEM_QTY_FULL: q ? `${q} / To be discussed / As Per Mutual understanding` : '',
       ITEM_QTY_TBD: q ? `${q} - To be discussed` : '',

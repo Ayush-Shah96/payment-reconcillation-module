@@ -183,7 +183,7 @@ def _with_values(body: bytes, values: dict[int, dict[str, object]]) -> bytes:
     return out.getvalue()
 
 
-def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict]) -> bytes:
+def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict], bucket: str = "all") -> bytes:
     """Fills os_template.xlsx, which holds the look of the team's own workbook: one example of every kind of row."""
     from openpyxl import load_workbook
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -224,7 +224,7 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
         for column, width in WIDTHS.get(salesman, {}).items():
             ws.column_dimensions[column].width = width
         put(ws, 1, 1, _heading(salesman))
-        put(ws, 1, 2, f"{company} OUTSTANDING AS ON ")
+        put(ws, 1, 2, f"{company} {BUCKETS[bucket]}OUTSTANDING AS ON ")
         if master:
             formula(ws, "J1", f"={master}", serial)
         else:
@@ -242,7 +242,8 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
                 if inv["due"]:
                     formula(ws, f"G{r}", f"=$J$1-E{r}", inv["days"])
                     ws[f"G{r}"].number_format = "0"
-                sheet_of[customer] = ws.title
+                if bucket == "all":          # a DUE or NOT DUE sheet holds only part of a customer, so Exposure stays as values
+                    sheet_of[customer] = ws.title
                 amount += inv["amount"]
                 os_total += inv["os"]
                 r += 1
@@ -295,6 +296,135 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
     return _with_values(buf.getvalue(), by_number)
 
 
+# ---------- DUE / NOT DUE ----------
+BUCKETS = {"all": "", "due": "DUE ", "notdue": "NOT DUE "}
+
+
+def is_due(line: dict, as_on: date) -> bool:
+    """Due on the report date or earlier. An invoice with no due date counts as not due, as on the Exposure sheet."""
+    return bool(line["due"]) and line["due"] <= as_on
+
+
+def bucket_lines(lines: list[dict], as_on: date, bucket: str) -> list[dict]:
+    return lines if bucket == "all" else [l for l in lines if is_due(l, as_on) == (bucket == "due")]
+
+
+# ---------- Weekly Summary ----------
+TAX_ONLY = 0.10                  # a receipt of up to 10% of the invoice is tax held back (TDS), not a payment
+
+
+def partly_paid(line: dict) -> bool:
+    """Receipt = invoice amount - pending.  More than a tax deduction received and something still pending: a part payment,
+    shown with its balance on the Deductions sheet.  Otherwise the whole pending amount is on the Due Amounts sheet."""
+    return line["amount"] - line["os"] > line["amount"] * TAX_ONLY
+
+
+def weekly_summary(lines: list[dict], as_on: date) -> dict[str, dict[str, list[dict]]]:
+    """{salesman: {"full": [...], "part": [...]}}: one row per customer, from invoices that are due, longest overdue first."""
+    exposure_of: dict[str, float] = {}
+    for l in lines:
+        if l["os"] > 0:
+            exposure_of[l["customer"]] = exposure_of.get(l["customer"], 0.0) + l["os"]
+    groups: dict[str, dict[str, dict[str, dict]]] = {}
+    for l in lines:
+        if l["os"] < 1 or not is_due(l, as_on):                  # paise left over from rounding are not an outstanding
+            continue
+        table = groups.setdefault(l["salesman"], {"full": {}, "part": {}})["part" if partly_paid(l) else "full"]
+        row = table.setdefault(l["customer"], {"customer": l["customer"], "amount": 0.0, "from": l["due"],
+                                               "exposure": exposure_of[l["customer"]]})
+        row["amount"] += l["os"]
+        row["from"] = min(row["from"], l["due"])
+    out = {}
+    for salesman in sorted(groups, key=_sheet_order):
+        out[salesman] = {key: sorted(({**row, "days": (as_on - row["from"]).days} for row in rows.values()),
+                                     key=lambda x: (-x["days"], x["customer"])) for key, rows in groups[salesman].items()}
+    return out
+
+
+# The look follows the team's own file (Amit_Vora_Bulk_Chemnine.xlsx). One sheet per salesman: Due Amounts on the left,
+# Deductions on the right.
+LAKHS = r'[>=10000000]##\,##\,##\,##0.00;[>=100000]##\,##\,##0.00;##,##0.00'         # rupees with Indian commas
+
+
+def build_weekly(company: str, as_on: date, summary: dict) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    thin = Side(style="thin")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    bold, plain = Font(name="Arial", bold=True), Font(name="Arial")
+    blue = PatternFill("solid", fgColor="00D9E1F2")
+    short = company.split()[0]
+
+    def put(ws, ref, value, font=plain, fmt=None):
+        c = ws[ref]
+        if isinstance(value, str):
+            value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        c.value = value
+        if isinstance(value, str) and value.startswith("=") and not value.startswith("=SUM("):    # a name is never a formula
+            c.data_type = "s"
+        c.font, c.border = font, box
+        if fmt:
+            c.number_format = fmt
+        return c
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    used: set = set()
+    results: dict[int, dict[str, object]] = {}
+
+    for number, (salesman, tables) in enumerate(summary.items(), 1):
+        ws = wb.create_sheet(_sheet_title(salesman, used))
+        name = _heading(salesman)
+        for letters, rows, divisor, amount_title, amount_fmt in (
+                ("ABCDE", tables["full"], 1e7, "DUE AMT IN CR", "0.00"), ("GHIJK", tables["part"], 1, "PENDING AMOUNT", LAKHS)):
+            a, b, c, d, e = letters
+            total = sum(r["amount"] for r in rows) / divisor
+            put(ws, f"{a}1", name, bold)
+            if a == "A":
+                put(ws, "B1", round(total, 2), bold, "0.00")
+                put(ws, "C1", short, bold)
+                put(ws, "D1", round(sum(r["exposure"] for r in rows) / 1e7, 2), bold, "0.00")
+                put(ws, "E1", as_on, bold, "dd/mm/yyyy")
+            else:
+                put(ws, "H1", round(total), bold, LAKHS)
+                put(ws, "I1", "DEDUCTION", bold)
+                put(ws, "J1", short, bold)
+                ws["K1"].border = Border(right=thin, top=thin, bottom=thin)
+                ws.merge_cells("J1:K1")
+            for letter, title in zip(letters, ("NAME OF THE PARTY", amount_title, "DUE FROM", "EXPOSURE", "OD DAYS")):
+                cell = put(ws, f"{letter}2", title, bold)
+                cell.fill, cell.alignment = blue, Alignment(horizontal="center")
+            shown = shown_exposure = 0.0
+            for n, r in enumerate(rows, 3):
+                amount, expo = round(r["amount"] / divisor, 2), round(r["exposure"] / 1e7, 2)
+                shown, shown_exposure = shown + amount, shown_exposure + expo
+                put(ws, f"{a}{n}", r["customer"])
+                put(ws, f"{b}{n}", amount, fmt=amount_fmt)
+                put(ws, f"{c}{n}", r["from"], fmt="dd/mm/yyyy")
+                put(ws, f"{d}{n}", expo, fmt="#,##0.00")
+                put(ws, f"{e}{n}", r["days"], fmt="0")
+            last, end = len(rows) + 2, len(rows) + 3
+            put(ws, f"{a}{end}", "TOTAL (listed rows)", bold)
+            put(ws, f"{b}{end}", f"=SUM({b}3:{b}{last})" if rows else 0, bold, amount_fmt)
+            put(ws, f"{c}{end}", None, bold, "dd/mm/yyyy")
+            put(ws, f"{d}{end}", f"=SUM({d}3:{d}{last})" if rows else 0, bold, "#,##0.00")
+            put(ws, f"{e}{end}", None, bold, "0")
+            if rows:
+                results.setdefault(number, {}).update({f"{b}{end}": round(shown, 2), f"{d}{end}": round(shown_exposure, 2)})
+        for letter, width in zip("ABCDEFGHIJK", (48, 20, 16, 14, 14, 4, 48, 20, 16, 14, 14)):
+            ws.column_dimensions[letter].width = width
+        ws.freeze_panes = "A3"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return _with_values(buf.getvalue(), results)
+
+
 # ---------- API ----------
 def _collect(db, day: str = "latest"):
     as_on = upload_date(db)
@@ -318,9 +448,14 @@ def cards(db: Session = Depends(get_db), user=Depends(_require_user)):
     expo = exposure(lines, as_on)
     invoices = [i for c in by.values() for v in c.values() for i in v]
     previous = previous_date(db, as_on)
-    return {"as_on": as_on.isoformat(), "previous": previous.isoformat() if previous else None,
+    weekly = weekly_summary(lines, as_on)
+    return {"weekly": {"salesmen": len(weekly),
+                       "outstanding": sum(r["amount"] for t in weekly.values() for r in t["full"]),
+                       "partly": sum(r["amount"] for t in weekly.values() for r in t["part"])},
+            "as_on": as_on.isoformat(), "previous": previous.isoformat() if previous else None,
             "all": {"salesmen": len(by), "outstanding": sum(i["os"] for i in invoices),
-                    "overdue": sum(i["os"] for i in invoices if i["days"] is not None and i["days"] >= 0)},
+                    "overdue": sum(i["os"] for i in invoices if i["days"] is not None and i["days"] >= 0),
+                    "notDue": sum(i["os"] for i in invoices if i["days"] is None or i["days"] < 0)},
             "exposure": {"customers": len(expo), "total": sum(x["total"] for x in expo)}}
 
 
@@ -335,19 +470,29 @@ def baseline(user=Depends(_require_user)):
 
 
 @router.get("/master-data/reports/download")
-def download(report: str = Query("os", pattern="^(os|exposure)$"), reviewer: str = "",
+def download(report: str = Query("os", pattern="^(os|exposure|weekly)$"), reviewer: str = "",
+             bucket: str = Query("all", pattern="^(all|due|notdue)$"),
              day: str = Query("latest", pattern="^(latest|previous)$"),
              db: Session = Depends(get_db), user=Depends(_require_user)):
     _upload_admin(user)
     as_on, lines, _reviewers = _collect(db, day)
     company = str(_setting(db, "company_name", "") or "").strip()
     company = (company if company and company != "Your Company" else "CHEMNINE LLP").upper()
-    by = by_salesman_customer(lines, as_on, reviewer) if report == "os" else {}
-    if report == "os" and not by:
-        raise HTTPException(404, "Nothing is outstanding for this choice.")
-    body = build_workbook(company, as_on, by, exposure(lines, as_on))
     who = re.sub(r"[^A-Za-z0-9]+", "_", reviewer).strip("_").upper() or "ALL"
     stamp = f"_{as_on:%d-%m-%Y}"
-    name = f"{who}_OS{stamp}.xlsx" if report == "os" else f"EXPOSURE{stamp}.xlsx"
+    if report == "weekly":
+        if reviewer:
+            lines = [l for l in lines if l["reviewer"].lower() == reviewer.lower()]
+        summary = weekly_summary(lines, as_on)
+        if not summary:
+            raise HTTPException(404, "Nothing is due for this choice.")
+        body, name = build_weekly(company, as_on, summary), f"Weekly_Summary{stamp}.xlsx"
+    else:
+        by = by_salesman_customer(bucket_lines(lines, as_on, bucket), as_on, reviewer) if report == "os" else {}
+        if report == "os" and not by:
+            raise HTTPException(404, "Nothing is outstanding for this choice.")
+        body = build_workbook(company, as_on, by, exposure(lines, as_on), bucket if report == "os" else "all")
+        part = {"all": "", "due": "_DUE", "notdue": "_NOT_DUE"}[bucket]
+        name = f"{who}_OS{part}{stamp}.xlsx" if report == "os" else f"EXPOSURE{stamp}.xlsx"
     return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})

@@ -104,7 +104,7 @@ function ComparisonChart({ data, emptyLabel = 'No forecast data available for th
 
 export default function ForecastWorkspace() {
   const [month, setMonth] = useState(localMonth);
-  const [collectionSource, setCollectionSource] = useState('OS');
+  const [collectionSource, setCollectionSource] = useState('BANK_STATEMENTS');
   const [view, setView] = useState('calendar');
   const [days, setDays] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -347,8 +347,8 @@ export default function ForecastWorkspace() {
         <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
           <span>Collected from</span>
           <select aria-label="Collection source" value={collectionSource} onChange={event => setCollectionSource(event.target.value)} className="forecast-control bg-white">
-            <option value="OS">Outstanding (OS)</option>
             <option value="BANK_STATEMENTS">Bank Statements</option>
+            <option value="OS">Outstanding (OS)</option>
           </select>
         </label>
         <button type="button" className="forecast-calendar-icon-button" onClick={() => setRefreshKey(value => value + 1)} disabled={loading || monthlyLoading} aria-label="Refresh forecast" title="Refresh">↻</button>

@@ -34,6 +34,7 @@ As required by you, we are pleased to offer you as under:-
 
 {{EACH_ITEM}}Item : {{ITEM}}
 Rate : @Rs.{{ITEM_RATE}}/Kg* CIF on B/T basis against your advance licence{{IF:ITEM_FROM}}, Ex-{{ITEM_FROM}}{{/IF}}, Including survey, clearance, storage for 60 days, wharfage, supervision of cargo handling Etc.......
+Freight : @Rs.{{ITEM_FREIGHT}}/Kg
 Quantity : {{ITEM_QTY_FULL}}
 {{IF:MULTI}}-----------------------------------------------------------------------------------------------------------------------------------
 {{/IF}}{{/EACH_ITEM}}

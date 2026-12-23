@@ -59,6 +59,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     : (offerFormats.find((f) => f.key === form.dealType) || offerFormats[0] || null);
   const uses = (col) => (format?.columns || []).includes(col);
   const usesToken = (t) => new RegExp(`\\{\\{${t}(_UPPER)?\\}\\}`).test(`${format?.subject || ''}${format?.body || ''}${format?.caption || ''}`);
+  const perKgFreight = format?.key === 'bt' || usesToken('ITEM_FREIGHT');
   const extraFields = useMemo(() => inputFields(format), [format]);
   const [validity, setValidity] = useState(loadValidity);
   const [editing, setEditing] = useState(false);
@@ -158,7 +159,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     const ci = `${inputCls} !min-h-[30px] !py-1`;          // compact inputs and labels so the whole form fits without scrolling
     const lc = `${labelCls} !mb-1.5`;
     const perProductFrom = usesToken('ITEM_FROM') || form.items.length > 1;   // several products are usually dispatched from different places, so each row asks for its own
-    const extraRow = uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || usesToken('ITEM_DELIVERY') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
+    const extraRow = perKgFreight || uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || usesToken('ITEM_DELIVERY') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
     return (
       <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
         <div ref={formRef} onKeyDown={(e) => {
@@ -296,6 +297,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             {uses('tanker') && <label className={`${lc} sm:col-span-2`}>Tanker size<input className={ci} value={it.tanker} onChange={(e) => setItem(i, 'tanker', e.target.value)} placeholder="16 MT" /></label>}
             {uses('location') && <label className={`${lc} sm:col-span-3`}>Location (depot code)<input className={ci} value={it.location} onChange={(e) => setItem(i, 'location', e.target.value)} placeholder="e.g. BNG, KKB-D-22" /></label>}
             {uses('delivered_ltr') && <label className={`${lc} sm:col-span-3`}>Delivered to (city)<input className={ci} value={it.city} onChange={(e) => setItem(i, 'city', e.target.value)} placeholder="e.g. Bangalore" /></label>}
+            {perKgFreight && !uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight (₹/kg)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} placeholder="Transport" /></label>}
             {uses('freight_ltr') && <label className={`${lc} sm:col-span-2`}>Freight (₹/kg)<input className={ci} inputMode="decimal" value={it.freight} onChange={(e) => setItem(i, 'freight', e.target.value)} /></label>}
             {(uses('basic_ltr') || uses('delivered_ltr') || uses('freight_ltr')) && <label className={`${lc} sm:col-span-2`}>Density (kg/ltr)<input className={ci} inputMode="decimal" value={it.density} onChange={(e) => setItem(i, 'density', e.target.value)} placeholder={densityFor(it.product) ?? 'needed'} title="Rate and freight are typed per KG and shown per litre (× density)" /></label>}
             {usesToken('ITEM_DELIVERY') && <label className={`${lc} col-span-2 sm:col-span-5`}>Delivery (this product)<input className={ci} value={it.delivery} onChange={(e) => setItem(i, 'delivery', e.target.value)} placeholder={form.delivery || String(format?.delivery || '').replace(/\{\{[^}]*\}\}/g, '').replace(/\(\s*\)/g, '').trim() || 'blank = format default'} /></label>}
