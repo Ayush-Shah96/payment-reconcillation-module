@@ -19,6 +19,20 @@ const FILTERS = [
 const SORTS = [['time', 'Last offer'], ['stars', '★ Stars']];
 const STAR_LEVELS = { 3: 'Very important', 2: 'Less important', 1: 'Not important' };
 const UNASSIGNED_KEY = 'sales-show-unassigned';
+const VIEW_KEY = 'sales-list-view';
+const NO_COL_SORT = { key: null, dir: 'asc' };
+
+// What the salesperson last chose for the customer list, kept on this device for each login until they change it.
+function readView(key) {
+  let v = {};
+  try { v = JSON.parse(localStorage.getItem(key)) || {}; } catch { /* nothing saved, or storage is blocked */ }
+  return {
+    filter: FILTERS.some(([k]) => k === v.filter) ? v.filter : 'all',
+    search: typeof v.search === 'string' ? v.search : '',
+    sortBy: SORTS.some(([k]) => k === v.sortBy) ? v.sortBy : 'time',
+    colSort: ['name', 'days_offer', 'status'].includes(v.colSort?.key) ? { key: v.colSort.key, dir: v.colSort.dir === 'desc' ? 'desc' : 'asc' } : NO_COL_SORT,
+  };
+}
 
 /* One, two or three stars, three stacked as a pyramid; each level has its own shade. */
 const STAR_PATH = 'M0,-6 L1.76,-2.43 L5.71,-1.85 L2.85,0.93 L3.53,4.85 L0,3 L-3.53,4.85 L-2.85,0.93 L-5.71,-1.85 L-1.76,-2.43 Z';
@@ -54,11 +68,16 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const todayOffers = data.offers_today || [];
   const offerOf = useMemo(() => Object.fromEntries(todayOffers.map((o) => [o.customer_id, o])), [todayOffers]);
 
-  const [filter, setFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const viewKey = `${VIEW_KEY}:${data.me.id}`;
+  const [saved] = useState(() => readView(viewKey));
+  const [filter, setFilter] = useState(saved.filter);
+  const [search, setSearch] = useState(saved.search);
   const [productQ, setProductQ] = useState('');
-  const [colSort, setColSort] = useState({ key: null, dir: 'asc' });
-  const [sortBy, setSortBy] = useState('time');
+  const [colSort, setColSort] = useState(saved.colSort);
+  const [sortBy, setSortBy] = useState(saved.sortBy);
+  useEffect(() => {
+    try { localStorage.setItem(viewKey, JSON.stringify({ filter, search, sortBy, colSort })); } catch { /* the choice lasts for this visit */ }
+  }, [viewKey, filter, search, sortBy, colSort]);
   const [showUnassigned, setShowUnassigned] = useState(() => { try { return localStorage.getItem(UNASSIGNED_KEY) !== '0'; } catch { return true; } });
   const [editing, setEditing] = useState(null);           // customer id with the sold editor open
   const [drafts, setDrafts] = useState(() => data.draft || {});
