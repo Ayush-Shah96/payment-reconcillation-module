@@ -1,4 +1,5 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
 import { exportSheet8, parseDiscountList } from '@/lib/discountingExcel';
@@ -68,6 +69,11 @@ export default function DiscountingPage() {
   const [lines, setLines] = useState([]);
   const [result, setResult] = useState(null);
   const [view, setView] = useState('sheet');
+  const { ready: accessReady, allowed } = useTabAccess();
+  const openViews = ['sheet', 'rates', 'runs'].filter((k) => allowed(`discounting-option.${k}`));
+  useEffect(() => {
+    if (accessReady && !openViews.includes(view)) setView(openViews[0] || '');
+  }, [accessReady, openViews.join(), view]); // eslint-disable-line react-hooks/exhaustive-deps
   const [expanded, setExpanded] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -213,12 +219,13 @@ export default function DiscountingPage() {
 
       {/* ---------- tabs ---------- */}
       <div className="mt-3 flex gap-1 border-b border-[#d9dde8]" role="tablist">
-        {[['sheet', 'Sheet 8'], ['rates', 'Rates'], ['runs', `Past runs${state?.runs?.length ? ` (${state.runs.length})` : ''}`]].map(([key, label]) => (
+        {[['sheet', 'Sheet 8'], ['rates', 'Rates'], ['runs', `Past runs${state?.runs?.length ? ` (${state.runs.length})` : ''}`]].filter(([key]) => allowed(`discounting-option.${key}`)).map(([key, label]) => (
           <button key={key} type="button" role="tab" aria-selected={view === key} onClick={() => setView(key)}
             className={`-mb-px border-b-2 px-4 py-2 text-[12px] font-bold ${view === key ? 'border-[#203b68] text-[#203b68]' : 'border-transparent text-[#6b7690] hover:text-[#203b68]'}`}>{label}</button>
         ))}
       </div>
 
+      {accessReady && !openViews.length && <p className="mt-3 text-[13px] text-[#6b7690]">{NO_VIEW}</p>}
       {view === 'sheet' && <>
         {files.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#dfe4ee] bg-white px-3 py-2">
           <span className="mr-1 text-[10px] font-bold uppercase tracking-wide text-[#6b7690]">Loaded files</span>

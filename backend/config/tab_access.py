@@ -5,17 +5,41 @@ import json
 
 TAB_ACCESS_ITEMS = (
     {"key": "dashboard", "label": "Dashboard", "path": "/dashboard"},
-    {"key": "follow-up", "label": "Follow-ups", "path": "/follow-up"},
+    {"key": "sales", "label": "Offers", "path": "/sales"},
+    {"key": "reconciliation", "label": "Reconciliation", "path": "/reconciliation"},
     {"key": "forecast", "label": "Forecast", "path": "/forecast"},
-    {"key": "reconciliation", "label": "Reconcillation", "path": "/reconciliation"},
-    {"key": "discounting-option", "label": "Discounting Option", "path": "/discounting-option"},
+    {"key": "discounting-option", "label": "Discounting", "path": "/discounting-option"},
     {"key": "payments", "label": "Payments", "path": "/payments"},
-    {"key": "invoices", "label": "Invoices", "path": "/invoices"},
-    {"key": "credit-limit", "label": "Credit Limit", "path": "/credit-limit"},
+    {"key": "credit-limit", "label": "Credit Limits", "path": "/credit-limit"},
     {"key": "upload", "label": "Master Data", "path": "/upload"},
     {"key": "settings", "label": "Settings", "path": "/settings"},
-    {"key": "sales", "label": "Offers", "path": "/sales"},
+    {"key": "follow-up", "label": "Follow-ups", "path": "/follow-up"},
+    {"key": "invoices", "label": "Invoices", "path": "/invoices"},
 )
+# Views inside a section. Saved in the same per-user map as "section.view"; open unless an admin turns it off.
+# admin: the view exists for administrators only, so turning it on never gives it to anyone else.
+SUB_TABS = {
+    "sales": (("offered", "Offered", True), ("overdue", "Overdue offers", True), ("people", "Salespeople", True), ("targets", "Targets", True),
+              ("customers", "Customers", True), ("meetings", "Meetings", True), ("formats", "Offer formats", True)),
+    "reconciliation": (("analysis", "Daily Analysis", False), ("statement", "Bank Statement", False), ("approved", "Approved Invoices", False), ("collected", "Collected", False)),
+    "forecast": (("calendar", "Daily Calendar", False), ("weekly", "Weekly", False), ("monthly", "Monthly", False)),
+    "discounting-option": (("sheet", "Sheet 8", False), ("rates", "Rates", False), ("runs", "Past runs", False)),
+    "payments": (("invoices", "Invoices", False), ("collected", "Collected", False), ("ledger", "Payment Ledger", False),
+                 ("discounts", "Discounts", True), ("collection", "Payment Collection", True)),
+    "upload": (("outstanding", "Outstanding Invoices", False), ("reports", "Reports", True),
+               ("directory.data", "Customer Master: Customer Data", False), ("directory.contacts", "Customer Master: Customer Contacts", False),
+               ("people.sales", "People Directory: Sales", False), ("people.accounts", "People Directory: Accounts", False),
+               ("people.admins", "People Directory: Admins", False), ("statements.statements", "Bank Statements: Statements", False),
+               ("statements.cheques", "Bank Statements: Cheque Entries", False), ("statements.ledgers", "Bank Statements: Ledgers", False)),
+    "settings": (("templates", "Templates", False), ("users", "Users", False), ("activity", "Usage Logs", True), ("app-access", "App Access", True),
+                 ("mapping", "Mapping", True), ("profile", "My Profile", False)),
+}
+# Sections without their own entry in the sidebar are not offered on the access screens (a saved choice is kept).
+NOT_IN_SIDEBAR = ("follow-up", "invoices")
+for _item in TAB_ACCESS_ITEMS:
+    _item["hidden"] = _item["key"] in NOT_IN_SIDEBAR
+    _item["subtabs"] = [{"key": f"{_item['key']}.{k}", "label": label, "adminOnly": admin} for k, label, admin in SUB_TABS.get(_item["key"], ())]
+SUB_TAB_KEYS = tuple(s["key"] for item in TAB_ACCESS_ITEMS for s in item["subtabs"])
 TAB_ACCESS_KEYS = tuple(item["key"] for item in TAB_ACCESS_ITEMS)
 TAB_ACCESS_SETTING_PREFIX = "user_tab_access:"
 DEFAULT_TAB_ACCESS = {key: True for key in TAB_ACCESS_KEYS}
@@ -32,7 +56,7 @@ def normalize_tab_access(value) -> dict[str, bool]:
         value = {}
 
     normalized = {}
-    for key in TAB_ACCESS_KEYS:
+    for key in TAB_ACCESS_KEYS + SUB_TAB_KEYS:
         raw = value.get(key, True)
         if isinstance(raw, str):
             raw = raw.strip().lower() in ("1", "true", "yes", "on")

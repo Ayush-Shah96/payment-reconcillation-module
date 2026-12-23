@@ -2375,7 +2375,7 @@ body, .enterprise-shell { background: #F4F3EF; }
 .recon-invoice-panel { position: fixed; z-index: 90; padding: 12px; border: 1px solid #D5D9E3; border-radius: 12px; background: #fff; box-shadow: 0 16px 44px rgba(11,22,47,.22); }
 .recon-inferred-table { min-width: 1060px; }
 .recon-inferred-table .recon-company-band-button { flex-wrap: wrap; row-gap: 4px; }
-.bank-statement-table { width: 100%; min-width: 1100px; border-collapse: separate; border-spacing: 0; font-size: 11px; }
+.bank-statement-table { width: 100%; min-width: 980px; border-collapse: separate; border-spacing: 0; font-size: 11px; }
 .bank-statement-table thead { position: sticky; top: 0; z-index: 2; }
 .bank-statement-table thead th { padding: 10px 12px; color: #596274; border-bottom: 1px solid #DFE1E6; background: #ECEBE7; font-size: 9px; font-weight: 850; letter-spacing: .06em; text-align: left; text-transform: uppercase; white-space: nowrap; }
 .bank-statement-table thead th.is-num, .bank-statement-table td.is-num { text-align: right; }
@@ -2468,3 +2468,22 @@ th.is-num .col-head { justify-content: flex-end; }
 .recon-invoice-only-modal { width: min(980px, 96vw); height: auto; max-height: 92vh; }
 .recon-invoice-only-modal > .recon-voucher-pane { min-height: 0; max-height: calc(92vh - 92px); overflow-y: auto; }
 .recon-invoice-only-modal .recon-voucher-scroll { max-height: min(58vh, 620px); }
+
+/* Credit Limits: header buttons line up with their column (amounts right, usage centred). */
+.credit-table th.is-num .col-head { justify-content: flex-end; width: 100%; }
+.credit-table th.credit-center .col-head { justify-content: center; }
+.credit-table .col-head { text-transform: uppercase; letter-spacing: 0.07em; font: inherit; font-weight: 600; }
+
+/* Reconciliation > Daily Analysis */
+.day-table { border-collapse: separate; border-spacing: 0; font-size: 11px; }
+.day-table > thead { position: sticky; top: 0; z-index: 2; }
+.day-table > thead th { padding: 9px 12px; background: #ECEBE7; border-bottom: 1px solid #DFE1E6; color: #596274; font-size: 9px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; text-align: left; white-space: nowrap; }
+.day-table > tbody > tr > td, .day-table > tfoot td { padding: 8px 12px; border-bottom: 1px solid #F0EFEC; color: #374151; vertical-align: top; }
+.day-table > tfoot td { position: sticky; bottom: 0; background: #F6F5F1; font-weight: 800; }
+.day-table .is-num, .day-sub .is-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.day-table > thead th.is-num { text-align: right; }
+.day-table th.is-num .col-head { justify-content: flex-end; width: 100%; }
+.day-table .col-head { font: inherit; letter-spacing: inherit; text-transform: inherit; }
+.day-table td small { display: block; font-size: 9px; font-weight: 400; color: #94a0b2; }
+.day-sub th { padding: 3px 8px; color: #8490a2; font-size: 8.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; text-align: left; border-bottom: 1px solid #EEF0F4; }
+.day-sub td { padding: 4px 8px; border-bottom: 1px solid #F5F6F9; }

@@ -1,4 +1,5 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
 
@@ -105,7 +106,14 @@ function ComparisonChart({ data, emptyLabel = 'No forecast data available for th
 export default function ForecastWorkspace() {
   const [month, setMonth] = useState(localMonth);
   const [collectionSource, setCollectionSource] = useState('BANK_STATEMENTS');
+  const { ready: accessReady, allowed } = useTabAccess();
   const [view, setView] = useState('calendar');
+  // A view that is switched off for this person is never left open.
+  useEffect(() => {
+    if (!accessReady) return;
+    const open = ['calendar', 'weekly', 'monthly'].filter((k) => allowed(`forecast.${k}`));
+    if (!open.includes(view)) setView(open[0] || '');
+  }, [accessReady, allowed, view]);
   const [days, setDays] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -334,9 +342,10 @@ export default function ForecastWorkspace() {
 
   const varianceClass = activeStats.variance === null ? 'is-empty' : 'is-variance';
   const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const modes = [{ key: 'calendar', label: 'Daily Calendar' }, { key: 'weekly', label: 'Weekly' }, { key: 'monthly', label: 'Monthly' }];
+  const modes = [{ key: 'calendar', label: 'Daily Calendar' }, { key: 'weekly', label: 'Weekly' }, { key: 'monthly', label: 'Monthly' }].filter((m) => allowed(`forecast.${m.key}`));
   const chartData = view === 'weekly' ? weeklyRows : monthlyRows;
 
+  if (accessReady && !modes.length) return <div className="enterprise-state">{NO_VIEW}</div>;
   return <div ref={calendarRef} className={`forecast-calendar-workspace${calendarExpanded ? ' is-calendar-fullscreen' : ''}${autoLandscape ? ' is-auto-landscape' : ''}${landscapeFallback ? ' is-landscape-fallback' : ''}`}>
     <div className="forecast-workspace-toolbar">
       {autoLandscape && <button type="button" className="forecast-landscape-menu" aria-label="Open navigation" onClick={() => window.dispatchEvent(new Event('open-app-sidebar'))}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>}

@@ -32,6 +32,7 @@ from apps.analytics.routes import router as analytics_router
 from apps.analytics.discount_run_routes import router as discount_run_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
+from apps.reconciliation.day_analysis import router as reconciliation_day_router
 from apps.reconciliation.cheques import router as reconciliation_cheque_router
 from apps.reconciliation.bookledger import router as reconciliation_ledger_router
 from apps.sales.routes import router as sales_router
@@ -157,7 +158,7 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
         return ("settings",)
     if path.startswith("/invoices/salesmen"):
         return ("dashboard", "invoices")
-    if path.startswith("/payments"):
+    if path.startswith(("/payments", "/payment-collection")):
         return ("payments",)
     if path.startswith("/upload"):
         # The legacy upload endpoint handles both master-data files and
@@ -198,6 +199,32 @@ def _api_tab_requirements(path: str, method: str, query: str = ""):
     return None
 
 
+# Server side of the per-view switches, for the data that only one view shows. A request passes if any listed view is on.
+_API_VIEW_REQUIREMENTS = (
+    ("/payment-collection", ("payments.collection",)),
+    ("/payments/discounts", ("payments.discounts",)),
+    ("/reconciliation/sales/collections", ("payments.collected",)),
+    ("/reconciliation/sales/receipts", ("payments.invoices",)),
+    ("/reconciliation/day-analysis", ("reconciliation.analysis",)),
+    ("/reconciliation/statement-lines", ("reconciliation.statement",)),
+    ("/reconciliation/approved-invoices", ("reconciliation.approved",)),
+    ("/master-data/reports", ("upload.reports",)),
+    ("/master-data/customer-master/download", ("upload.directory.data", "upload.reports")),
+    ("/master-data/customer-master", ("upload.directory.data",)),
+    ("/reconciliation/upload/statements", ("upload.statements.statements",)),
+    ("/reconciliation/upload/cheques", ("upload.statements.cheques",)),
+    ("/reconciliation/upload/ledger", ("upload.statements.ledgers",)),
+)
+
+
+def _api_view_requirements(path: str):
+    for prefix in ("/api/v1", "/api"):
+        if path.startswith(prefix + "/"):
+            path = path[len(prefix):]
+            break
+    return next((views for start, views in _API_VIEW_REQUIREMENTS if path == start or path.startswith(start + "/")), None)
+
+
 @app.middleware("http")
 async def request_timing(request: Request, call_next):
     """Expose server processing time without logging request bodies or sensitive query values."""
@@ -234,7 +261,8 @@ async def enforce_user_tab_access(request: Request, call_next):
     if request.method == "OPTIONS":
         return await call_next(request)
     required_tabs = _api_tab_requirements(request.url.path, request.method, request.url.query)
-    if not required_tabs:
+    views = _api_view_requirements(request.url.path)
+    if not required_tabs and not views:
         return await call_next(request)
 
     token = request.cookies.get("impersonate_token")
@@ -277,8 +305,10 @@ async def enforce_user_tab_access(request: Request, call_next):
             verdict = {"tabs": tabs}
             response_cache.put_access(user_id, verdict)
         tabs = verdict["tabs"]
-        if tabs is not None and not any(tabs.get(key, False) for key in required_tabs):
+        if tabs is not None and required_tabs and not any(tabs.get(key, False) for key in required_tabs):
             return JSONResponse(status_code=403, content={"detail": "You do not have access to this section"})
+        if tabs is not None and views and not any(tabs.get(key, True) for key in views):
+            return JSONResponse(status_code=403, content={"detail": "You do not have access to this view"})
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     except Exception:
@@ -319,7 +349,7 @@ routers = [
     authentication_router, administration_router, customers_router, customer_master_router, invoices_router, payments_router,
     commitments_router, reminders_router, snapshots_router, reports_router,
     templates_router, automation_router, actions_router, staff_router, users_router,
-    analytics_router, discount_run_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, reconciliation_ledger_router, sales_router, mapping_router, payment_collection_router,
+    analytics_router, discount_run_router, uploads_router, settings_router, workflow_router, workspace_router, health_router, reconciliation_router, reconciliation_cheque_router, reconciliation_ledger_router, sales_router, mapping_router, payment_collection_router, reconciliation_day_router,
 ]
 for api_router in routers:
     app.include_router(api_router, prefix="/api")

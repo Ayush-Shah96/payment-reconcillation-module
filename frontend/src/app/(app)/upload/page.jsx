@@ -1,4 +1,5 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useToast } from '@/lib/toast';
@@ -115,8 +116,11 @@ export default function MasterDataPage() {
     const { effectiveUser, isImpersonating } = useEffectiveSession();
     const role = String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase();
     const isAdmin = ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'].includes(role);
-    const visibleTabs = ['SALESMAN', 'SALES_REP'].includes(role) ? TABS.filter(t => t.key === 'directory') : TABS.filter(t => isAdmin || !t.adminOnly);
-    useEffect(() => { if (role && !visibleTabs.some(t => t.key === activeTab)) setActiveTab(visibleTabs[0].key); }, [role, visibleTabs.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    const { ready: accessReady, allowed } = useTabAccess();
+    const viewsOf = (tab) => (SUBS[tab] || []).filter(([k]) => allowed(`upload.${tab}.${k}`));
+    const roleTabs = ['SALESMAN', 'SALES_REP'].includes(role) ? TABS.filter(t => t.key === 'directory') : TABS.filter(t => isAdmin || !t.adminOnly);
+    const visibleTabs = roleTabs.filter(t => (SUBS[t.key] ? viewsOf(t.key).length > 0 : allowed(`upload.${t.key}`)));
+    useEffect(() => { if (role && visibleTabs.length && !visibleTabs.some(t => t.key === activeTab)) setActiveTab(visibleTabs[0].key); }, [role, visibleTabs.length, activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
     const [subs, setSubs] = useState(() => { const v = searchParams.get('sub'); return v ? { [searchParams.get('tab') || '']: v } : {}; });
     const [uploadState, setUploadState] = useState({ uploading: false, result: null, error: '' });
     const fileRef = useRef(null);
@@ -174,9 +178,11 @@ export default function MasterDataPage() {
         }
     }
     const isSales = ['SALESMAN', 'SALES_REP'].includes(role);
-    const subList = SUBS[activeTab] || [];
+    const subList = viewsOf(activeTab);
     const sub = subList.some(([k]) => k === subs[activeTab]) ? subs[activeTab] : subList[0]?.[0];
     const go = (tab, next) => { setActiveTab(tab); if (next) setSubs(v => ({ ...v, [tab]: next })); router.replace(`/upload?tab=${tab}${next ? `&sub=${next}` : ''}`, { scroll: false }); };
+    if (!accessReady) return <div className="enterprise-state">Loading…</div>;
+    if (!visibleTabs.length) return <div className="enterprise-state">{NO_VIEW}</div>;
     return (<div className="master-data-page flex h-full flex-col overflow-hidden bg-[#f4f3ef]">
       {/* Banner: the sections, edge to edge. Sections the person cannot use are not shown. */}
       <div className="shrink-0 bg-[#00072D] px-4 pt-2 md:px-5" role="tablist" aria-label="Master data sections">
@@ -196,7 +202,7 @@ export default function MasterDataPage() {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 md:p-5">
         {activeTab === 'outstanding' && visibleTabs.some(t => t.key === 'outstanding') && (<div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden"><OutstandingTab /></div>)}
-        {activeTab === 'reports' && isAdmin && <MasterReports />}
+        {activeTab === 'reports' && isAdmin && visibleTabs.some(t => t.key === 'reports') && <MasterReports />}
         {activeTab === 'directory' && sub === 'data' && <CustomerMaster canEdit={!isSales} />}
         {activeTab === 'directory' && sub === 'contacts' && <div className="master-data-panel-wrap flex min-h-0 flex-1 flex-col overflow-hidden"><CustomerDirectoryTab /></div>}
         {activeTab === 'people' && visibleTabs.some(t => t.key === 'people') && <div className="master-data-panel-wrap flex min-h-0 flex-1 flex-col overflow-hidden"><PeopleDirectoryTab key={sub} group={sub} /></div>}

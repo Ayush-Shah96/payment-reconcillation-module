@@ -1,4 +1,5 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSession } from 'next-auth/react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -10,6 +11,7 @@ import { DEFAULT_TEMPLATES } from '@/lib/defaultTemplates';
 import { SalesmanMultiSelect } from '@/components/settings/SalesmanMultiSelect';
 import UsageLogs from '@/components/settings/UsageLogs';
 import MappingTab from '@/components/settings/MappingTab';
+import AccessEditor, { fullMap } from '@/components/settings/AccessEditor';
 const baseTabs = [
     { key: 'templates', label: 'Templates' },
     { key: 'users', label: 'Users' },
@@ -26,7 +28,7 @@ export default function SettingsPage() {
     const [savedSettings, setSavedSettings] = useState({});
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
-    const [activeTab, setActiveTab] = useState(() => { const t = searchParams.get('tab'); return (t && t !== 'email') ? t : 'templates'; });
+    const [pickedTab, setActiveTab] = useState(() => { const t = searchParams.get('tab'); return (t && t !== 'email') ? t : 'templates'; });
     const isDirty = JSON.stringify(settings) !== JSON.stringify(savedSettings);
     useUnsavedWarning(isDirty);
     const { effectiveUser, isImpersonating } = useEffectiveSession();
@@ -34,7 +36,10 @@ export default function SettingsPage() {
     const isSuperAdmin = userRole === 'SUPER_ADMIN' || userRole === 'SUPERADMIN';
     const isAdmin = userRole === 'ADMIN';
     const canManageUsers = userRole === 'ADMIN' || isSuperAdmin;
-    const filteredTabs = baseTabs.filter(t => !t.adminOnly || isAdmin || isSuperAdmin);
+    const { ready: accessReady, allowed } = useTabAccess();
+    const filteredTabs = baseTabs.filter(t => (!t.adminOnly || isAdmin || isSuperAdmin) && allowed(`settings.${t.key}`));
+    // Views without a tab button (opened by link) keep working; a tab that is switched off falls back to the first one.
+    const activeTab = !baseTabs.some(t => t.key === pickedTab) ? pickedTab : filteredTabs.some(t => t.key === pickedTab) ? pickedTab : (accessReady ? filteredTabs[0]?.key : '');
     function handleTabChange(key) {
         setActiveTab(key);
         router.replace(`/settings?tab=${key}`, { scroll: false });
@@ -517,19 +522,6 @@ const STAFF_ROLES = new Set(['SALESMAN']);
 const GROUP_OF = (role) => (role === 'SALESMAN' || role === 'ACCOUNTANT' ? 'STAFF ACCOUNTS' : 'SYSTEM USERS');
 const ROLE_ORDER = ['SUPER_ADMIN', 'SUPERADMIN', 'ADMIN', 'SALESMAN', 'ACCOUNTANT'];
 const roleRank = (role) => { const i = ROLE_ORDER.indexOf(role); return i < 0 ? ROLE_ORDER.length : i; };
-const TAB_ACCESS_ITEMS = [
-    { key: 'dashboard', label: 'Dashboard' },
-    { key: 'follow-up', label: 'Follow-ups' },
-    { key: 'forecast', label: 'Forecast' },
-    { key: 'reconciliation', label: 'Reconcillation' },
-    { key: 'discounting-option', label: 'Discounting Option' },
-    { key: 'payments', label: 'Payments' },
-    { key: 'invoices', label: 'Invoices' },
-    { key: 'credit-limit', label: 'Credit Limit' },
-    { key: 'upload', label: 'Master Data' },
-    { key: 'sales', label: 'Offers' },
-    { key: 'settings', label: 'Settings' },
-];
 function UsersTab() {
     const [users, setUsers] = useState([]);
     const [showForm, setShowForm] = useState(false);
@@ -540,6 +532,7 @@ function UsersTab() {
     const [editForm, setEditForm] = useState({ name: '', username: '', alias: '', email: '', role: '' });
     const [accessUser, setAccessUser] = useState(null);
     const [accessTabs, setAccessTabs] = useState({});
+    const [accessItems, setAccessItems] = useState([]);
     const [accessLoading, setAccessLoading] = useState(false);
     const [accessSaving, setAccessSaving] = useState(false);
     const [accessError, setAccessError] = useState('');
@@ -732,6 +725,7 @@ function UsersTab() {
             const data = await safeJson(res, {});
             if (!res.ok) throw new Error(data.detail || data.error || 'Unable to load tab access');
             setAccessTabs(data.tabs || {});
+            setAccessItems(data.items || []);
         }
         catch (error) {
             setAccessError(error.message || 'Unable to load tab access');
@@ -853,7 +847,7 @@ function UsersTab() {
         </div>)}
 
       {accessUser && (<div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={() => !accessSaving && setAccessUser(null)}>
-          <div className="w-full max-w-lg rounded-xl border border-[#e0ddd4] bg-white p-5 shadow-xl space-y-4" onClick={e => e.stopPropagation()}>
+          <div className="flex max-h-[90vh] w-full max-w-4xl flex-col gap-3 rounded-xl border border-[#e0ddd4] bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[14px] font-semibold text-gray-900">Tab Access</p>
@@ -862,18 +856,8 @@ function UsersTab() {
               <button onClick={() => setAccessUser(null)} disabled={accessSaving} className="text-gray-400 hover:text-gray-700 text-xl leading-none" aria-label="Close">×</button>
             </div>
             {accessLoading ? <div className="py-8 text-center text-[12px] text-gray-500">Loading permissions…</div> : <>
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[11px] text-gray-500">Enabled sections appear in the user’s sidebar. Disabled sections are blocked by the page and their protected API areas.</p>
-                  <div className="flex gap-2 shrink-0">
-                    <button onClick={() => setAccessTabs(Object.fromEntries(TAB_ACCESS_ITEMS.map(item => [item.key, true])))} className="text-[10.5px] font-medium text-blue-700 hover:underline">Select all</button>
-                    <button onClick={() => setAccessTabs(Object.fromEntries(TAB_ACCESS_ITEMS.map(item => [item.key, false])))} className="text-[10.5px] font-medium text-gray-500 hover:underline">Clear</button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-lg border border-[#e7e4dc] bg-[#fafaf7] p-3">
-                  {TAB_ACCESS_ITEMS.map(item => (<label key={item.key} className="flex items-center gap-2.5 rounded-md px-2 py-2 text-[12.5px] text-gray-700 hover:bg-white cursor-pointer">
-                      <input type="checkbox" checked={accessTabs[item.key] === true} onChange={e => setAccessTabs(current => ({ ...current, [item.key]: e.target.checked }))} className="h-4 w-4 accent-[#1b4f99]"/>
-                      <span>{item.label}</span>
-                    </label>))}
+                <div className="min-h-0 overflow-y-auto rounded-lg bg-[#fafaf7] p-2">
+                  <AccessEditor items={accessItems} value={accessTabs} onChange={setAccessTabs} />
                 </div>
               </>}
             {accessError && <p className="rounded-lg bg-red-50 px-3 py-2 text-[11.5px] text-red-700">{accessError}</p>}
@@ -965,106 +949,120 @@ function RowAction({ icon, label, onClick, danger }) {
     </button>);
 }
 // ── App Access Tab ────────────────────────────────────────────────────────────
-const APP_ACCESS_COLUMNS = [
-  ['dashboard','Dashboard'],['sales','Offers'],['reconciliation','Reconciliation'],['forecast','Forecast'],
-  ['discounting-option','Discounting'],['payments','Payments'],['credit-limit','Credit Limits'],['settings','Settings'],
-];
 function AppAccessTab({ currentUserId }) {
   const [users, setUsers] = useState([]);
-  const [permissions, setPermissions] = useState({});
+  const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState('');
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [mode, setMode] = useState('user');
+  const [query, setQuery] = useState('');
+  const [userId, setUserId] = useState('');
+  const [value, setValue] = useState(null);             // the chosen user's access, as being edited
   const [department, setDepartment] = useState('');
-  const [departmentTabs, setDepartmentTabs] = useState({});
-  const [departmentSaving, setDepartmentSaving] = useState(false);
-  const FIXED_DEPTS = ['Admin', 'Accounts', 'Sales', 'General'];
-  const dynamicDepts = [...new Set(users.map(u => u.department || u.departmentName || 'General'))];
-  const departments = [...new Set([...FIXED_DEPTS, ...dynamicDepts])].sort();
-  const departmentUsers = users.filter(u => (u.department || u.departmentName || 'General') === department && !['SUPER_ADMIN','SUPERADMIN'].includes(u.role));
+  const [deptValue, setDeptValue] = useState({});
+
+  const read = async (url, options) => {
+    const res = await fetch(url, { cache: 'no-store', ...options });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || 'Could not reach the server');
+    return data;
+  };
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const response = await fetch('/api/users/app-access', { cache: 'no-store' });
-      if (!response.ok) throw new Error('Unable to load users');
-      const list = await response.json();
+      const [list, mine] = await Promise.all([read('/api/users/app-access'), read('/api/users/me/tab-access')]);
       setUsers(Array.isArray(list) ? list : []);
-      const values = {};
-      await Promise.all((Array.isArray(list) ? list : []).map(async u => {
-        if (u.role === 'SUPER_ADMIN' || u.role === 'SUPERADMIN') {
-          values[u.id] = Object.fromEntries(APP_ACCESS_COLUMNS.map(([key]) => [key, true]));
-          return;
-        }
-        const res = await fetch(`/api/users/${u.id}/tab-access`, { cache: 'no-store' });
-        if (res.ok) values[u.id] = (await res.json()).tabs || {};
-      }));
-      setPermissions(values);
-    } catch (e) { setError(e.message || 'Unable to load access settings'); }
+      setItems(mine.items || []);
+    } catch (e) { setError(e.message); }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  async function save(user) {
-    setSaving(user.id); setError('');
-    try {
-      const res = await fetch(`/api/users/${user.id}/tab-access`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tabs: permissions[user.id] || {} }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Could not save app access');
-    } catch (e) { setError(e.message || 'Could not save app access'); }
-    finally { setSaving(''); }
+
+  const nameOf = (u) => u.name || u.username || u.email;
+  const user = users.find((u) => u.id === userId);
+  const isSelf = !!user && user.id === currentUserId;
+  const shownUsers = users.filter((u) => `${nameOf(u)} ${u.role}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const deptOf = (u) => u.department || u.departmentName || 'General';
+  const departments = [...new Set(['Admin', 'Accounts', 'Sales', 'General', ...users.map(deptOf)])].sort();
+  const members = users.filter((u) => deptOf(u) === department && u.id !== currentUserId);
+
+  async function choose(u) {
+    setUserId(u.id); setValue(null); setError(''); setNotice('');
+    try { const d = await read(`/api/users/${u.id}/tab-access`); setItems(d.items || items); setValue(d.tabs || {}); }
+    catch (e) { setError(e.message); }
   }
-  function setCell(uid, key, value) {
-    setPermissions(prev => ({ ...prev, [uid]: { ...(prev[uid] || {}), [key]: value } }));
+  const put = (id, tabs) => read(`/api/users/${id}/tab-access`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tabs }) });
+  async function save() {
+    setSaving(true); setError(''); setNotice('');
+    try { const d = await put(user.id, value); setValue(d.tabs || value); setNotice(`Saved for ${nameOf(user)}. It applies when they next open a page.`); }
+    catch (e) { setError(e.message); }
+    finally { setSaving(false); }
   }
-  const [accessMode, setAccessMode] = useState('user');
+  async function applyDepartment() {
+    if (!window.confirm(`Replace the access of all ${members.length} users in ${department} with this selection?`)) return;
+    setSaving(true); setError(''); setNotice('');
+    try { await Promise.all(members.map((u) => put(u.id, deptValue))); setNotice(`Applied to ${members.length} users in ${department}.`); setValue(null); setUserId(''); }
+    catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  }
+
+  const seg = (key) => `px-4 py-2 font-semibold transition-colors ${mode === key ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`;
+  const primary = 'rounded-lg bg-[#1b4f99] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50';
   return <div className="space-y-3">
-    <div className="flex items-center gap-2 flex-wrap">
-      <div className="flex rounded-lg border border-[#c5c2ae] overflow-hidden text-[12px]">
-        <button onClick={() => setAccessMode('user')} className={`px-4 py-2 font-semibold transition-colors ${accessMode==='user' ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>By User</button>
-        <button onClick={() => setAccessMode('dept')} className={`px-4 py-2 font-semibold transition-colors border-l border-[#c5c2ae] ${accessMode==='dept' ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`}>By Department</button>
+    <div className="flex items-center gap-2">
+      <div className="flex overflow-hidden rounded-lg border border-[#c5c2ae] text-[12px]">
+        <button type="button" onClick={() => { setMode('user'); setNotice(''); }} className={seg('user')}>By User</button>
+        <button type="button" onClick={() => { setMode('dept'); setNotice(''); }} className={`${seg('dept')} border-l border-[#c5c2ae]`}>By Department</button>
       </div>
-      <div className="flex-1"/>
-      <button onClick={load} className="px-3 py-1.5 border rounded-lg text-[11px] border-[#c5c2ae] text-gray-600 hover:bg-[#f4f3ef]">Refresh</button>
+      <div className="flex-1" />
+      <button type="button" onClick={() => { setUserId(''); setValue(null); load(); }} className="rounded-lg border border-[#c5c2ae] px-3 py-1.5 text-[11px] text-gray-600 hover:bg-[#f4f3ef]">Refresh</button>
     </div>
-    {error && <p className="text-[12px] text-red-600 bg-red-50 rounded p-2">{error}</p>}
-    {accessMode === 'dept' && <div className="space-y-3 rounded-xl border border-[#e0ddd4] bg-[#fafaf8] p-4">
-      <p className="text-[11px] text-gray-500">Choose a department and set which apps everyone in it can access.</p>
-      <div className="flex items-center gap-2">
-        <select className="rounded-lg border border-[#c5c2ae] bg-white px-3 py-2 text-[12px]" value={department} onChange={e => { setDepartment(e.target.value); setDepartmentTabs({}); }}><option value="">Choose department…</option>{departments.map(d => <option key={d} value={d}>{d}</option>)}</select>
-        {department && <span className="text-[11px] text-gray-500">{departmentUsers.length} users</span>}
+    {error && <p className="rounded bg-red-50 p-2 text-[12px] text-red-600">{error}</p>}
+    {notice && <p role="status" className="rounded bg-green-50 p-2 text-[12px] text-green-700">{notice}</p>}
+
+    {mode === 'user' && <div className="flex flex-col gap-3 md:flex-row md:items-start">
+      <div className="w-full shrink-0 rounded-xl border border-[#e0ddd4] bg-white md:w-60">
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search users…" className="w-full rounded-t-xl border-b border-[#e0ddd4] px-3 py-2 text-[12px] focus:outline-none" />
+        <div className="max-h-[60vh] overflow-y-auto p-1">
+          {loading && <p className="p-3 text-[12px] text-gray-400">Loading users…</p>}
+          {!loading && !shownUsers.length && <p className="p-3 text-[12px] text-gray-400">No users found.</p>}
+          {shownUsers.map((u) => <button key={u.id} type="button" onClick={() => choose(u)} aria-pressed={u.id === userId}
+            className={`block w-full rounded-md px-2.5 py-1.5 text-left ${u.id === userId ? 'bg-[#eef3fb]' : 'hover:bg-[#f7f6f2]'}`}>
+            <span className="block text-[12px] font-medium text-gray-800">{nameOf(u)}</span>
+            <span className="block text-[10px] text-gray-400">{u.role}</span>
+          </button>)}
+        </div>
       </div>
-      {department && <>
-        <div className="flex flex-wrap gap-x-5 gap-y-3 rounded-lg bg-white border border-[#e0ddd4] p-3">
-          {APP_ACCESS_COLUMNS.map(([key,label]) => <label key={key} className="flex items-center gap-2 text-[12px] text-gray-700 cursor-pointer"><input type="checkbox" className="h-3.5 w-3.5 accent-[#1b4f99]" checked={departmentTabs[key] === true} onChange={e => setDepartmentTabs(v => ({...v,[key]:e.target.checked}))}/>{label}</label>)}
-        </div>
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] text-gray-500">Applies to all {departmentUsers.length} non-superadmin users in <b>{department}</b></span>
-          <button disabled={!departmentUsers.length || departmentSaving} onClick={async () => { setDepartmentSaving(true); setError(''); try { const results = await Promise.all(departmentUsers.map(u => fetch(`/api/users/${u.id}/tab-access`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({tabs:departmentTabs})}))); const bad = results.find(r => !r.ok); if (bad) throw new Error('Some department permissions could not be saved.'); await load(); } catch(e) { setError(e.message); } finally { setDepartmentSaving(false); } }} className="rounded-lg bg-[#1b4f99] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50">{departmentSaving ? 'Applying…' : 'Apply to department'}</button>
-        </div>
-      </>}
+      <div className="min-w-0 flex-1 rounded-xl border border-[#e0ddd4] bg-[#fafaf8] p-3">
+        {!user ? <p className="py-8 text-center text-[12px] text-gray-400">Choose a user to set what they can see.</p>
+          : !value ? <p className="py-8 text-center text-[12px] text-gray-400">Loading permissions…</p>
+            : <>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[13px] font-semibold text-gray-900">{nameOf(user)}</p>
+                <button type="button" onClick={save} disabled={saving || isSelf} className={primary}>{isSelf ? 'Your account' : saving ? 'Saving…' : 'Save access'}</button>
+              </div>
+              <AccessEditor items={items} value={value} onChange={(v) => { setValue(v); setNotice(''); }} disabled={isSelf} />
+            </>}
+      </div>
     </div>}
-    {accessMode === 'user' && <div className="border border-[#e0ddd4] rounded-xl overflow-auto max-h-[65vh]">
-      <table className="min-w-[1000px] w-full text-[11px]">
-        <thead className="sticky top-0 bg-[#f0efe9] z-10"><tr><th className="text-left px-3 py-3 min-w-[200px]">User</th>{APP_ACCESS_COLUMNS.map(([key,label]) => <th key={key} className="px-2 py-3 text-center">{label}</th>)}<th className="px-3 py-3">Save</th></tr></thead>
-        <tbody className="divide-y divide-gray-100">
-          {loading ? <tr><td colSpan={APP_ACCESS_COLUMNS.length+2} className="text-center py-8 text-gray-400">Loading users…</td></tr> :
-            users.map(u => {
-              const fixed = ['SUPER_ADMIN','SUPERADMIN'].includes(u.role);
-              const isSelf = currentUserId && u.id === currentUserId;
-              return <tr key={u.id} className="hover:bg-gray-50">
-                <td className="px-3 py-2"><div className="font-medium text-gray-800">{u.name || u.username || u.email}</div><div className="text-[10px] text-gray-400">{u.role} · {u.department || u.departmentName || 'General'}</div></td>
-                {APP_ACCESS_COLUMNS.map(([key]) => <td key={key} className="px-2 py-2 text-center"><input type="checkbox" checked={fixed || !!permissions[u.id]?.[key]} disabled={fixed || isSelf} onChange={e => setCell(u.id,key,e.target.checked)} /></td>)}
-                <td className="px-3 py-2 text-center"><button disabled={fixed || isSelf || saving===u.id} onClick={() => save(u)} className="px-2.5 py-1 rounded bg-[#1b4f99] text-white disabled:opacity-40">{fixed ? 'Full access' : isSelf ? 'Your account' : saving===u.id ? 'Saving…' : 'Save'}</button></td>
-              </tr>;
-            })}
-          {!loading && !users.length && <tr><td colSpan={APP_ACCESS_COLUMNS.length+2} className="text-center py-8 text-gray-400">No users found.</td></tr>}
-        </tbody>
-      </table>
+
+    {mode === 'dept' && <div className="space-y-3 rounded-xl border border-[#e0ddd4] bg-[#fafaf8] p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <select className="rounded-lg border border-[#c5c2ae] bg-white px-3 py-2 text-[12px]" value={department}
+          onChange={(e) => { setDepartment(e.target.value); setDeptValue(fullMap(items)); setNotice(''); }}>
+          <option value="">Choose department…</option>{departments.map((d) => <option key={d} value={d}>{d}</option>)}
+        </select>
+        {department && <span className="text-[11px] text-gray-500">{members.length} users</span>}
+        <div className="flex-1" />
+        {department && <button type="button" onClick={applyDepartment} disabled={!members.length || saving} className={primary}>{saving ? 'Applying…' : 'Apply to department'}</button>}
+      </div>
+      {department && <AccessEditor items={items} value={deptValue} onChange={setDeptValue} />}
     </div>}
   </div>;
 }
+
 // ── Usage Logs Tab ────────────────────────────────────────────────────────────
 const ACTION_TYPE_LABELS = {
     LOGIN: 'Logins',

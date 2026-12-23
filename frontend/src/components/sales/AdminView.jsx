@@ -1,4 +1,5 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from './Dialogs';
@@ -11,11 +12,16 @@ import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/
 const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['targets', 'Targets'], ['customers', 'Customers'], ['meetings', 'Meetings'], ['formats', 'Offer formats']];
 
 export default function AdminView({ data, reload, onError, notify, tick = 0 }) {
-  const [tab, setTab] = useState('offered');
+  const [picked, setTab] = useState('offered');
+  const { ready, allowed } = useTabAccess();
+  const tabs = TABS.filter(([k]) => allowed(`sales.${k}`));
+  const tab = tabs.some(([k]) => k === picked) ? picked : tabs[0]?.[0];
+  if (!ready) return <div className="text-sm text-[#77839a]">Loading…</div>;
+  if (!tab) return <div className="text-sm text-[#77839a]">{NO_VIEW}</div>;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-1 border-b border-[#e4e9f1]" role="tablist">
-        {TABS.map(([k, l]) => (
+        {tabs.map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`-mb-px border-b-2 px-4 py-2 text-sm ${tab === k ? 'border-[#315bd6] font-semibold text-[#2448b6]' : 'border-transparent text-[#77839a]'}`}>{l}</button>
         ))}

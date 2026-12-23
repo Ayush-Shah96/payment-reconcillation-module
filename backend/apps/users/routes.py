@@ -30,7 +30,7 @@ def _may_manage_tab_access(db, actor, target_id):
 
 def _get_tab_access(db, target_id, target_role=None):
     if target_role in ("SUPER_ADMIN", "SUPERADMIN"):
-        return {item["key"]: True for item in TAB_ACCESS_ITEMS}
+        return normalize_tab_access({})
     tabs = normalize_tab_access(_setting(db, TAB_ACCESS_SETTING_PREFIX + str(target_id)))
     return tabs
 

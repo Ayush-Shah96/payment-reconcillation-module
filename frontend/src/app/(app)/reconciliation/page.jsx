@@ -1,7 +1,9 @@
 'use client';
+import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import BankStatementTable from '@/components/payments/BankStatementTable';
 import CollectedView from '@/components/reconciliation/CollectedView';
+import DayAnalysis from '@/components/reconciliation/DayAnalysis';
 import { dateLabel, inr, money, responseError } from '@/components/reconciliation/format';
 import { useSession } from 'next-auth/react';
 import { apiFetch, cachedGet, peekLast } from '@/lib/apiFetch';
@@ -134,7 +136,7 @@ function ApprovedInvoicesTab() {
 }
 
 /* ------------------------------------------------------------------------------------------------------------------ */
-const TABS = [['statement', 'Bank Statement'], ['approved', 'Approved Invoices'], ['collected', 'Collected']];
+const TABS = [['analysis', 'Daily Analysis'], ['statement', 'Bank Statement'], ['approved', 'Approved Invoices'], ['collected', 'Collected']];
 const ADMIN_ROLES = ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'];
 
 export default function ReconciliationPage() {
@@ -142,17 +144,22 @@ export default function ReconciliationPage() {
   const { effectiveUser, isImpersonating } = useEffectiveSession();
   const role = String((isImpersonating ? effectiveUser?.role : session?.user?.role) || '').toUpperCase();
   const isAdmin = ADMIN_ROLES.includes(role);
-  const [tab, setTab] = useState('statement');
+  const [picked, setTab] = useState('analysis');
+  const { ready, allowed } = useTabAccess();
+  const tabs = TABS.filter(([key]) => allowed(`reconciliation.${key}`));
+  const tab = tabs.some(([key]) => key === picked) ? picked : tabs[0]?.[0];
 
   // Reconciliation is the accounts team's page. Salesmen work their receipts in Payments (the server refuses them these lists too).
   if (role === 'SALESMAN') return <div className="recon-workspace recon-dashboard-workspace"><div className="forecast-panel"><div className="forecast-empty">
     Reconciliation is for the Accounts team. Your customer payments are under <a href="/payments" className="font-bold text-[#1b4f99] underline">Payments</a>.</div></div></div>;
+  if (!ready) return <div className="enterprise-state">Loading…</div>;
+  if (!tab) return <div className="enterprise-state">{NO_VIEW}</div>;
   return <div className="recon-workspace recon-dashboard-workspace">
     <div className="recon-view-tabs" role="tablist" aria-label="Reconciliation view">
-      {TABS.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} className={tab === key ? 'is-active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+      {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} className={tab === key ? 'is-active' : ''} onClick={() => setTab(key)}>{label}</button>)}
     </div>
     <div role="tabpanel" aria-labelledby={`tab-${tab}`} className="flex flex-col gap-[11px]">
-      {tab === 'statement' ? <BankStatementTable /> : tab === 'approved' ? <ApprovedInvoicesTab /> : <CollectedView accounts isAdmin={isAdmin} />}
+      {tab === 'analysis' ? <DayAnalysis /> : tab === 'statement' ? <BankStatementTable /> : tab === 'approved' ? <ApprovedInvoicesTab /> : <CollectedView accounts isAdmin={isAdmin} />}
     </div>
   </div>;
 }
