@@ -10,6 +10,15 @@ export function SalesmanMultiSelect({ options, selected, onChange, disabled = fa
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const ref = useRef(null);
+    // The list is placed against the window, so a scrolling table around it cannot cut it off.
+    const [place, setPlace] = useState(null);
+    function openList() {
+        const r = ref.current.getBoundingClientRect();
+        const width = Math.max(r.width, 240);
+        const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+        setPlace(window.innerHeight - r.bottom < 300 ? { left, width, bottom: window.innerHeight - r.top + 4 } : { left, width, top: r.bottom + 4 });
+        setOpen(true);
+    }
     useEffect(() => {
         if (!open)
             return;
@@ -17,8 +26,11 @@ export function SalesmanMultiSelect({ options, selected, onChange, disabled = fa
             if (ref.current && !ref.current.contains(e.target))
                 setOpen(false);
         }
+        const onScroll = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
         document.addEventListener('mousedown', onDown);
-        return () => document.removeEventListener('mousedown', onDown);
+        window.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onScroll);
+        return () => { document.removeEventListener('mousedown', onDown); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', onScroll); };
     }, [open]);
     const labelOf = (id) => options.find((o) => o.value === id)?.label ?? 'Unknown';
     const summary = selected.length === 0
@@ -30,13 +42,13 @@ export function SalesmanMultiSelect({ options, selected, onChange, disabled = fa
     function toggle(id) {
         onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
     }
-    return (<div ref={ref} className="relative min-w-[220px]">
-      <button type="button" disabled={disabled} onClick={() => setOpen((o) => !o)} className="w-full flex items-center justify-between gap-2 border border-[#c5c2ae] rounded-lg px-2 py-1.5 text-[11.5px] bg-white text-left hover:border-[#1b4f99] focus:outline-none focus:border-[#1b4f99] disabled:opacity-60">
+    return (<div ref={ref} className="relative min-w-[140px]">
+      <button type="button" disabled={disabled} onClick={() => (open ? setOpen(false) : openList())} className="w-full flex items-center justify-between gap-2 border border-[#c5c2ae] rounded-lg px-2 py-1.5 text-[11.5px] bg-white text-left hover:border-[#1b4f99] focus:outline-none focus:border-[#1b4f99] disabled:opacity-60">
         <span className="truncate text-gray-700">{summary}</span>
         <span className="text-gray-400 shrink-0">▾</span>
       </button>
 
-      {open && (<div className="absolute z-50 mt-1 w-full min-w-[240px] bg-white border border-[#e0ddd4] rounded-lg shadow-lg p-2 space-y-1.5">
+      {open && (<div style={place} className="fixed z-50 text-left whitespace-normal bg-white border border-[#e0ddd4] rounded-lg shadow-lg p-2 space-y-1.5">
           {options.length > 6 && (<input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search salesmen…" className="w-full border border-[#c5c2ae] rounded-md px-2 py-1 text-[11.5px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]"/>)}
           <div className="max-h-56 overflow-y-auto">
             {shown.length === 0 && (<p className="text-[11px] text-gray-400 px-1.5 py-1">No other salesmen</p>)}

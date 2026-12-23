@@ -164,11 +164,11 @@ export default function OutstandingTab() {
   const uploading = upload.uploading;
   return <div className="flex flex-col lg:flex-row gap-3 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
     <div className="flex flex-col gap-3 shrink-0 lg:w-[460px] lg:min-h-0 lg:overflow-y-auto">
-      {canUpload ? <div className={card}>
+      {canUpload ? <div className={`${card} flex flex-col lg:flex-1`}>
         <h3 className="text-[13px] font-semibold text-gray-900 mb-2">Upload outstanding invoices</h3>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); }}
-          className="w-full rounded-xl border-2 border-dashed border-[#c3cad8] px-4 py-16 text-center hover:border-[#1b4f99] hover:bg-[#f6f8fc] disabled:opacity-70">
+          className="flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#c3cad8] px-4 py-16 text-center lg:min-h-[140px] lg:flex-1 lg:py-6 hover:border-[#1b4f99] hover:bg-[#f6f8fc] disabled:opacity-70">
           <span className="block text-[15px] font-semibold text-[#1b4f99]">{uploading ? (upload.progress >= 99 ? 'Importing rows…' : `Uploading… ${upload.progress}%`) : 'Drag & drop or click to browse'}</span>
           <span className="mt-2 block text-[12px] text-gray-400">.xlsx, .xlsm, .xls, .csv</span>
         </button>

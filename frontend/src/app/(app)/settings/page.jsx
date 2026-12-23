@@ -66,8 +66,8 @@ export default function SettingsPage() {
           </div>
         </div>
       {/* Main content */}
-      <main className="settings-main flex-1 overflow-y-auto bg-[#f8f9fb] p-4 md:p-6">
-        <div className={`settings-card mx-auto ${['users','templates','activity','app-access','mapping','profile'].includes(activeTab) ? 'max-w-none' : 'max-w-5xl'} space-y-4`}>
+      <main className={`settings-main flex-1 min-h-0 overflow-y-auto bg-[#f8f9fb] ${activeTab === 'users' ? 'flex flex-col p-3' : 'p-4 md:p-6'}`}>
+        <div className={`settings-card mx-auto ${['users','templates','activity','app-access','mapping','profile'].includes(activeTab) ? 'max-w-none' : 'max-w-5xl'} ${activeTab === 'users' ? 'flex min-h-[420px] flex-1 flex-col' : 'space-y-4'}`}>
 
           {activeTab === 'company' && (<>
             <Section title="Company Information" desc="Appears in reports, email signatures, and the sidebar.">
@@ -165,9 +165,7 @@ export default function SettingsPage() {
               </Section>
             </>)}
 
-          {activeTab === 'users' && (<Section title="User Management" desc="Manage system users, roles, and the sidebar sections each user can access.">
-              <UsersTab />
-            </Section>)}
+          {activeTab === 'users' && <UsersTab />}
 
           {activeTab === 'mapping' && (isAdmin || isSuperAdmin) && (<Section title="Mapping" desc="Tell the system which users, and which company names, are really the same.">
               <MappingTab />
@@ -550,7 +548,12 @@ function UsersTab() {
     const [syncResult, setSyncResult] = useState(null);
     const infoRef = useRef(null);
     const [showInactive, setShowInactive] = useState(false);
-    const filteredUsers = [...users].filter((u) => showInactive || u.isActive !== false).sort((a, b) => (GROUP_OF(a.role) === GROUP_OF(b.role) ? 0 : GROUP_OF(a.role) === 'SYSTEM USERS' ? -1 : 1) || roleRank(a.role) - roleRank(b.role) || String(a.name || a.username || '').localeCompare(String(b.name || b.username || '')));
+    const [search, setSearch] = useState('');
+    const [group, setGroup] = useState('ALL');
+    const listed = users.filter((u) => showInactive || u.isActive !== false);
+    const needle = search.trim().toLowerCase();
+    const filteredUsers = listed.filter((u) => (group === 'ALL' || GROUP_OF(u.role) === group)
+        && (!needle || [u.name, u.username, u.alias, u.email, u.role.replace(/_/g, ' ')].some((v) => String(v || '').toLowerCase().includes(needle)))).sort((a, b) => (GROUP_OF(a.role) === GROUP_OF(b.role) ? 0 : GROUP_OF(a.role) === 'SYSTEM USERS' ? -1 : 1) || roleRank(a.role) - roleRank(b.role) || String(a.name || a.username || '').localeCompare(String(b.name || b.username || '')));
     const loadUsers = useCallback(() => {
         fetchJson('/api/users?tab=all', undefined, []).then(setUsers);
     }, []);
@@ -764,12 +767,22 @@ function UsersTab() {
         ? ['SUPER_ADMIN', 'ADMIN', 'SALESMAN', 'ACCOUNTANT', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'OPS_HEAD']
         : ['SALESMAN', 'ACCOUNTANT', 'USER', 'COLLECTION_HEAD', 'COLLECTION_AGENT', 'SALES_REP', 'OPS_HEAD'];
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-1.5 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99]';
-    return (<div className="space-y-4">
+    const chips = [['ALL', 'All'], ['SYSTEM USERS', 'System'], ['STAFF ACCOUNTS', 'Staff']];
+    const th = 'border-b border-[#e0e4ec] bg-[#f6f8fb] px-2.5 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.06em] text-gray-500';
+    return (<div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* One table: SYSTEM USERS and STAFF ACCOUNTS */}
-      <div className="flex items-center gap-2 flex-wrap">
-        <label className="flex items-center gap-1.5 text-[12px] text-gray-600 cursor-pointer"><input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="h-3.5 w-3.5 accent-[#1b4f99]"/>Show inactive ({users.filter((u) => u.isActive === false).length})</label>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, username, email or role" aria-label="Search users"
+          className="h-9 w-full max-w-[280px] rounded-lg border border-[#d5d9e2] bg-white px-3 text-[12.5px] focus:border-[#1b4f99] focus:outline-none"/>
+        <div className="flex rounded-lg bg-[#eef1f6] p-0.5" role="group" aria-label="Show">
+          {chips.map(([key, label]) => (<button key={key} type="button" aria-pressed={group === key} onClick={() => setGroup(key)}
+            className={`h-8 rounded-md px-3 text-[12px] font-semibold ${group === key ? 'bg-white text-[#00072D] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+            {label} <span className="font-normal text-gray-400">{key === 'ALL' ? listed.length : listed.filter((u) => GROUP_OF(u.role) === key).length}</span>
+          </button>))}
+        </div>
+        <label className="ml-1 flex cursor-pointer items-center gap-1.5 text-[12px] text-gray-600"><input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="h-3.5 w-3.5 accent-[#1b4f99]"/>Show inactive ({users.filter((u) => u.isActive === false).length})</label>
         <div className="flex-1"/>
-        <button onClick={() => setShowForm(!showForm)} className="flex items-center gap-1.5 bg-[#18181b] hover:bg-[#2d2c28] text-white px-4 py-2 rounded-lg text-[12.5px] font-medium">
+        <button onClick={() => setShowForm(true)} className="flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-4 text-[12.5px] font-medium text-white hover:bg-[#2d2c28]">
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/></svg>
           Add User
         </button>
@@ -778,7 +791,8 @@ function UsersTab() {
 
       {syncResult && <div className="text-[12px] text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">{syncResult}</div>}
 
-      {showForm && (<div className="border border-[#e0ddd4] rounded-xl p-4 space-y-3 bg-[#f4f3ef]">
+      {showForm && (<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setShowForm(false)}>
+          <div role="dialog" aria-label="New user" className="max-h-full w-full max-w-md space-y-3 overflow-y-auto rounded-xl border border-[#e0ddd4] bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
           <p className="font-semibold text-gray-900 text-[13px]">New User</p>
           {[{ key: 'name', label: 'Full Name', type: 'text' }, { key: 'username', label: 'Username (for login)', type: 'text' }, { key: 'email', label: 'Email', type: 'text' }, { key: 'password', label: 'Password', type: 'password' }].map((f) => (<div key={f.key}>
               <label className="block text-[10px] font-semibold uppercase tracking-wide text-gray-400 mb-1">{f.label}</label>
@@ -795,6 +809,7 @@ function UsersTab() {
             <button onClick={createUser} disabled={saving} className="px-4 py-1.5 bg-[#1b4f99] text-white text-[12px] rounded-lg disabled:opacity-60">
               {saving ? 'Creating…' : 'Create User'}
             </button>
+          </div>
           </div>
         </div>)}
 
@@ -869,66 +884,85 @@ function UsersTab() {
           </div>
         </div>)}
 
-      <div className="border border-[#e0ddd4] rounded-xl overflow-x-auto max-h-[60vh] overflow-y-auto">
-        <table className="w-full text-[11.5px]">
-          <thead className="sticky top-0 z-10">
-            <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-              {['Name', 'Username', 'Alias', 'Email', 'Role', 'Active', 'Mapped Salesmen', 'Map OS', 'Actions'].map((h) => (<th key={h} className={`px-2 py-2 text-[9px] font-semibold text-gray-500 uppercase tracking-[0.06em] ${h === 'Actions' ? 'text-right' : 'text-left'}`}>{h}</th>))}
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-[#e0e4ec] bg-white">
+        <table className="w-full min-w-[900px] text-[12px]">
+          <thead className="sticky top-0 z-20">
+            <tr>
+              {['User', 'Email', 'Role', 'Status', 'Mapped Salesmen', 'Map OS', 'Actions'].map((h) => (<th key={h} className={`${th} ${h === 'Actions' ? '!text-right' : ''}`}>{h}</th>))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#f0efe9]">
+          <tbody>
             {filteredUsers.length === 0 ? (<tr>
-                <td colSpan={9} className="px-4 py-8 text-center text-[13px] text-gray-400">
-                  No users found. Use "Add User" to create one, or "Sync Staff" to create salesman logins from the people directory.
+                <td colSpan={7} className="px-4 py-10 text-center text-[13px] text-gray-400">
+                  {users.length ? 'No users match.' : 'No users found. Use "Add User" to create one.'}
                 </td>
-              </tr>) : filteredUsers.flatMap((u, i) => [(i === 0 || GROUP_OF(filteredUsers[i - 1].role) !== GROUP_OF(u.role)) ? (<tr key={`g-${u.id}`} className="bg-[#e9e7de]"><td colSpan={9} className="px-3 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-gray-600">{GROUP_OF(u.role)}</td></tr>) : null, (<tr key={u.id} className={`hover:bg-[#fafaf7] ${confirmDelete === u.id ? 'bg-red-50' : ''}`}>
-                <td className="whitespace-nowrap px-2 py-1.5 font-medium text-gray-900">{u.name || '–'}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.username || '–'}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.alias || '–'}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-gray-500 text-[11px]">{u.email}</td>
-                <td className="whitespace-nowrap px-2 py-1.5">
-                  <span className="text-[10.5px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-100 font-medium">{u.role.replace(/_/g, ' ')}</span>
+              </tr>) : filteredUsers.flatMap((u, i) => [(i === 0 || GROUP_OF(filteredUsers[i - 1].role) !== GROUP_OF(u.role)) ? (<tr key={`g-${u.id}`}><td colSpan={7} className="border-b border-[#e0e4ec] bg-[#eef1f6] px-3 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-gray-500">{GROUP_OF(u.role)}</td></tr>) : null, (<tr key={u.id} className={confirmDelete === u.id ? 'bg-red-50' : 'hover:bg-[#f8faff]'}>
+                <td className="border-b border-[#eef0f4] px-2.5 py-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-[11px] font-bold ${u.isActive ? 'bg-[#e8eefb] text-[#1b4f99]' : 'bg-gray-100 text-gray-400'}`} aria-hidden="true">{initialsOf(u.name || u.username)}</span>
+                    <span className="min-w-0">
+                      <span className="block whitespace-nowrap font-semibold text-gray-900">{u.name || '–'}</span>
+                      <span className="block whitespace-nowrap text-[11px] text-gray-400">{u.username || '–'}{u.alias && u.alias !== u.name ? ` · alias ${u.alias}` : ''}</span>
+                    </span>
+                  </div>
                 </td>
-                <td className="whitespace-nowrap px-3 py-2">
-                  <span className={`text-[10.5px] px-2 py-0.5 rounded-full font-medium ${u.isActive ? 'bg-green-50 text-green-700 border border-green-100' : 'bg-gray-100 text-gray-500'}`}>
-                    {u.isActive ? 'Active' : 'Inactive'}
+                <td className="max-w-[190px] truncate border-b border-[#eef0f4] px-2.5 py-1.5 text-gray-500" title={u.email}>{u.email || '–'}</td>
+                <td className="whitespace-nowrap border-b border-[#eef0f4] px-2.5 py-1.5">
+                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${roleLook(u.role)}`}>{u.role.replace(/_/g, ' ')}</span>
+                </td>
+                <td className="whitespace-nowrap border-b border-[#eef0f4] px-2.5 py-1.5">
+                  <span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${u.isActive ? 'text-green-700' : 'text-gray-400'}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${u.isActive ? 'bg-green-500' : 'bg-gray-300'}`}/>{u.isActive ? 'Active' : 'Inactive'}
                   </span>
                 </td>
-                <td className="px-2 py-1.5 min-w-[130px]">
+                <td className="w-[156px] border-b border-[#eef0f4] px-2.5 py-1.5">
                   {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={salesmanOptionsFor(u)} selected={mappingsByUser[u.id]?.mappedSalesmenIds || []} onChange={(ids) => saveSalesmanMapping(u, ids)} disabled={savingMappingFor === u.id}/> : <span className="text-gray-300">–</span>}
                 </td>
-                <td className="px-2 py-1.5 min-w-[150px]">
-                  {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={osOptions} selected={osMap[u.id] || []} onChange={(labels) => saveOsMap(u, labels)} disabled={savingOsFor === u.id}/> : <span className="text-[11px] text-gray-400">{GROUP_OF(u.role) === 'SYSTEM USERS' ? 'sees all' : 'not needed'}</span>}
+                <td className="w-[156px] border-b border-[#eef0f4] px-2.5 py-1.5">
+                  {u.role === 'SALESMAN' ? <SalesmanMultiSelect options={osOptions} selected={osMap[u.id] || []} onChange={(labels) => saveOsMap(u, labels)} disabled={savingOsFor === u.id}/> : <span className="whitespace-nowrap text-[11px] text-gray-400">{GROUP_OF(u.role) === 'SYSTEM USERS' ? 'Sees all' : 'Not needed'}</span>}
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">
-                  {editingUser?.id === u.id ? (<div className="flex flex-nowrap items-center justify-end gap-1.5">
-                      <button onClick={saveEdit} disabled={saving} className="rounded-md bg-blue-600 px-2.5 py-1 text-[11px] text-white hover:bg-blue-700">Save</button>
-                      <button onClick={() => setEditingUser(null)} className="rounded-md border border-gray-300 px-2.5 py-1 text-[11px] text-gray-600">Cancel</button>
-                    </div>) : confirmDelete === u.id ? (<div className="flex flex-nowrap items-center justify-end gap-1.5">
+                <td className="whitespace-nowrap border-b border-[#eef0f4] px-2.5 py-1.5 text-right">
+                  {confirmDelete === u.id ? (<div className="flex flex-nowrap items-center justify-end gap-1.5">
                       <span className="mr-1 text-[11px] text-red-700">{canManageAll ? 'Delete from the whole system?' : 'Deactivate this login?'}</span>
-                      <button onClick={() => setConfirmDelete(null)} className="rounded-md border border-gray-300 px-2.5 py-1 text-[11px] text-gray-600">Cancel</button>
+                      <button onClick={() => setConfirmDelete(null)} className="rounded-md border border-gray-300 bg-white px-2.5 py-1 text-[11px] text-gray-600">Cancel</button>
                       <button onClick={() => deleteUser(u.id)} className="rounded-md bg-red-600 px-2.5 py-1 text-[11px] text-white">{canManageAll ? 'Delete forever' : 'Deactivate'}</button>
-                    </div>) : (<div className="flex flex-nowrap items-center justify-end gap-1.5">
-                      <button onClick={() => resetPassword(u.id)} title="Reset password" className="rounded-md border border-orange-200 px-2.5 py-1 text-[11px] text-orange-600 hover:bg-orange-50">Password</button>
-                      <button onClick={() => startEdit(u)} title="Edit user" className="rounded-md border border-blue-200 px-2.5 py-1 text-[11px] text-blue-600 hover:bg-blue-50">Edit</button>
-                      {canManageAccessFor(u) && <button onClick={() => openTabAccess(u)} title="Choose sidebar tabs for this user" className="rounded-md border border-violet-200 px-2.5 py-1 text-[11px] text-violet-700 hover:bg-violet-50">Tabs</button>}
-                      {canManageAll && (<button onClick={async () => {
+                    </div>) : (<div className="flex flex-nowrap items-center justify-end gap-0.5">
+                      <RowAction icon="edit" label="Edit user" onClick={() => startEdit(u)}/>
+                      <RowAction icon="key" label="Reset password" onClick={() => resetPassword(u.id)}/>
+                      {canManageAccessFor(u) ? <RowAction icon="tabs" label="Choose sidebar tabs" onClick={() => openTabAccess(u)}/> : <span className="w-7"/>}
+                      {canManageAll && <RowAction icon="eye" label="View as this user" onClick={async () => {
                         await fetch('/api/auth/impersonate', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ userId: u.id }),
                         });
                         window.location.href = '/dashboard';
-                    }} title="View as this user" className="rounded-md border border-purple-200 px-2.5 py-1 text-[11px] text-purple-600 hover:bg-purple-50">View as</button>)}
-                      <button onClick={() => setConfirmDelete(u.id)} title={canManageAll ? 'Delete this user from the whole system' : 'Deactivate this login'} className="rounded-md border border-red-200 px-2.5 py-1 text-[11px] text-red-600 hover:bg-red-50">{canManageAll ? 'Delete' : 'Deactivate'}</button>
+                    }}/>}
+                      <RowAction icon="trash" danger label={canManageAll ? 'Delete user' : 'Deactivate login'} onClick={() => setConfirmDelete(u.id)}/>
                     </div>)}
                 </td>
               </tr>)])}
           </tbody>
         </table>
       </div>
-      <p className="text-[11px] text-gray-400">{filteredUsers.length} user(s)</p>
     </div>);
+}
+const initialsOf = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+const roleLook = (role) => (role === 'SUPER_ADMIN' || role === 'SUPERADMIN' ? 'border-violet-100 bg-violet-50 text-violet-700'
+    : role === 'ADMIN' ? 'border-blue-100 bg-blue-50 text-blue-700'
+    : role === 'SALESMAN' ? 'border-amber-100 bg-amber-50 text-amber-800' : 'border-slate-200 bg-slate-50 text-slate-600');
+const ACTION_PATHS = {
+    edit: 'M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4zM13.5 6.5l4 4',
+    key: 'M14 10a4 4 0 1 0-3.9-3.1L3 14v4h4v-2h2v-2h2l1.1-1.1A4 4 0 0 0 14 10zM15 6.5h.01',
+    tabs: 'M4 5h16v14H4zM9 5v14',
+    eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+    trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+};
+function RowAction({ icon, label, onClick, danger }) {
+    return (<button type="button" onClick={onClick} title={label} aria-label={label}
+      className={`grid h-7 w-7 place-items-center rounded-md text-gray-500 ${danger ? 'hover:bg-red-50 hover:text-red-600' : 'hover:bg-[#e8eefb] hover:text-[#1b4f99]'}`}>
+      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ACTION_PATHS[icon]}/></svg>
+    </button>);
 }
 // ── App Access Tab ────────────────────────────────────────────────────────────
 const APP_ACCESS_COLUMNS = [

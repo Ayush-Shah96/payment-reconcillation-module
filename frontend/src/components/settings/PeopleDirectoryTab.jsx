@@ -64,7 +64,7 @@ export default function PeopleDirectoryTab() {
     }
     const filtered = staff.filter(s => !search || s.name.toLowerCase().includes(search.toLowerCase()));
     const inp = 'border border-[#c5c2ae] rounded px-1.5 py-1 text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-1 focus:ring-blue-100 w-full bg-white';
-    return (<div className="master-data-panel master-data-people bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex flex-col">
+    return (<div className="master-data-panel master-data-people bg-white border border-[#e0ddd4] rounded-xl shadow-sm overflow-hidden flex min-h-0 flex-1 flex-col">
       {/* Header */}
       <div className="px-3 py-1.5 bg-[#f4f7ff] border-b border-[#e0ddd4] text-[11px] text-[#4c5a71]">People in this directory are your team members (salespeople, ops, collection heads). They are not system users — add them here to assign to customers. Changes save immediately on clicking Save.</div>
       <div className="px-3 py-2 border-b border-[#e0ddd4] flex flex-wrap items-center gap-3">
@@ -114,7 +114,7 @@ export default function PeopleDirectoryTab() {
       </div>)}
 
       {/* v16-style inline editable table */}
-      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1" style={{ maxHeight: 'calc(100vh - 380px)' }}>
+      <div className="master-data-table-wrap overflow-x-auto overflow-y-auto flex-1">
         {loading ? (<div className="text-center py-10 text-gray-400 text-[13px]">Loading…</div>) : (<table className="w-full text-[12px]">
             <thead className="sticky top-0 z-10">
               <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">

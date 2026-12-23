@@ -1,11 +1,16 @@
-"""Master Data > Reports (administrators only): the salesman-wise overdue outstanding workbooks and the exposure sheet.
+"""Master Data > Reports (administrators only): the salesman-wise outstanding workbooks (due and not yet due) and the exposure sheet.
 
-Every download is built afresh from the invoices of the newest outstanding upload, in the look of the team's own workbook.
+The outstanding workbooks are built afresh from the invoices of the newest upload, in the look of the team's own workbook.
+In the workbook the overdue days are formulas on the date in cell J1 of the first sheet (negative: not yet due), so
+changing that date updates every sheet, the Due / Not Due split of the Exposure sheet included.
+The upload before it can be downloaded too: its open balances are read from the daily outstanding ledger.
+The delay baseline is a fixed reference file (weighted_delay_baseline.xlsx, next to this module): replace the file to update it.
 """
 from __future__ import annotations
 
 import io
 import re
+import zipfile
 from copy import copy
 from datetime import date, datetime
 from pathlib import Path
@@ -14,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from apps.analytics.outstanding_ledger import invoice_key, table_exists
 from apps.analytics.payment_days import normalize_customer_name
 from apps.customers import master as M
 from apps.customers.salesman_alias import NONE_LABEL, SALESMEN, canonical
@@ -21,6 +27,7 @@ from apps.legacy_api.common import _json, _require_user, _rows, _setting, _uploa
 
 router = APIRouter(tags=["Reports"])
 TEMPLATE = Path(__file__).with_name("os_template.xlsx")
+BASELINE = Path(__file__).with_name("weighted_delay_baseline.xlsx")
 
 
 def _day(v) -> date | None:
@@ -54,6 +61,32 @@ def open_lines(db) -> list[dict]:
     return [_line(r["customer"], r["number"], r["invoiceDate"], r["dueDate"], r["amount"], r["os"], r["terms"], r["extra"]) for r in rows]
 
 
+def previous_date(db, as_on: date) -> date | None:
+    """The upload day before the newest one, if the ledger holds it."""
+    if not table_exists(db):
+        return None
+    rows = _rows(db, 'SELECT MAX("asOn") AS d FROM public."OutstandingLedger" WHERE "asOn" < :d', {"d": as_on})
+    return _day(rows[0]["d"]) if rows and rows[0]["d"] else None
+
+
+def lines_on(db, day: date) -> list[dict]:
+    """Every invoice that was open in the upload of ``day``: the balance and due date as that file had them, the other
+    details (invoice date, amount, terms, item) from the invoice itself."""
+    ledger = _rows(db, '''SELECT l."customerId" AS cid, COALESCE(c.name, l."customerName") AS customer, l."invoiceKey" AS ikey,
+        l."invoiceNumber" AS number, l."dueDate" AS due, l.outstanding AS os
+        FROM public."OutstandingLedger" l LEFT JOIN public."Customer" c ON c.id=l."customerId" WHERE l."asOn"=:d''', {"d": day})
+    details = {}
+    for r in _rows(db, INVOICES + '''WHERE i."customerId" IN (SELECT "customerId" FROM public."OutstandingLedger" WHERE "asOn"=:d)
+                    ORDER BY i."updatedAt"''', {"d": day}):
+        details[(str(r["cid"]), invoice_key(r["number"]))] = r
+    out = []
+    for r in ledger:
+        d = details.get((str(r["cid"]), r["ikey"])) or {}
+        out.append(_line(r["customer"], r["number"], d.get("invoiceDate"), r["due"], d.get("amount"), r["os"], d.get("terms"), d.get("extra")))
+    out.sort(key=lambda x: (x["invoiceDate"] or date.min, str(x["number"])))
+    return out
+
+
 def assign(db, lines: list[dict]) -> list[str]:
     """Puts the Customer Master's salesman and reviewer on every line; returns the reviewers the master names."""
     index = M.lookup(db)
@@ -70,15 +103,15 @@ def assign(db, lines: list[dict]) -> list[str]:
     return sorted(names.values(), key=str.lower)
 
 
-def overdue_by_salesman(lines: list[dict], as_on: date, reviewer: str = "") -> dict[str, dict[str, list[dict]]]:
-    """{salesman: {customer: [invoices due on or before the upload date, oldest first]}}."""
+def by_salesman_customer(lines: list[dict], as_on: date, reviewer: str = "") -> dict[str, dict[str, list[dict]]]:
+    """{salesman: {customer: [every open invoice, due or not yet due, oldest first]}}.
+    ``days`` is the number of days overdue: negative for an invoice not yet due, empty when there is no due date."""
     out: dict[str, dict[str, list[dict]]] = {}
     for l in lines:
-        if not l["due"] or l["due"] > as_on or l["os"] <= 0:
+        if l["os"] <= 0 or (reviewer and l["reviewer"].lower() != reviewer.lower()):
             continue
-        if reviewer and l["reviewer"].lower() != reviewer.lower():
-            continue
-        out.setdefault(l["salesman"], {}).setdefault(l["customer"], []).append({**l, "days": (as_on - l["due"]).days})
+        days = (as_on - l["due"]).days if l["due"] else None
+        out.setdefault(l["salesman"], {}).setdefault(l["customer"], []).append({**l, "days": days})
     for customers in out.values():
         for invoices in customers.values():
             invoices.sort(key=lambda x: x["invoiceDate"] or date.min)
@@ -121,6 +154,35 @@ def _heading(salesman: str) -> str:
     return others[0] if others and "BULK" in others[0].upper() else salesman
 
 
+def _quoted(title: str) -> str:
+    return "'" + title.replace("'", "''") + "'"
+
+
+def _with_values(body: bytes, values: dict[int, dict[str, object]]) -> bytes:
+    """openpyxl saves formulas without their results, so a file opened in Protected View or previewed on a phone would show
+    empty cells. This writes the result beside each formula. ``values`` is {sheet number (1 first): {cell: result}}."""
+    def fill(xml: str, cells: dict) -> str:
+        def one(m):
+            v = cells.get(m["ref"])
+            if v is None:
+                return m[0]
+            attrs = re.sub(r' t="[^"]*"', "", m["attrs"])
+            if isinstance(v, str):
+                attrs, v = attrs + ' t="str"', v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            return f'<c r="{m["ref"]}"{attrs}><f>{m["f"]}</f><v>{v}</v></c>'
+        return re.sub(r'<c r="(?P<ref>[A-Z]+[0-9]+)"(?P<attrs>[^>]*)><f>(?P<f>[^<]*)</f><v\s*(?:/>|></v>)</c>', one, xml)
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(body)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            m = re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", item.filename)
+            if m and int(m[1]) in values:
+                data = fill(data.decode("utf-8"), values[int(m[1])]).encode("utf-8")
+            dst.writestr(item, data)
+    return out.getvalue()
+
+
 def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict]) -> bytes:
     """Fills os_template.xlsx, which holds the look of the team's own workbook: one example of every kind of row."""
     from openpyxl import load_workbook
@@ -144,14 +206,30 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
             c._style = copy(look)
 
     used: set = set()
+    serial = (as_on - date(1899, 12, 30)).days       # the date as Excel stores it
+    master = ""                                      # the date cell every other sheet follows
+    results: dict[str, dict[str, object]] = {}       # sheet -> cell -> result of its formula
+    sheet_of: dict[str, str] = {}                    # customer -> the sheet holding its invoices
+
+    def formula(ws, ref, text, result, look=None):
+        c = ws[ref]
+        c.value = text
+        if look is not None:
+            c._style = copy(look)
+        results.setdefault(ws.title, {})[ref] = result
+
     for salesman, customers in by_salesman.items():
         ws = wb.copy_worksheet(proto)
         ws.title = _sheet_title(salesman, used)
         for column, width in WIDTHS.get(salesman, {}).items():
             ws.column_dimensions[column].width = width
         put(ws, 1, 1, _heading(salesman))
-        put(ws, 1, 2, f"{company} OVER DUE OUTSTANDING AS ON ")
-        put(ws, 1, 10, as_on)
+        put(ws, 1, 2, f"{company} OUTSTANDING AS ON ")
+        if master:
+            formula(ws, "J1", f"={master}", serial)
+        else:
+            put(ws, 1, 10, as_on)
+            master = f"{_quoted(ws.title)}!$J$1"
         ws.delete_rows(3, 3)
         r, grand_amount, grand_os = 3, 0.0, 0.0
         for customer in sorted(customers, key=str.upper):
@@ -161,6 +239,10 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
                           inv["amount"] or None, inv["os"], total_expo.get(customer, 0))
                 for col, value in enumerate(values, 1):
                     put(ws, r, col, value, looks[0][col - 1])
+                if inv["due"]:
+                    formula(ws, f"G{r}", f"=$J$1-E{r}", inv["days"])
+                    ws[f"G{r}"].number_format = "0"
+                sheet_of[customer] = ws.title
                 amount += inv["amount"]
                 os_total += inv["os"]
                 r += 1
@@ -177,57 +259,95 @@ def build_workbook(company: str, as_on: date, by_salesman: dict, expo: list[dict
 
     looks = [[copy(expo_ws.cell(r, c)._style) for c in range(1, 5)] for r in (4, 5)]
     expo_ws.delete_rows(4, 2)
-    put(expo_ws, 1, 1, f"{company} EXPOSURE AS ON {as_on:%d/%m/%Y}")
+    heading = f"{company} EXPOSURE AS ON {as_on:%d/%m/%Y}"
+    if master:
+        quoted = company.replace('"', '""')
+        formula(expo_ws, "A1", f'="{quoted} EXPOSURE AS ON "&TEXT({master},"dd/mm/yyyy")', heading)
+    else:
+        put(expo_ws, 1, 1, heading)
     r = 4
     for x in expo:
         for col, value in enumerate((x["customer"], x["due"] or None, x["notDue"] or None, x["total"]), 1):
             put(expo_ws, r, col, value, looks[0][col - 1])
+        sheet = sheet_of.get(x["customer"])
+        if sheet:                                        # due = what is 0 or more days overdue on that customer's sheet
+            q, name = _quoted(sheet), x["customer"]
+            criteria = f"$A{r}"
+            if re.search(r"[*?~]|^[<>=]", name):          # characters SUMIFS would read as a pattern
+                criteria = '"=' + re.sub(r"([*?~])", r"~\1", name).replace('"', '""') + '"'
+            formula(expo_ws, f"B{r}", f'=SUMIFS({q}!$I:$I,{q}!$A:$A,{criteria},{q}!$G:$G,">=0")', x["due"])
+            formula(expo_ws, f"C{r}", f"=D{r}-B{r}", x["notDue"])
+            for ref in (f"B{r}", f"C{r}"):                # nothing shows as an empty cell, as before
+                fmt = expo_ws[ref].number_format
+                fmt = "#,##0.00" if fmt == "General" else fmt.split(";")[0]
+                expo_ws[ref].number_format = f"{fmt};-{fmt};"
         r += 1
     for col, value in enumerate(("Grand Total", *(sum(x[k] for x in expo) for k in ("due", "notDue", "total"))), 1):
         put(expo_ws, r, col, value, looks[1][col - 1])
+    if master and r > 4:
+        for letter, key in (("B", "due"), ("C", "notDue")):
+            formula(expo_ws, f"{letter}{r}", f"=SUM({letter}4:{letter}{r - 1})", sum(x[key] for x in expo))
     wb.active = 0
 
     buf = io.BytesIO()
     wb.save(buf)
-    return buf.getvalue()
+    by_number = {i: results[ws.title] for i, ws in enumerate(wb.worksheets, 1) if ws.title in results}
+    return _with_values(buf.getvalue(), by_number)
 
 
 # ---------- API ----------
-def _collect(db):
+def _collect(db, day: str = "latest"):
     as_on = upload_date(db)
-    lines = open_lines(db)
+    if day == "previous":
+        as_on = previous_date(db, as_on)
+        if not as_on:
+            raise HTTPException(404, "There is no earlier upload to report on.")
+        lines = lines_on(db, as_on)
+    else:
+        lines = open_lines(db)
     reviewers = assign(db, lines)
     return as_on, lines, reviewers
 
 
 @router.get("/master-data/reports")
 def cards(db: Session = Depends(get_db), user=Depends(_require_user)):
-    """The workbooks that can be downloaded, with what each holds right now."""
+    """What the outstanding workbooks hold right now."""
     _upload_admin(user)
-    as_on, lines, reviewers = _collect(db)
-
-    def summary(reviewer: str = ""):
-        by = overdue_by_salesman(lines, as_on, reviewer)
-        return {"reviewer": reviewer, "salesmen": [_sheet_title(s, set()) for s in by],
-                "overdue": sum(i["os"] for c in by.values() for v in c.values() for i in v)}
-
+    as_on, lines, _reviewers = _collect(db)
+    by = by_salesman_customer(lines, as_on)
     expo = exposure(lines, as_on)
-    return {"as_on": as_on.isoformat(), "reports": [x for x in (summary(r) for r in reviewers) if x["salesmen"]], "all": summary(),
+    invoices = [i for c in by.values() for v in c.values() for i in v]
+    previous = previous_date(db, as_on)
+    return {"as_on": as_on.isoformat(), "previous": previous.isoformat() if previous else None,
+            "all": {"salesmen": len(by), "outstanding": sum(i["os"] for i in invoices),
+                    "overdue": sum(i["os"] for i in invoices if i["days"] is not None and i["days"] >= 0)},
             "exposure": {"customers": len(expo), "total": sum(x["total"] for x in expo)}}
+
+
+@router.get("/master-data/reports/baseline")
+def baseline(user=Depends(_require_user)):
+    """The Baseline sheet of the weighted delay workbook: a fixed reference, served as saved."""
+    _upload_admin(user)
+    if not BASELINE.exists():
+        raise HTTPException(404, "The baseline file is not on the server.")
+    return Response(BASELINE.read_bytes(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="Weighted_Delay_Baseline.xlsx"'})
 
 
 @router.get("/master-data/reports/download")
 def download(report: str = Query("os", pattern="^(os|exposure)$"), reviewer: str = "",
+             day: str = Query("latest", pattern="^(latest|previous)$"),
              db: Session = Depends(get_db), user=Depends(_require_user)):
     _upload_admin(user)
-    as_on, lines, _reviewers = _collect(db)
+    as_on, lines, _reviewers = _collect(db, day)
     company = str(_setting(db, "company_name", "") or "").strip()
     company = (company if company and company != "Your Company" else "CHEMNINE LLP").upper()
-    by = overdue_by_salesman(lines, as_on, reviewer) if report == "os" else {}
+    by = by_salesman_customer(lines, as_on, reviewer) if report == "os" else {}
     if report == "os" and not by:
-        raise HTTPException(404, "Nothing is overdue for this choice.")
+        raise HTTPException(404, "Nothing is outstanding for this choice.")
     body = build_workbook(company, as_on, by, exposure(lines, as_on))
     who = re.sub(r"[^A-Za-z0-9]+", "_", reviewer).strip("_").upper() or "ALL"
-    name = f"{who}_OS.xlsx" if report == "os" else "EXPOSURE.xlsx"
+    stamp = f"_{as_on:%d-%m-%Y}"
+    name = f"{who}_OS{stamp}.xlsx" if report == "os" else f"EXPOSURE{stamp}.xlsx"
     return Response(body, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
