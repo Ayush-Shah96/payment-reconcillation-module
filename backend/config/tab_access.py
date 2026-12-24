@@ -21,7 +21,7 @@ TAB_ACCESS_ITEMS = (
 SUB_TABS = {
     "sales": (("offered", "Offered", True), ("overdue", "Overdue offers", True), ("people", "Salespeople", True), ("targets", "Targets", True),
               ("customers", "Customers", True), ("meetings", "Meetings", True), ("formats", "Offer formats", True)),
-    "reconciliation": (("analysis", "Daily Analysis", False), ("statement", "Bank Statement", False), ("approved", "Approved Invoices", False), ("collected", "Collected", False)),
+    "reconciliation": (("analysis", "Daily Analysis", True), ("statement", "Bank Statement", False), ("approved", "Approved Invoices", False), ("collected", "Collected", False)),
     "forecast": (("calendar", "Daily Calendar", False), ("weekly", "Weekly", False), ("monthly", "Monthly", False)),
     "discounting-option": (("sheet", "Sheet 8", False), ("rates", "Rates", False), ("runs", "Past runs", False)),
     "payments": (("invoices", "Invoices", False), ("collected", "Collected", False), ("ledger", "Payment Ledger", False),

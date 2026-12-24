@@ -2,6 +2,8 @@
 import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
+import DayBreakdown from './DayBreakdown';
+import { writeMonthWorkbook } from './monthExport';
 
 function localMonth() {
   const d = new Date();
@@ -324,6 +326,20 @@ export default function ForecastWorkspace() {
   }, [monthlyRows]);
   const activeStats = view === 'monthly' ? monthlyStats : dayStats;
 
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadMonth() {
+    setExporting(true); setExportError('');
+    try {
+      const response = await apiFetch(`/api/forecast/month-export?month=${month}&collectionSource=${collectionSource}`, { cache: 'no-store' });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || `Could not prepare the Excel file (${response.status})`);
+      writeMonthWorkbook(payload, collectionSource === 'OS' ? 'OS' : 'Bank');
+    } catch (err) {
+      setExportError(err?.message || 'Could not prepare the Excel file.');
+    } finally { setExporting(false); }
+  }
+
   async function openDay(date) {
     setDetailDate(date);
     setDetailMetric('due');
@@ -368,11 +384,13 @@ export default function ForecastWorkspace() {
             <strong>{monthLabel(month)}</strong>
             <button type="button" onClick={() => setMonth(value => shiftMonth(value, 1))} aria-label="Next month">›</button>
           </div>
+          <button type="button" className="forecast-control" onClick={downloadMonth} disabled={exporting} title={`Download Due, Forecast and Collected for ${monthLabel(month)}`}>{exporting ? 'Preparing…' : '⬇ Month Excel'}</button>
           
         </> : <span className="forecast-period-caption">Historical and projected months</span>}
       </div>
     </div>
 
+    {exportError && <div role="alert" className="forecast-inline-error">{exportError}<button type="button" onClick={downloadMonth}>Retry</button></div>}
     {error && view !== 'monthly' && <div role="alert" className="forecast-inline-error">{error}<button type="button" onClick={() => setRefreshKey(value => value + 1)}>Retry</button></div>}
     {monthlyError && view === 'monthly' && <div role="alert" className="forecast-inline-error">{monthlyError}<button type="button" onClick={loadMonthly}>Retry</button></div>}
 
@@ -448,20 +466,14 @@ export default function ForecastWorkspace() {
           </div>
           {(() => {
             const configs = {
-              due: { label: 'Due', lines: detail?.dueLines || [], source: detail?.dueSource || 'No due source information', amountLabel: 'Due amount' },
-              forecast: { label: 'Forecast', lines: detail?.forecastLines || detail?.lines || [], source: detail?.source || 'No forecast source information', amountLabel: 'Forecast amount' },
-              collected: { label: 'Collected', lines: detail?.collectedLines || [], source: detail?.collectedSource || 'No collection source information', amountLabel: 'Collected amount' },
+              due: { label: 'Due', lines: detail?.dueLines || [], source: detail?.dueSource || 'No due source information' },
+              forecast: { label: 'Forecast', lines: detail?.forecastLines || detail?.lines || [], source: detail?.source || 'No forecast source information' },
+              collected: { label: 'Collected', lines: detail?.collectedLines || [], source: detail?.collectedSource || 'No collection source information' },
             };
-            const selected = configs[detailMetric] || configs.due;
-            const lines = selected.lines;
-            const lineTotal = lines.reduce((sum, line) => sum + Number(line.outstanding || 0), 0);
-            return <>
-              <div className="forecast-detail-subhead"><div><strong>{selected.label} calculation records</strong><span>{selected.source}</span></div><span>{lines.length.toLocaleString('en-IN')} rows</span></div>
-              <div className="forecast-detail-table-scroll"><table className="forecast-detail-table"><thead><tr><th>Customer / Invoice</th><th>Due date</th>{detailMetric === 'forecast' && <th>Expected date</th>}{detailMetric === 'forecast' && <th>Delay</th>}<th>Calculation basis</th><th className="text-right">{selected.amountLabel}</th></tr></thead><tbody>
-                {lines.map((line, i) => <tr key={`${line.invoiceNumber || 'line'}-${i}`}><td><strong>{line.customerName || '—'}</strong><small>{line.invoiceNumber || '—'}</small></td><td>{line.dueDate || '—'}</td>{detailMetric === 'forecast' && <td>{line.predictedDate || detailDate}</td>}{detailMetric === 'forecast' && <td>{line.delayDays == null ? '—' : `${Math.round(Number(line.delayDays))} days`}</td>}<td>{line.basis || line.delaySource || (detailMetric === 'collected' ? 'Payment / receipt record' : 'Invoice outstanding')}</td><td className="text-right">{exactRupees(line.outstanding)}</td></tr>)}
-                {!lines.length && <tr><td colSpan={detailMetric === 'forecast' ? 6 : 4} className="text-center">No {selected.label.toLowerCase()} records are available for this date.</td></tr>}
-              </tbody>{lines.length > 0 && <tfoot><tr><td colSpan={detailMetric === 'forecast' ? 5 : 3}>Sum of displayed records</td><td className="text-right">{exactRupees(lineTotal)}</td></tr></tfoot>}</table></div>
-            </>;
+            const metric = configs[detailMetric] ? detailMetric : 'due';
+            const selected = configs[metric];
+            // Keyed so that search and column filters start fresh for each tab and date.
+            return <DayBreakdown key={`${detailDate}-${metric}`} metric={metric} label={selected.label} source={selected.source} lines={selected.lines} money={exactRupees} />;
           })()}
         </div>}
       </div>

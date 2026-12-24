@@ -146,7 +146,8 @@ export default function ReconciliationPage() {
   const isAdmin = ADMIN_ROLES.includes(role);
   const [picked, setTab] = useState('analysis');
   const { ready, allowed } = useTabAccess();
-  const tabs = TABS.filter(([key]) => allowed(`reconciliation.${key}`));
+  // Daily Analysis is for administrators; everyone else opens on the Bank Statement.
+  const tabs = TABS.filter(([key]) => (key !== 'analysis' || isAdmin) && allowed(`reconciliation.${key}`));
   const tab = tabs.some(([key]) => key === picked) ? picked : tabs[0]?.[0];
 
   // Reconciliation is the accounts team's page. Salesmen work their receipts in Payments (the server refuses them these lists too).

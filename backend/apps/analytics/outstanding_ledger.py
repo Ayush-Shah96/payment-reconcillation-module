@@ -42,6 +42,7 @@ from decimal import Decimal
 from sqlalchemy import text
 
 from apps.legacy_api.common import _id, _json, _num, _one, _rows, _visible_salesman_names
+from apps.analytics import day_lines
 from apps.analytics.payment_days import (
     DEFAULT_DELAY_DAYS,
     EXCEL_SETTING,
@@ -866,7 +867,7 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
         due_source = f"Outstanding upload dated {due_src.isoformat()}"
         scope_l, params_l = _scope(db, user, "l")
         due_rows = _rows(db, f'''SELECT l."customerId" AS cid,l."customerName" AS cname,l."invoiceNumber" AS num,
-                    l."dueDate" AS due,l."dueDate" AS due_on,l.outstanding AS amount
+                    l."dueDate" AS due,l."dueDate" AS due_on,l.outstanding AS amount,l."avgDays" AS delay
                 FROM {LEDGER} l WHERE l."asOn"=:src AND l."dueDate" IS NOT NULL AND {scope_l}
                 ORDER BY l."customerId",l."dueDate",l."invoiceNumber"''', {**params_l, "src": due_src})
         if due_src == latest_known:
@@ -875,7 +876,7 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
             if r["due"] != day:
                 continue
             due_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
-                              "dueDate": r["due"].isoformat() if r["due"] else None,
+                              **day_lines.expected_fields(r["due"], r["delay"]),
                               "outstanding": round(_num(r.get("chaseableAmount", r["amount"]))),
                               "basis": "Outstanding at the daily upload, less active bank-backed payment holds"})
 
@@ -884,28 +885,23 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
         receipt_exists = bool(_one(db, "SELECT to_regclass('recon.receipt') IS NOT NULL AS ok")["ok"])
         if receipt_exists:
             scope_r, params_r = _scope(db, user, "r")
-            for r in _rows(db, f'''SELECT r."customerName" AS cname, r.amount, r.utr, r.bank, r.particulars
+            receipts = _rows(db, f'''SELECT r.id, r."customerKey" AS cid, r."customerName" AS cname, r.amount, r.utr, r.bank, r.particulars
                     FROM recon.receipt r WHERE r."receiptDate"=:day AND r.excluded=false
                       AND r.status <> 'REJECTED' AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED'
                       AND r."customerKey" IS NOT NULL AND {scope_r}
-                    ORDER BY r.amount DESC, r."customerName"''', {**params_r, "day": day}):
-                collected_lines.append({"customerName": r["cname"], "invoiceNumber": None, "dueDate": None,
-                                        "outstanding": round(_num(r["amount"])), "utr": r["utr"], "bank": r["bank"],
-                                        "basis": "Customer credit in bank statement", "narration": r["particulars"]})
+                    ORDER BY r.amount DESC, r."customerName"''', {**params_r, "day": day})
+            collected_lines = day_lines.bank_collected_lines(db, receipts, day)
             if collected_lines:
                 collected_source = "Bank statement credits"
         quarantined = []
     else:
         if _entries_exist(db):
             scope_e, params_e = _scope(db, user, "e")
-            for r in _rows(db, f'''SELECT e.kind, e."customerName" AS cname, e."invoiceNumber" AS num, e."dueDate" AS due,
-                        e.amount, e.note
+            entries = _rows(db, f'''SELECT e.id, e.kind, e."customerId" AS cid, e."customerName" AS cname, e."invoiceNumber" AS num,
+                        e."dueDate" AS due, e.amount, e."paymentId" AS pid
                     FROM {ENTRIES} e WHERE e."asOn"=:day AND e.kind IN ('UPLOAD','MANUAL') AND {scope_e}
-                    ORDER BY e.amount DESC, e."customerName", e."invoiceNumber"''', {**params_e, "day": day}):
-                collected_lines.append({"customerName": r["cname"], "invoiceNumber": r["num"],
-                                        "dueDate": r["due"].isoformat() if r["due"] else None,
-                                        "outstanding": round(_num(r["amount"])),
-                                        "basis": "Manual payment entry" if r["kind"] == "MANUAL" else "Reduction between outstanding uploads"})
+                    ORDER BY e.amount DESC, e."customerName", e."invoiceNumber"''', {**params_e, "day": day})
+            collected_lines = day_lines.os_collected_lines(db, entries, day)
             if collected_lines:
                 kinds = {l["basis"] for l in collected_lines}
                 collected_source = "Frozen upload reductions" + (" + manual payments" if "Manual payment entry" in kinds else "") \

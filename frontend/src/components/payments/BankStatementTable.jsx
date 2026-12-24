@@ -4,9 +4,9 @@ import { cachedGet, peekLast } from '@/lib/apiFetch';
 import { downloadFile } from '@/lib/downloadFile';
 import { ActiveFilters, ColumnHeader, filterRows, useColumnTable } from '@/components/table/ColumnFilters';
 import { dateLabel, inr, money } from '@/components/reconciliation/format';
+import BankBalanceCards from '@/components/reconciliation/BankBalanceCards';
 
 const PAGE = 300;
-const BANKS = ['YES BANK', 'KOTAK', 'RBL', 'ICICI', 'HSBC'];
 const COLUMNS = [
     { key: 'bank', label: 'Bank', type: 'text', value: r => r.bank },
     { key: 'txnId', label: 'Transaction ID', type: 'text', value: r => r.txnId },
@@ -31,7 +31,6 @@ export default function BankStatementTable() {
     const [error, setError] = useState('');
     const [exporting, setExporting] = useState(false);
     const [limit, setLimit] = useState(PAGE);
-    const [showOpening, setShowOpening] = useState({});
     const [kind, setKind] = useState('all');           // all | credit | debit
 
     const all = useMemo(() => data?.rows || [], [data]);
@@ -79,23 +78,7 @@ export default function BankStatementTable() {
     }
 
     return (<div className="flex flex-col gap-[11px]">
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2" aria-label="Opening and closing balances for five banks">
-        {BANKS.map(bank => {
-          const item = closing.find(c => String(c.bank || '').toUpperCase() === bank || (bank === 'YES BANK' && String(c.bank || '').toUpperCase() === 'YES'));
-          const opening = !!showOpening[bank];
-          const amount = item ? (opening ? item.opening : item.balance) : null;
-          return <button key={bank} type="button" onClick={() => setShowOpening(v => ({ ...v, [bank]: !v[bank] }))}
-            aria-pressed={opening} title="Click to switch between closing and opening balance"
-            className={`min-h-[82px] rounded-xl border px-3 py-2.5 text-left transition ${opening ? 'border-blue-300 bg-blue-50' : 'border-[#e0ddd4] bg-white hover:border-blue-200'}`}>
-            <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">{bank}</span>
-            <span className="mt-1 block text-[9px] font-semibold text-slate-400">{opening ? 'Opening balance' : 'Closing balance'}</span>
-            <strong className={`mt-0.5 block text-[15px] tabular-nums ${amount != null && amount < 0 ? 'text-red-700' : 'text-slate-900'}`}>{amount == null ? '—' : inr(amount)}</strong>
-            <span className="mt-1 block text-[9px] text-slate-400">
-              {opening ? (item?.openingDate ? dateLabel(item.openingDate) : 'No data') : (item?.closingDate ? dateLabel(item.closingDate) : 'No data')} · click to switch
-            </span>
-          </button>;
-        })}
-      </div>
+      <BankBalanceCards closing={closing} />
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Show credits or debits">
         {[['all', 'All', null], ['credit', 'Credits', `${totals.credits.toLocaleString('en-IN')} · ${inr(totals.credit)}`], ['debit', 'Debits', `${totals.debits.toLocaleString('en-IN')} · ${inr(totals.debit)}`]].map(([k, label, sub]) => (
           <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}

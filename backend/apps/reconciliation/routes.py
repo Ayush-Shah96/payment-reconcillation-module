@@ -2030,6 +2030,72 @@ def _line_row(r) -> dict:
             "deposit": None if r["deposit"] is None else _num(r["deposit"]), "balance": None if r["balance"] is None else _num(r["balance"])}
 
 
+def _order_and_balances(db, bank: str | None = None):
+    """Row order and each bank's opening / closing balance. One rule for the Bank Statement page and Daily Analysis."""
+    day_lines = _rows(db, f'''SELECT id, bank, "lineDate" AS d, seq, withdrawal, deposit, balance FROM {LINE}
+            WHERE (CAST(:bank AS text) IS NULL OR bank = :bank)''', {"bank": bank or None})
+    saved_period = load_statement_range(db)
+    try:
+        ref_date = date.fromisoformat(saved_period["start"]) if saved_period.get("start") else None
+    except (ValueError, TypeError):
+        ref_date = None
+    return balances.order_by_date(day_lines, reference_date=ref_date)
+
+
+@router.get("/reconciliation/bank-balances")
+def bank_balances(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """The balance cards of the Bank Statement page, without its lines (for Daily Analysis)."""
+    _require_admin(user)
+    if not table_exists(db):
+        return {"closing": []}
+    return {"closing": _order_and_balances(db)[1]}
+
+
+@router.get("/reconciliation/customer-position")
+def customer_position(day: str | None = Query(None, alias="date"), db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Administrators only: each customer's open outstanding (as on the Dashboard) beside the money received from them
+    in the bank statements - on the chosen day, in that month up to the day, the last payment, and overall (all statements)."""
+    _require_admin(user)
+    try:
+        picked = date.fromisoformat(day) if day else _business_today()
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    today = _business_today()
+    rows: dict[str, dict] = {}
+
+    def row(cid, name):
+        return rows.setdefault(str(cid), {"customerId": str(cid), "customer": name, "salesman": None, "outstanding": 0.0, "overdue": 0.0,
+                                          "receivedDay": 0.0, "receivedMonth": 0.0, "receivedTotal": 0.0, "lastDate": None, "lastAmount": None})
+
+    for r in _rows(db, '''SELECT c.id, c.name, SUM(i."outstandingAmount") AS outstanding,
+            COALESCE(SUM(i."outstandingAmount") FILTER (WHERE i."dueDate"::date <= :today), 0) AS overdue,
+            string_agg(DISTINCT NULLIF(btrim(i."extraFields"->>'Salesman'), ''), ', ') AS salesman
+            FROM public."Customer" c JOIN public."Invoice" i ON i."customerId"=c.id AND i."isPaid"=false
+            WHERE c."isPaid"=false GROUP BY c.id, c.name''', {"today": today}):
+        item = row(r["id"], r["name"])
+        item.update(outstanding=round(_num(r["outstanding"]), 2), overdue=round(_num(r["overdue"]), 2), salesman=r["salesman"])
+    if table_exists(db):
+        counted = f'''{TABLE} r WHERE r.excluded=false AND COALESCE(r."isSplitParent",false)=false AND r."customerKey" IS NOT NULL
+            AND r.status <> 'REJECTED' AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED' '''
+        for r in _rows(db, f'''SELECT r."customerKey" AS cid, MAX(r."customerName") AS name, MAX(r.salesman) AS salesman, SUM(r.amount) AS amount
+                FROM {counted} GROUP BY r."customerKey"'''):
+            item = row(r["cid"], r["name"])
+            item["receivedTotal"] = round(_num(r["amount"]), 2)
+            item["salesman"] = item["salesman"] or r["salesman"]
+        for r in _rows(db, f'''SELECT r."customerKey" AS cid, r."receiptDate" AS d, MAX(r."customerName") AS name, MAX(r.salesman) AS salesman,
+                SUM(r.amount) AS amount,
+                SUM(SUM(r.amount) FILTER (WHERE r."receiptDate" >= :m)) OVER (PARTITION BY r."customerKey") AS month_amount,
+                ROW_NUMBER() OVER (PARTITION BY r."customerKey" ORDER BY r."receiptDate" DESC) AS n
+                FROM {counted} AND r."receiptDate" <= :d GROUP BY r."customerKey", r."receiptDate"''', {"d": picked, "m": picked.replace(day=1)}):
+            if r["n"] != 1:
+                continue
+            received = _num(r["month_amount"])
+            item = row(r["cid"], r["name"])
+            item.update(lastDate=r["d"].isoformat(), lastAmount=round(_num(r["amount"]), 2), receivedMonth=round(received, 2),
+                        receivedDay=round(_num(r["amount"]), 2) if r["d"] == picked else 0.0)
+    return {"date": picked.isoformat(), "rows": sorted(rows.values(), key=lambda x: (-x["outstanding"], str(x["customer"])))}
+
+
 @router.get("/reconciliation/statement-lines")
 @cached_read("lines")
 def statement_lines(start: str | None = None, end: str | None = None, bank: str | None = None, direction: str | None = None,
@@ -2046,14 +2112,7 @@ def statement_lines(start: str | None = None, end: str | None = None, bank: str 
     # The reference_date (saved at upload time) tells order_by_date:
     #   closing = last balance of lineDate < reference_date  (previous day end-of-business)
     #   opening = last balance of lineDate = reference_date  (today's latest transaction, updates on re-upload)
-    day_lines = _rows(db, f'''SELECT id, bank, "lineDate" AS d, seq, withdrawal, deposit, balance FROM {LINE}
-            WHERE (CAST(:bank AS text) IS NULL OR bank = :bank)''', {"bank": bank or None})
-    saved_period = load_statement_range(db)
-    try:
-        ref_date = date.fromisoformat(saved_period["start"]) if saved_period.get("start") else None
-    except (ValueError, TypeError):
-        ref_date = None
-    position, closing = balances.order_by_date(day_lines, reference_date=ref_date)
+    position, closing = _order_and_balances(db, bank)
     matching_ids = [r["id"] for r in _rows(db, f'SELECT id FROM {LINE} WHERE {where}', params)]
     ordered_ids = sorted(matching_ids, key=position.__getitem__)
     page_ids = ordered_ids[:MAX_STATEMENT_ROWS] if everything else ordered_ids[(page - 1) * page_size: page * page_size]

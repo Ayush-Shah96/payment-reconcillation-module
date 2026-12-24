@@ -1,4 +1,4 @@
-"""Reconciliation > Daily Analysis (accounts): one bank-statement day at a time - what each bank took in and paid out, how much
+"""Reconciliation > Daily Analysis (administrators): one bank-statement day at a time - what each bank took in and paid out, how much
 each customer paid, and which invoices those payments knocked off.  READ ONLY: nothing here writes.
 
 Customer money comes from the statement credits (recon.receipt) without internal transfers and other excluded lines; bank totals
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from apps.legacy_api.common import _require_user, _rows, get_db
 from apps.reconciliation import balances
-from apps.reconciliation.routes import _require_accounts
+from apps.reconciliation.routes import _require_admin
 from apps.reconciliation.store import ALLOCATION, COLLECTED, LINE, TABLE, table_exists
 
 router = APIRouter(tags=["Reconciliation"])
@@ -32,7 +32,7 @@ def _iso(v):
 
 @router.get("/reconciliation/day-analysis")
 def day_analysis(day: str | None = Query(None, alias="date"), db: Session = Depends(get_db), user=Depends(_require_user)):
-    _require_accounts(user)
+    _require_admin(user)
     empty = {"date": None, "dates": [], "banks": [], "customers": [], "debits": [], "excluded": [], "totals": {}}
     if not table_exists(db):
         return empty

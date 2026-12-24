@@ -694,6 +694,22 @@ def forecast_day(request: Request, db: Session = Depends(get_db), user=Depends(_
     return forecast_detail_for_day(db, user, day, _business_today(), collection_source)
 
 
+@router.get("/forecast/month-export")
+def forecast_month_export(request: Request, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """One month of Due, Forecast and Collected, invoice by invoice, with the bank statement lines (for the Excel download)."""
+    from apps.analytics.month_export import forecast_month
+    try:
+        year, month = map(int, str(request.query_params.get("month", "")).split("-"))
+        date(year, month, 1)
+    except ValueError:
+        raise HTTPException(400, "month must be YYYY-MM")
+    collection_source = str(request.query_params.get("collectionSource", "OS")).upper().replace("-", "_")
+    if collection_source not in ("OS", "BANK", "BANK_STATEMENT", "BANK_STATEMENTS", "STATEMENTS"):
+        raise HTTPException(400, "collectionSource must be OS or BANK_STATEMENTS")
+    collection_source = "BANK_STATEMENTS" if collection_source != "OS" else "OS"
+    return forecast_month(db, user, year, month, _business_today(), collection_source)
+
+
 @router.post("/forecast/daily")
 def forecast_daily_update(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     key, value = str(body.get("key") or ""), body.get("value")

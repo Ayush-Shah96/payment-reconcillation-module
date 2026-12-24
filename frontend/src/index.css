@@ -2487,3 +2487,17 @@ th.is-num .col-head { justify-content: flex-end; }
 .day-table td small { display: block; font-size: 9px; font-weight: 400; color: #94a0b2; }
 .day-sub th { padding: 3px 8px; color: #8490a2; font-size: 8.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; text-align: left; border-bottom: 1px solid #EEF0F4; }
 .day-sub td { padding: 4px 8px; border-bottom: 1px solid #F5F6F9; }
+
+/* Forecast day pop-up: search box, column header filters and right-aligned numbers. The table keeps one height while filtering. */
+.forecast-detail-card { width: min(1020px, 100%); max-height: min(90vh, 820px); }
+.forecast-detail-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 8px; }
+.forecast-detail-tools > input { flex: 0 1 320px; min-width: 200px; padding: 7px 10px; border: 1px solid #D5D9E3; border-radius: 8px; font-size: 11px; }
+.forecast-detail-table-scroll { height: min(46vh, 440px); max-height: none; border-bottom: 1px solid #E8EBF0; }
+.forecast-detail-table { min-width: 680px; }
+.forecast-detail-table th.is-num, .forecast-detail-table td.is-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.forecast-detail-table td.forecast-detail-ref { max-width: 240px; word-break: break-all; }
+
+/* Daily Analysis tables: blue header, green / blue / red figures. */
+.day-table.is-themed > thead th { background: #1d4ed8; border-bottom-color: #1e40af; color: #fff; }
+.day-table.is-themed > thead th button, .day-table.is-themed > thead th svg { color: #fff; }
+.day-table.is-themed > tfoot td { background: #eff6ff; }

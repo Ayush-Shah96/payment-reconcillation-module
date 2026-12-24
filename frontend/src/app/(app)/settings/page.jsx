@@ -12,6 +12,7 @@ import { SalesmanMultiSelect } from '@/components/settings/SalesmanMultiSelect';
 import UsageLogs from '@/components/settings/UsageLogs';
 import MappingTab from '@/components/settings/MappingTab';
 import AccessEditor, { fullMap } from '@/components/settings/AccessEditor';
+import AppDemo from '@/components/settings/AppDemo';
 const baseTabs = [
     { key: 'templates', label: 'Templates' },
     { key: 'users', label: 'Users' },
@@ -19,6 +20,7 @@ const baseTabs = [
     { key: 'app-access', label: 'App Access', adminOnly: true },
     { key: 'mapping', label: 'Mapping', adminOnly: true },
     { key: 'profile', label: 'My Profile' },
+    { key: 'demo', label: 'Demo' },
 ];
 export default function SettingsPage() {
     const { data: session } = useSession();
@@ -192,6 +194,10 @@ export default function SettingsPage() {
 
           {activeTab === 'manual' && (<Section title="User Manual" desc="Quick reference for each section of the application — written for Salesman accounts.">
               <ManualContent />
+            </Section>)}
+
+          {activeTab === 'demo' && (<Section>
+              <AppDemo />
             </Section>)}
 
           {activeTab === 'profile' && (<>
