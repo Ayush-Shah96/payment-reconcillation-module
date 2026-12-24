@@ -1570,8 +1570,6 @@ def discount_voucher_invoices(receipt_id: str, db: Session = Depends(get_db), us
         FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row or row["excluded"]:
         raise HTTPException(404, "Discounting receipt not found.")
-    if str(row["kind"] or "").upper() != "DISCOUNTING":
-        raise HTTPException(400, "Classify this receipt as Discounting before selecting voucher invoices.")
     if not row["cid"]:
         raise HTTPException(400, "Assign a customer before selecting discounted invoices.")
     invoices = _mappable_invoices(db, str(row["cid"]), receipt_id)
@@ -1591,8 +1589,9 @@ def save_discount_vouchers(receipt_id: str, body: dict, db: Session = Depends(ge
             "paymentKind" AS kind, status, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row or row["excluded"]:
         raise HTTPException(404, "Discounting receipt not found.")
-    if str(row["kind"] or "").upper() != "DISCOUNTING":
-        raise HTTPException(400, "This receipt is not classified as Discounting.")
+    # Saving the voucher is what marks the receipt as Discounting, so it need not be classified already.
+    if _one(db, "SELECT 1 AS x FROM recon.daily_review WHERE \"reviewDate\"=:d AND status='FINALIZED'", {"d": row["rdate"]}):
+        raise HTTPException(409, "This date is already finalised. Reopen it with a reason before editing.")
     if row["status"] == "APPROVED":
         raise HTTPException(400, "An Accounts-updated receipt cannot be changed into a discount voucher.")
     if not row["cid"]:
