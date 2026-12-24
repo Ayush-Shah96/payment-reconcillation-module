@@ -129,6 +129,7 @@ export default function PaymentCollection() {
   const cards = [
     ['Total collected', sum(base), `${base.length.toLocaleString('en-IN')} receipts`, ''],
     ['Regular', sum(base.filter((r) => r.type === 'REGULAR')), 'bank transfers', 'REGULAR'],
+    ['Cheque', sum(base.filter((r) => r.type === 'CHEQUE')), 'cheque deposits', 'CHEQUE'],
     ['Discounting', sum(base.filter((r) => r.type === 'DISCOUNTING')), 'discounting receipts', 'DISCOUNTING'],
     ['Customer not matched', sum(base.filter((r) => !r.customerId)), `${base.filter((r) => !r.customerId).length} receipts`, 'UNMATCHED'],
   ];
@@ -148,7 +149,7 @@ export default function PaymentCollection() {
       <DownloadButton url={`/api/payment-collection/download?${params}`} name="Payment_Collection.xlsx" onError={setError} disabled={!rows.length} />
     </div>
     {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</p>}
-    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
       {cards.map(([label, value, sub, key]) => <button type="button" key={label} aria-pressed={type === key} onClick={() => setType(type === key ? '' : key)} className={`rounded-xl border px-3 py-2 text-left transition-colors hover:border-[#1b4f99] ${type === key ? 'border-[#1b4f99] bg-[#f4f7ff] ring-1 ring-[#1b4f99]' : 'border-[#e0e4ec] bg-white'}`}>
         <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{label}</p>
         <p className="text-[16px] font-semibold tabular-nums text-gray-900" title={`₹${money(value)}`}>{inr(value)}</p>

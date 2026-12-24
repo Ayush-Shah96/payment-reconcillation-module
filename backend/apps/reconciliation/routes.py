@@ -174,8 +174,11 @@ def _receipt_settlement_capacity(amount, discount_rate=0) -> Decimal:
     return (net / ((Decimal("1") - rate) * tds_factor)).quantize(Decimal("0.01"))
 
 
-def _kind_fields(r, cid, has_invoices) -> dict:
+def _kind_fields(r, cid, has_invoices, cheque=False) -> dict:
     """A payment kind is explicit. Historical unclassified records default to Regular; no payer memory can infer Discounting."""
+    # A cheque deposit is a Cheque, not a bank transfer. "REGULAR" only means "not Discounting", so it does not override this.
+    if cheque and str(r.get("pkind") or "REGULAR") == "REGULAR":
+        return {"paymentKind": r.get("pkind"), "kind": "CHEQUE", "kindSource": "narration", "kindWhy": "Cheque deposit"}
     if r.get("pkind"):
         return {"paymentKind": r["pkind"], "kind": r["pkind"], "kindSource": r.get("pkind_by") or "set", "kindWhy": ""}
     if r.get("review_status") == "REVIEWED":
@@ -1131,7 +1134,7 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             "allocationId": r["alloc_id"], "canDecide": can_edit, "canEdit": can_approve, "canApprove": can_approve,
             "decidedBy": r["decided_by"], "decidedAt": r["decided_at"].isoformat() if r["decided_at"] else None,
             "utr": r["utr"], "type": r["rtype"],
-            **_kind_fields(r, cid, bool(choices)),
+            **_kind_fields(r, cid, bool(choices), bool(r["cheque_no"]) or bool(matching.CHEQUE_NARRATION.search(r["particulars"] or ""))),
             "chequeNo": r["cheque_no"], "isCheque": bool(r["cheque_no"]) or bool(matching.CHEQUE_NARRATION.search(r["particulars"] or "")),
             "salespersonStatus": sp, "salespersonBy": r["sp_by"], "salespersonAt": r["sp_at"].isoformat() if r["sp_at"] else None,
             "suggestedInvoice": ({"invoiceNumber": candidates[0]["invoiceNumber"], "reason": candidates[0]["reason"],
