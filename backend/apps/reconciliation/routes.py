@@ -1542,24 +1542,33 @@ def assign_customer(receipt_id: str, body: dict, db: Session = Depends(get_db), 
 
 @router.post("/reconciliation/{receipt_id}/classify")
 def classify_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Legacy single-receipt classification. Discounting is managed only by the date-wise Admin review."""
+    """Admin: give a credit its customer and say what kind of payment it is (the "Map customer & type" / "Set type" window)."""
     _require_admin(user)
     kind = kinds.clean_kind(body.get("kind"))
     if not kind:
         raise HTTPException(400, "Choose the kind of payment.")
-    if kind == "DISCOUNTING":
-        raise HTTPException(400, "Discounting must be classified from Payments → Discounts in the daily Admin review.")
-    row = _one(db, f'SELECT id,status,excluded FROM {TABLE} WHERE id=:id', {"id": receipt_id})
-    if not row:
+    row = _one(db, f'''SELECT id, status, excluded, "customerKey" AS ck, "receiptDate" AS rdate, "paymentKind" AS kind FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
+    if not row or row["excluded"]:
         raise HTTPException(404, "Receipt not found")
     if row["status"] == "APPROVED":
         raise HTTPException(400, "This receipt is already updated in the outstanding.")
-    db.execute(text(f'UPDATE {TABLE} SET "paymentKind"=:k,"paymentKindBy"=:by WHERE id=:id'),
-               {"k": kind, "by": user.get("name") or user.get("username"), "id": receipt_id})
+    cid = str(body.get("customerId") or "").strip()
+    discounting, was_discounting = kind == "DISCOUNTING", str(row["kind"] or "").upper() == "DISCOUNTING"
+    # Everything is checked before anything is saved.
+    if discounting and not (cid or row["ck"]):
+        raise HTTPException(400, "Assign a customer before selecting Discounting.")
+    if discounting != was_discounting and _one(db, 'SELECT 1 AS x FROM recon.daily_review WHERE "reviewDate"=:d AND status=\'FINALIZED\'', {"d": row["rdate"]}):
+        raise HTTPException(409, "This date is already finalised. Reopen it under Payments → Discounts to change Discounting.")
+    if cid and cid != str(row["ck"] or ""):
+        assign_customer(receipt_id, {"customerId": cid}, db, user)
+    db.execute(text(f'''UPDATE {TABLE} SET "paymentKind"=:k,"paymentKindBy"=:by WHERE id=:id OR "parentReceiptId"=:id'''),
+               {"k": kind, "by": str(user.get("name") or user.get("username") or "")[:120], "id": receipt_id})
+    if was_discounting and not discounting:
+        db.execute(text('DELETE FROM recon.discount_voucher_line WHERE "receiptId"=:id'), {"id": receipt_id})
+        db.execute(text(f'UPDATE {TABLE} SET "discountRate"=0 WHERE id=:id'), {"id": receipt_id})
     _audit(db, user, "RECONCILIATION_KIND", f"{receipt_id}: {kind}")
     bump_version(db); db.commit()
     return {"id": receipt_id, "kind": kind}
-
 
 
 @router.get("/payments/discounts/{receipt_id}/invoices")
@@ -1758,7 +1767,7 @@ def save_discounts_review(body: dict, db: Session = Depends(get_db), user=Depend
     regular_total = sum((Decimal(str(r["amount"])) for r in rows if r["id"] not in selected), Decimal("0"))
     discount_count = len(selected); regular_count = len(rows) - discount_count
     who = str(user.get("name") or user.get("username") or "")[:120]
-    db.execute(text(f'''UPDATE {TABLE} SET "paymentKind"=CASE WHEN id=ANY(:selected) THEN 'DISCOUNTING' ELSE 'REGULAR' END,
+    db.execute(text(f'''UPDATE {TABLE} SET "paymentKind"=CASE WHEN id=ANY(:selected) THEN 'DISCOUNTING' WHEN "paymentKind" IN ('CHEQUE','ADVANCE','LC','OTHER') THEN "paymentKind" ELSE 'REGULAR' END,
         "paymentKindBy"=:by,"reviewStatus"='REVIEWED',"reviewedBy"=:by,"reviewedAt"=now(),"reviewReason"=NULL
         WHERE "receiptDate"=:d AND excluded=false'''), {"selected": selected or ["__none__"], "by": who, "d": day})
     db.execute(text(f'''DELETE FROM recon.discount_voucher_line WHERE "receiptId" IN
@@ -1802,8 +1811,8 @@ def reopen_discounts_review(body: dict, db: Session = Depends(get_db), user=Depe
             "matchMethod"=NULL,"matchEdited"=false WHERE id=ANY(:ids)'''), {"ids": affected})
     updated = db.execute(text(f'''UPDATE {TABLE} SET "reviewStatus"='NOT_REVIEWED',"reviewedBy"=NULL,"reviewedAt"=NULL,
         "reviewReason"=:reason,
-        "paymentKind"=CASE WHEN "paymentKind"='DISCOUNTING' THEN "paymentKind" END,
-        "paymentKindBy"=CASE WHEN "paymentKind"='DISCOUNTING' THEN "paymentKindBy" END,"salespersonStatus"='PENDING',"salespersonAt"=NULL
+        "paymentKind"=NULLIF("paymentKind",'REGULAR'),
+        "paymentKindBy"=CASE WHEN "paymentKind"<>'REGULAR' THEN "paymentKindBy" END,"salespersonStatus"='PENDING',"salespersonAt"=NULL
         WHERE "receiptDate"=:d AND excluded=false AND status<>'APPROVED' '''), {"d": day, "reason": reason}).rowcount
     db.execute(text('UPDATE recon.daily_review SET status=\'REOPENED\',"updatedById"=:uid,"updatedByName"=:name,"updatedAt"=now() WHERE "reviewDate"=:d'),
         {"uid": user["id"], "name": user.get("name") or user.get("username"), "d": day})

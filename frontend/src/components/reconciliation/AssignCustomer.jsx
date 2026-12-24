@@ -15,7 +15,6 @@ export default function AssignCustomer({ row, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [pick, setPick] = useState(null);
   const [kind, setKind] = useState(row.kind || 'REGULAR');
-  const [remember, setRemember] = useState(!!row.kind && row.kind !== 'REGULAR');     // an ordinary transfer is not worth remembering unless you tick it
   useEffect(() => {
     let alive = true;
     const t = setTimeout(async () => {
@@ -31,11 +30,11 @@ export default function AssignCustomer({ row, onClose, onDone }) {
   async function save() {
     if (pick && pick.id !== row.customerId && row.allocations?.length && !window.confirm('Changing the customer removes the invoices selected for this payment. Continue?')) return;
     setErr(''); setBusy(true);
-    const r = await apiFetch(`/api/reconciliation/${row.id}/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customerId: pick?.id || '', kind, remember }) });
+    const r = await apiFetch(`/api/reconciliation/${row.id}/classify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customerId: pick?.id || '', kind }) });
     if (!r.ok) { setErr((await responseError(r, 'Could not save')).message); setBusy(false); return; }
     const result = await r.json();
     const label = KIND_OPTIONS.find(([k]) => k === kind)?.[1] || kind;
-    onDone(`Saved as ${label}${pick ? ` for ${pick.name}` : ''}.${result.alsoKind || result.alsoCustomer ? ` ${Math.max(result.alsoKind, result.alsoCustomer)} more payment${Math.max(result.alsoKind, result.alsoCustomer) === 1 ? '' : 's'} from the same payer updated too.` : ''}${remember ? ' Remembered for next time.' : ''}`);
+    onDone(`Saved as ${label}${pick ? ` for ${pick.name}` : ''}.`);
   }
   return <div className="recon-modal-backdrop" onClick={onClose}>
     <div className="recon-modal" role="dialog" aria-modal="true" aria-label="Customer and payment type" onClick={e => e.stopPropagation()}>
@@ -50,9 +49,9 @@ export default function AssignCustomer({ row, onClose, onDone }) {
       </div>
       <div className="mt-2 text-[10px] text-slate-600">{pick ? <>Customer: <strong>{pick.name}</strong></> : row.customerName ? <>Customer stays <strong>{row.customerName}</strong> (pick another above to change it)</> : 'No customer picked yet (needed for the salesman to receive it)'}</div>
       <div className="mt-3"><div className="text-[10px] font-semibold text-slate-500">What kind of payment is this?{row.kindWhy && !row.paymentKind ? ` (suggested: ${row.kindWhy})` : ''}</div>
-        <div className="mt-1 flex flex-wrap gap-1.5">{KIND_OPTIONS.map(([k, label]) => <button key={k} type="button" onClick={() => { setKind(k); setRemember(true); }} aria-pressed={kind === k}
+        <div className="mt-1 flex flex-wrap gap-1.5">{KIND_OPTIONS.map(([k, label]) => <button key={k} type="button" onClick={() => setKind(k)} aria-pressed={kind === k}
           className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${kind === k ? 'border-[#1b4f99] bg-[#eef3fb] text-[#1b4f99]' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>{label}</button>)}</div></div>
-      <label className="mt-3 flex items-center gap-2 text-[10.5px] text-slate-600"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />Remember for this payer (by name and narration pattern)</label>
+      <p className="mt-3 text-[10.5px] text-slate-600">The customer you pick is remembered for later payments from this payer.</p>
       {err && <div role="alert" className="forecast-inline-error mt-2">{err}</div>}
       <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-1.5 text-[11px]">Cancel</button>
         <button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[#00072D] px-4 py-1.5 text-[11px] font-bold text-white disabled:opacity-50">{busy ? 'Saving…' : 'Save'}</button></div>
