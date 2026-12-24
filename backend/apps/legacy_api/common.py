@@ -48,7 +48,7 @@ EXPECTED_TABLES = {
 OPTIONAL_TABLES = {
     "CollectionsCollectedSnapshot", "CollectionsForecastLine",
     "CollectionsForecastMonth", "CollectionsForecastRun", "OutstandingLedger", "CollectionsCollectedEntry",
-    "PaymentReceipt", "sales_settings", "sales_roles", "sales_customer", "sales_product", "sales_customer_product", "sales_offer", "sales_offer_line", "sales_meeting", "sales_draft", "sales_template", "sales_pref", "sales_day",
+    "PaymentReceipt", "sales_settings", "sales_roles", "sales_customer", "sales_product", "sales_customer_product", "sales_offer", "sales_offer_line", "sales_meeting", "sales_draft", "sales_template", "sales_pref", "sales_day", "sales_offer_dismissal", "sales_offer_event", "sales_offer_format", "UserOsSalesman",
 }
 
 def _id() -> str:

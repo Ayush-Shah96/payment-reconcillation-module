@@ -409,7 +409,7 @@ def _store_statement_lines(db, user, batch, lines) -> dict:
     if not keyed:
         return {"read": 0, "imported": 0, "debits": 0, "debitsAmount": 0.0}
     existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {LINE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [k["key"] for k in keyed]})}
-    new = [k for k in keyed if k["key"] not in existing]
+    new, repeats = _drop_reworded(db, [k for k in keyed if k["key"] not in existing], keyed, existing)
     if new:
         db.execute(text(f'''INSERT INTO {LINE} (id,bank,"lineDate","txnId",particulars,utr,withdrawal,deposit,balance,direction,"sourceFile","importBatch",
                 "dedupeKey","uploadedById","createdAt")
@@ -418,7 +418,45 @@ def _store_statement_lines(db, user, batch, lines) -> dict:
                      "w": k["withdrawal"], "dep": k["deposit"], "bal": k["balance"], "dir": k["direction"], "src": k.get("sourceFile"),
                      "batch": batch, "key": k["key"], "uid": user["id"]} for k in new])
     debits = [k for k in keyed if k["direction"] == "DR"]
-    return {"read": len(keyed), "imported": len(new), "debits": len(debits), "debitsAmount": round(sum(float(k["withdrawal"]) for k in debits), 2)}
+    return {"read": len(keyed), "imported": len(new), "repeats": repeats, "debits": len(debits), "debitsAmount": round(sum(float(k["withdrawal"]) for k in debits), 2)}
+
+
+def _identity(line) -> tuple | None:
+    """Bank, date, amount and running balance name one transaction, however the bank words it."""
+    if line.get("balance") is None:
+        return None
+    paise = lambda v: round(float(v or 0) * 100)
+    return (line["bank"], line.get("date") or line.get("lineDate"), paise(line["withdrawal"]), paise(line["deposit"]), paise(line["balance"]))
+
+
+def _drop_reworded(db, new, keyed, existing) -> tuple[list[dict], list[dict]]:
+    """Banks change a narration between the intraday and the end-of-day statement (cheques especially), which used to store the
+    transaction twice. A transaction is kept as often as the fullest single file shows it, less what is already stored."""
+    per_file: dict[tuple, dict] = {}
+    for k in keyed:
+        ident = _identity(k)
+        if ident:
+            files = per_file.setdefault(ident, {})
+            files[k.get("sourceFile")] = files.get(k.get("sourceFile"), 0) + 1
+    if not per_file:
+        return new, []
+    stored: dict[tuple, int] = {}
+    for r in _rows(db, f'''SELECT bank, "lineDate", withdrawal, deposit, balance FROM {LINE}
+            WHERE "lineDate" = ANY(:days) AND balance IS NOT NULL''', {"days": sorted({i[1] for i in per_file})}):
+        ident = _identity(r)
+        stored[ident] = stored.get(ident, 0) + 1
+    room = {ident: max(files.values()) - stored.get(ident, 0) for ident, files in per_file.items()}
+    kept, repeats, taken = [], [], set()
+    for k in new:
+        ident = _identity(k)
+        if ident is None or (k["key"] not in taken and room[ident] > 0):
+            kept.append(k)
+            taken.add(k["key"])
+            if ident:
+                room[ident] -= 1
+        elif k["key"] not in taken:
+            repeats.append(k)
+    return kept, repeats
 
 
 def _mark_internal_by_utr(db, items) -> int:
@@ -652,6 +690,13 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
     party_rules.sweep(db)
     existing = {r["dedupeKey"] for r in _rows(db, f'SELECT "dedupeKey" FROM {TABLE} WHERE "dedupeKey" = ANY(:keys)', {"keys": [i["key"] for i in items]})} if items else set()
     new_items = [i for i in items if i["key"] not in existing]
+    # A credit whose statement line was recognised as an already stored transaction is not a second receipt.
+    for line in line_stats.get("repeats", []):
+        if line["direction"] != "CR":
+            continue
+        twin = next((i for i in new_items if (i["bank"], i["date"], i["particulars"], i["amount"]) == (line["bank"], line["date"], line["particulars"], line["deposit"])), None)
+        if twin:
+            new_items.remove(twin)
     if new_items:
         _insert_receipts(db, user, batch, new_items)
     internal_older = _flag_older_receipts_by_utr(db)

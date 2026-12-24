@@ -8,7 +8,7 @@ from config.settings import settings, validate_production_settings
 from infrastructure.database.session import engine
 from infrastructure import response_cache
 from config.security import decode_token
-from config.tab_access import TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from config.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from sqlalchemy import text
 from urllib.parse import parse_qs
 
@@ -296,7 +296,7 @@ async def enforce_user_tab_access(request: Request, call_next):
                 if not account or not account["active"]:
                     return JSONResponse(status_code=401, content={"detail": "Account is inactive or session has expired"})
                 tabs = None
-                if account["role"] not in ("SUPER_ADMIN", "SUPERADMIN"):
+                if account["role"] not in FULL_ACCESS_ROLES:
                     setting = connection.execute(
                         text('SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1'),
                         {"key": TAB_ACCESS_SETTING_PREFIX + user_id},

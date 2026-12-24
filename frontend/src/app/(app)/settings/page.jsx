@@ -519,7 +519,7 @@ function SidebarTab() {
             </div>
           </div>))}
       </div>
-      <p className="text-[11px] text-gray-400 pt-2">Changes take effect immediately. SUPER_ADMIN always sees all items regardless of these settings.</p>
+      <p className="text-[11px] text-gray-400 pt-2">Changes take effect immediately. Admins and Super Admins always see everything; these settings apply to accountants, salesmen and other staff.</p>
     </div>);
 }
 // ── Users Tab ─────────────────────────────────────────────────────────────────
@@ -719,7 +719,7 @@ function UsersTab() {
     const userRole = isImpersonating ? effectiveUser?.role : session?.user?.role;
     const canManageAll = userRole === 'SUPER_ADMIN' || userRole === 'SUPERADMIN';
     const actorId = isImpersonating ? effectiveUser?.id : session?.user?.id;
-    const canManageAccessFor = (target) => !!target && target.role !== 'SUPER_ADMIN' && target.role !== 'SUPERADMIN' && target.id !== actorId &&
+    const canManageAccessFor = (target) => !!target && !['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'].includes(target.role) && target.id !== actorId &&
         (canManageAll || (userRole === 'ADMIN' && target.createdById === actorId));
     async function openTabAccess(target) {
         setAccessUser(target);

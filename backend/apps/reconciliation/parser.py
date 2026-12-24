@@ -81,6 +81,20 @@ def name_key(value: str | None) -> str:
     return compact
 
 
+def full_name_key(value: str | None) -> str:
+    """The whole name, suffix included, so that "SRF LIMITED" can be told apart from a stray "SRF"."""
+    compact = re.sub(r"[^A-Z0-9]+", "", str(value or "").upper().replace("&", " AND "))
+    return compact.replace("PRIVATE", "PVT").replace("LIMITED", "LTD")
+
+
+def _short_name_match(name: str | None, customers: list[dict]) -> dict | None:
+    """Names whose distinctive part is under 4 characters are too short for the looser rules: the whole name must agree."""
+    key = full_name_key(name)
+    if len(key) < 5 or len(name_key(name)) >= 4:
+        return None
+    return pick_one([c for c in customers if full_name_key(c["name"]) == key])
+
+
 def invoice_refs(particulars: str) -> list[str]:
     return sorted(set(INVOICE_REF.findall(str(particulars or ""))))
 
@@ -287,6 +301,9 @@ def match_customer(
         owner = next((c for c in customers if str(c["id"]) == str(aliases[sender])), None)
         if owner:
             return found(owner, "assigned_before", 1.0)
+    short = _short_name_match(company, customers)
+    if short:
+        return found(short, "exact_short_name", 1.0)
     if len(key) >= 4:
         exact = index.get(key)
         if exact:
@@ -319,6 +336,7 @@ def _segment_match(narration, customers, index, aliases) -> dict | None:
     for segment in name_segments(narration):
         owner = aliases.get(loose_key(segment))
         hit = next((c for c in customers if str(c["id"]) == str(owner)), None) if owner else None
+        hit = hit or _short_name_match(segment, customers)
         if not hit and len(name_key(segment)) >= 4:
             exact = index.get(name_key(segment))
             hit = pick_one(exact if isinstance(exact, list) else [exact]) if exact else None

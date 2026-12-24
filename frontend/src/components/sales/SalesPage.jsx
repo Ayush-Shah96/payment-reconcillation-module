@@ -67,18 +67,19 @@ export default function SalesPage() {
     );
   }
 
+  const canEnter = data.me.role === 'super_admin' || data.me.sells;
   const roleLabel = data.me.role === 'super_admin' ? 'Super admin' : data.me.role === 'admin' ? 'Admin' : 'Salesperson';
   return (
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 p-4 md:p-5">
       <div className="flex flex-wrap items-center justify-end gap-2">
           {data.is_admin && <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1f8a5b]" title="Checked every 5 seconds"><i className="inline-block h-2 w-2 rounded-full bg-[#1f8a5b]" />Live{liveAt ? ` · ${liveAt}` : ''}</span>}
-          {data.me.role === 'super_admin' && <button onClick={switchMode} className="rounded-[9px] border border-[#315bd6] bg-[#f4f7ff] px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#e8eefc]">{entryMode ? 'Admin view' : 'Offer entry (all customers)'}</button>}
+          {canEnter && <button onClick={switchMode} className="rounded-[9px] border border-[#315bd6] bg-[#f4f7ff] px-3.5 py-2 text-[11.5px] font-semibold text-[#315bd6] hover:bg-[#e8eefc]">{entryMode ? 'Admin view' : 'Offer entry (all customers)'}</button>}
       </div>
 
       {error && <div role="alert" className="rounded-[10px] border border-[#f0c9c9] bg-[#fdf1f1] p-3 text-[12px] text-[#a23f3f]">{error}</div>}
       {notice && <div role="status" className="fixed bottom-4 right-4 z-50 rounded-[10px] bg-[#1b2943] px-4 py-2 text-[12px] text-white shadow-lg">{notice}</div>}
 
-      {data.is_admin && !(entryMode && data.me.role === 'super_admin') ? (
+      {data.is_admin && !(entryMode && canEnter) ? (
         <AdminView data={data} reload={load} onError={setError} notify={setNotice} tick={tick} />
       ) : (
         <SalespersonView data={data} reload={load} onError={setError} notify={setNotice} />

@@ -42,6 +42,8 @@ for _item in TAB_ACCESS_ITEMS:
 SUB_TAB_KEYS = tuple(s["key"] for item in TAB_ACCESS_ITEMS for s in item["subtabs"])
 TAB_ACCESS_KEYS = tuple(item["key"] for item in TAB_ACCESS_ITEMS)
 TAB_ACCESS_SETTING_PREFIX = "user_tab_access:"
+# Administrators always see every section and view. Per-user restrictions apply to everyone else (accountants, salesmen, ...).
+FULL_ACCESS_ROLES = ("ADMIN", "SUPER_ADMIN", "SUPERADMIN")
 DEFAULT_TAB_ACCESS = {key: True for key in TAB_ACCESS_KEYS}
 
 

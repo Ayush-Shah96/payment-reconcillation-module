@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from apps.legacy_api.common import (_require_user, get_db, _rows, _one, _num, _iso, _customer, _customer_payload,
                                     _customer_scope_sql, _customer_visible, _visible_salesman_names, _salesman_identity_key as _salesman_key)
 from apps.reconciliation.store import TABLE, table_exists
-from config.tab_access import TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from config.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 
 router = APIRouter(tags=["Workspace"])
 
@@ -26,8 +26,8 @@ def _role(user) -> str:
 
 
 def _tabs(db: Session, user) -> dict[str, bool]:
-    """The user's effective tab access (super admins see everything)."""
-    if _role(user) in ("SUPER_ADMIN", "SUPERADMIN"):
+    """The user's effective tab access (administrators see everything)."""
+    if _role(user) in FULL_ACCESS_ROLES:
         return normalize_tab_access({})
     value = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:k LIMIT 1', {"k": TAB_ACCESS_SETTING_PREFIX + str(user["id"])})
     return normalize_tab_access(value["value"] if value else None)

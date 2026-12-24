@@ -3,7 +3,7 @@ from fastapi import APIRouter
 import json
 import re
 import bcrypt
-from config.tab_access import TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from config.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from infrastructure import response_cache
 from apps.legacy_api.common import *
 from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
@@ -19,8 +19,8 @@ def _may_manage_tab_access(db, actor, target_id):
         FROM public."User" WHERE id=:id''', {"id": target_id})
     if not target:
         raise HTTPException(404, "User not found")
-    if target["role"] in ("SUPER_ADMIN", "SUPERADMIN"):
-        raise HTTPException(403, "Super Admin accounts always retain full access")
+    if target["role"] in FULL_ACCESS_ROLES:
+        raise HTTPException(403, "Administrator accounts always have full access")
     if actor["role"] == "ADMIN" and target.get("creator") != actor["id"]:
         raise HTTPException(403, "You can only manage access for users you created")
     if target["id"] == actor["id"]:
@@ -29,7 +29,7 @@ def _may_manage_tab_access(db, actor, target_id):
 
 
 def _get_tab_access(db, target_id, target_role=None):
-    if target_role in ("SUPER_ADMIN", "SUPERADMIN"):
+    if target_role in FULL_ACCESS_ROLES:
         return normalize_tab_access({})
     tabs = normalize_tab_access(_setting(db, TAB_ACCESS_SETTING_PREFIX + str(target_id)))
     return tabs
@@ -38,10 +38,10 @@ def _get_tab_access(db, target_id, target_role=None):
 @router.get("/users/app-access")
 def list_users_for_app_access(db: Session = Depends(get_db), user=Depends(_require_user)):
     if user["role"] in ("SUPER_ADMIN", "SUPERADMIN"):
-        clause = 'role::text NOT IN (\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        clause = 'role::text NOT IN (\'ADMIN\',\'SUPER_ADMIN\',\'SUPERADMIN\')'
         params = {}
     elif user["role"] == "ADMIN":
-        clause = '"createdById"=:uid AND role::text NOT IN (\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        clause = '"createdById"=:uid AND role::text NOT IN (\'ADMIN\',\'SUPER_ADMIN\',\'SUPERADMIN\')'
         params = {"uid": user["id"]}
     else:
         raise HTTPException(403, "Administrator access required")

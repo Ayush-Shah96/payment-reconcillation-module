@@ -518,7 +518,7 @@ def _bank_statement_collections(db, user, start: date, end: date) -> tuple[dict[
               AND r.excluded=false
               AND r.status <> 'REJECTED'
               AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED'
-              AND r."customerKey" IS NOT NULL
+              AND COALESCE(r."isSplitParent",false)=false
               AND {scope_r}
             GROUP BY r."receiptDate"''', {**params_r, "start": start, "end": end})
         totals = {r["day"]: _num(r["amount"]) for r in rows if r.get("day")}
@@ -885,10 +885,10 @@ def forecast_detail_for_day(db, user, day: date, today: date, collection_source:
         receipt_exists = bool(_one(db, "SELECT to_regclass('recon.receipt') IS NOT NULL AS ok")["ok"])
         if receipt_exists:
             scope_r, params_r = _scope(db, user, "r")
-            receipts = _rows(db, f'''SELECT r.id, r."customerKey" AS cid, r."customerName" AS cname, r.amount, r.utr, r.bank, r.particulars
+            receipts = _rows(db, f'''SELECT r.id, r."customerKey" AS cid, COALESCE(r."customerName", 'Customer not identified') AS cname, r.amount, r.utr, r.bank, r.particulars
                     FROM recon.receipt r WHERE r."receiptDate"=:day AND r.excluded=false
                       AND r.status <> 'REJECTED' AND COALESCE(r."salespersonStatus",'PENDING') <> 'REJECTED'
-                      AND r."customerKey" IS NOT NULL AND {scope_r}
+                      AND COALESCE(r."isSplitParent",false)=false AND {scope_r}
                     ORDER BY r.amount DESC, r."customerName"''', {**params_r, "day": day})
             collected_lines = day_lines.bank_collected_lines(db, receipts, day)
             if collected_lines:

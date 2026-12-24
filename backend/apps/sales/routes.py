@@ -48,6 +48,13 @@ def role_for(db, user):
         return {"role": "super_admin", "display_name": (r or {}).get("display_name") or user.get("name") or user.get("username") or user.get("email") or "Super admin"}
     if not r:
         r = _auto_profile(db, user)
+    # An application Admin sees every Offers view. One who also works as a salesperson keeps offer entry as well.
+    if str(user.get("role") or "").upper() == "ADMIN":
+        name = (r or {}).get("display_name") or user.get("name") or user.get("username") or "Admin"
+        kind = (r or {}).get("role")
+        if kind == "super_admin":
+            return {"role": kind, "display_name": name}
+        return {"role": "admin", "display_name": name, "sells": kind == "salesperson"}
     if not r:
         raise HTTPException(403, "Offers is open to you, but an admin has not linked you to a salesperson profile yet. Ask an admin to add you to the Sales Tracker.")
     return dict(r)
@@ -85,7 +92,7 @@ def is_admin(role):
 
 
 def need_salesperson(r):
-    if r["role"] not in ("salesperson", "super_admin"):
+    if r["role"] not in ("salesperson", "super_admin") and not r.get("sells"):
         raise HTTPException(403, "Only salespeople can record sales activity")
 
 
@@ -407,7 +414,7 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
         "today": t.isoformat(),
         "now": datetime.now(R.TZ).strftime("%H:%M"),
         "report_lead": {"name": (lead or {}).get("lead_name") or "", "to": (lead or {}).get("lead_email") or "", "cc": (lead or {}).get("lead_cc") or ""},
-        "me": {"id": user["id"], "name": r["display_name"], "role": r["role"], "email": user.get("email")},
+        "me": {"id": user["id"], "name": r["display_name"], "role": r["role"], "sells": bool(r.get("sells")), "email": user.get("email")},
         "is_admin": is_admin(r["role"]),
         "is_super_admin": is_super,
         "rules": {
@@ -426,7 +433,7 @@ def boot(db: Session = Depends(get_db), user=Depends(_require_user)):
         "people": [{"id": p["id"], "name": p["name"]} for p in ctx["people"]] if is_admin(r["role"]) else [],
         "products": products,
         "offers_today": today_offers(db, r, user["id"], t),
-        "offered_yesterday": (previous_offers(db, user["id"], t) if r["role"] in ("salesperson", "super_admin") else {"date": None, "rows": []}),
+        "offered_yesterday": (previous_offers(db, user["id"], t) if r["role"] in ("salesperson", "super_admin") or r.get("sells") else {"date": None, "rows": []}),
         "day_confirmed": confirmed.isoformat() if confirmed else None,
         "template": template_for(db, user["id"]),
         "format_rows": format_rows(db, user["id"]),
