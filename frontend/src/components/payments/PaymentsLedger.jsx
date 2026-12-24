@@ -72,18 +72,19 @@ export default function PaymentsLedger() {
         loadPayments();
     }, [loadPayments]);
     const table = useColumnTable(payments, LEDGER_COLUMNS);
-    const displayPayments = table.rows;
+    const [source, setSource] = useState('');      // picked from the cards above the table
+    const displayPayments = useMemo(() => (source ? table.rows.filter((p) => p.source === source) : table.rows), [table.rows, source]);
     // A row hidden by a filter must not stay selected for deletion.
     useEffect(() => {
         setSelectedPaymentIds(new Set());
         setLimit(SHOW_STEP);
-    }, [table.filters]);
-    const summary = useMemo(() => displayPayments.reduce((t, p) => ({
+    }, [table.filters, source]);
+    const summary = useMemo(() => table.rows.reduce((t, p) => ({
         totalReceived: t.totalReceived + Number(p.amount || 0),
         manualCount: t.manualCount + (p.source === 'MANUAL' ? 1 : 0),
         inferredCount: t.inferredCount + (p.source === 'SNAPSHOT_INFERRED' ? 1 : 0),
         importedCount: t.importedCount + (p.source === 'FILE_UPLOAD' ? 1 : 0),
-    }), { totalReceived: 0, manualCount: 0, inferredCount: 0, importedCount: 0 }), [displayPayments]);
+    }), { totalReceived: 0, manualCount: 0, inferredCount: 0, importedCount: 0 }), [table.rows]);
     const total = displayPayments.length;
     // The invoice list is only needed by the Record Payment form, so it is not downloaded until the form is opened.
     const loadFormInvoices = useCallback(async () => {
@@ -264,15 +265,15 @@ export default function PaymentsLedger() {
       {/* Summary stats */}
       <div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 gap-2">
         {[
-            { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${total} records`, color: 'text-green-700', border: 'border-l-green-500' },
-            { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', color: 'text-blue-700', border: 'border-l-blue-500' },
-            { label: 'From uploads', value: summary.inferredCount.toString(), sub: 'auto-detected', color: 'text-amber-700', border: 'border-l-amber-400' },
-            { label: 'Imported', value: summary.importedCount.toString(), sub: 'from payment file', color: 'text-purple-700', border: 'border-l-purple-500' },
-        ].map((s) => (<div key={s.label} className={`bg-white border border-[#e0ddd4] border-l-4 ${s.border} rounded-lg px-3 py-2.5`}>
+            { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${table.rows.length} records`, key: '', color: 'text-green-700', border: 'border-l-green-500' },
+            { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', key: 'MANUAL', color: 'text-blue-700', border: 'border-l-blue-500' },
+            { label: 'From uploads', value: summary.inferredCount.toString(), sub: 'auto-detected', key: 'SNAPSHOT_INFERRED', color: 'text-amber-700', border: 'border-l-amber-400' },
+            { label: 'Imported', value: summary.importedCount.toString(), sub: 'from payment file', key: 'FILE_UPLOAD', color: 'text-purple-700', border: 'border-l-purple-500' },
+        ].map((s) => (<button type="button" key={s.label} aria-pressed={source === s.key} onClick={() => setSource(source === s.key ? '' : s.key)} className={`text-left border border-l-4 ${s.border} rounded-lg px-3 py-2.5 transition-colors hover:bg-blue-50/40 ${source === s.key ? 'bg-blue-50 border-[#1b4f99] ring-1 ring-[#1b4f99]' : 'bg-white border-[#e0ddd4]'}`}>
             <p className="text-[9.5px] font-semibold uppercase tracking-[0.07em] mb-1 text-gray-400">{s.label}</p>
             <p className={`text-[15px] font-semibold tabular-nums ${s.color}`}>{s.value}</p>
             <p className="text-[10.5px] mt-0.5 text-gray-400">{s.sub}</p>
-          </div>))}
+          </button>))}
       </div>
 
       {/* Toolbar */}

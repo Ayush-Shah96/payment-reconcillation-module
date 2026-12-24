@@ -41,6 +41,16 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
     finally { setLoading(false); }
   }, [day, toast]);
   useEffect(() => { load(); }, [load]);
+  const [unassigned, setUnassigned] = useState([]);
+  const loadUnassigned = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/payments/discounts/unassigned', { cache: 'no-store' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.detail || 'Could not load unassigned discounting payments.');
+      setUnassigned(payload.rows || []);
+    } catch (error) { toast(error.message || 'Could not load unassigned discounting payments.', 'error'); }
+  }, [toast]);
+  useEffect(() => { loadUnassigned(); }, [loadUnassigned, day]);
 
   const loadCustomers = async () => {
     if (customers.length) return;
@@ -68,18 +78,22 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
     } catch (error) { toast(error.message || 'Could not load invoices.', 'error'); setVoucherReceipt(null); }
     finally { setVoucherLoading(false); }
   };
-  const toggle = id => {
+  const toggle = async id => {
     const row = (data.rows || []).find(r => r.id === id);
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else {
-      if (!row?.customerId) { toast('Assign a customer before selecting Discounting.', 'error'); return; }
-      next.add(id);
-      setSelected(next);
-      openVoucher(row);
-      return;
-    }
-    setSelected(next);
+    const discounting = !selected.has(id);
+    if (discounting && !row?.customerId) { toast('Assign a customer before selecting Discounting.', 'error'); return; }
+    setSaving(true);
+    try {
+      const res = await apiFetch(`/api/payments/discounts/${id}/mark`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ discounting }) });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.detail || 'Could not update the payment.');
+      setSelected(prev => { const next = new Set(prev); if (discounting) next.add(id); else next.delete(id); return next; });
+      setData(prev => ({ ...prev, rows: (prev.rows || []).map(r => r.id === id ? { ...r, paymentKind: payload.paymentKind, ...(discounting ? {} : { voucherCount: 0, discountRate: 0 }) } : r) }));
+      if (!discounting) setRates(prev => ({ ...prev, [id]: '0' }));
+      toast(discounting ? 'Marked as Discounting. Rate and invoices can be assigned later.' : 'Marked as Regular.');
+      await loadUnassigned();
+    } catch (error) { toast(error.message || 'Could not update the payment.', 'error'); }
+    finally { setSaving(false); }
   };
   const saveVoucher = async () => {
     if (!voucherReceipt) return;
@@ -95,7 +109,7 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
       setRates(prev => ({ ...prev, [voucherReceipt.id]: String(rate) }));
       setData(prev => ({ ...prev, rows: (prev.rows || []).map(r => r.id === voucherReceipt.id ? { ...r, voucherCount: payload.invoiceCount } : r) }));
       toast(`Saved ${payload.invoiceCount} discounted invoice(s).`);
-      setVoucherReceipt(null); setVoucherData(null); onRefresh?.();
+      setVoucherReceipt(null); setVoucherData(null); await loadUnassigned();
     } catch (error) { toast(error.message || 'Could not save voucher.', 'error'); }
     finally { setVoucherLoading(false); }
   };
@@ -158,8 +172,6 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
   const save = async () => {
     const unmapped = (data.rows || []).filter(r => selected.has(r.id) && !r.customerId);
     if (unmapped.length) { toast('Assign a customer to every selected Discounting transaction first.', 'error'); return; }
-    const missingVouchers = (data.rows || []).filter(r => selected.has(r.id) && !Number(r.voucherCount || 0));
-    if (missingVouchers.length) { toast('Select and save discounted invoices for every Discounting transaction before finalising.', 'error'); openVoucher(missingVouchers[0]); return; }
     for (const row of data.rows || []) if (selected.has(row.id)) {
       const rate = Number(rates[row.id] || 0);
       if (!Number.isFinite(rate) || rate < 0 || rate > 100) { toast(`Enter a valid discount rate (0–100%) for ${row.utr || row.id}.`, 'error'); return; }
@@ -183,7 +195,7 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
     try {
       const res = await apiFetch('/api/payments/discounts/reopen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date: day, reason: reopenReason }) });
       const payload = await res.json().catch(() => ({})); if (!res.ok) throw new Error(payload.detail || 'Could not reopen review.');
-      setShowReopen(false); setReopenReason(''); toast('Review reopened.'); await load();
+      setShowReopen(false); setReopenReason(''); toast('Review reopened.'); await load(); await loadUnassigned();
     } catch (error) { toast(error.message || 'Could not reopen review.', 'error'); } finally { setSaving(false); }
   };
   const finalized = data.review?.status === 'FINALIZED';
@@ -199,7 +211,7 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
   const table = useColumnTable(data.rows || [], columns, { sort: { key: 'receiptDate', dir: 'desc' } });
   const visibleRows = table.rows.filter(r => (!quickSearch || [r.utr, r.particulars, r.customerName, r.bank].some(v => String(v || '').toLowerCase().includes(quickSearch.toLowerCase())))
     && (mappingFilter === 'all' || (mappingFilter === 'mapped' ? !!r.customerId : !r.customerId))
-    && (decisionFilter === 'all' || (decisionFilter === 'discounting' ? selected.has(r.id) : !selected.has(r.id))));
+    && (decisionFilter === 'all' || (decisionFilter === 'discounting' ? selected.has(r.id) : decisionFilter === 'unassigned' ? selected.has(r.id) && !Number(r.voucherCount || 0) : !selected.has(r.id))));
   return <div className="flex flex-col gap-3">
     <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
       <Metric label="Eligible credits" value={data.summary?.count || 0}/><Metric label="Total credited" value={money(data.summary?.amount)}/><Metric label="Unmapped" value={`${data.summary?.unmappedCount || 0} · ${money(data.summary?.unmappedAmount)}`}/><Metric label="Discounting selected" value={selected.size}/>
@@ -210,12 +222,12 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
         <input value={quickSearch} onChange={e=>setQuickSearch(e.target.value)} placeholder="Search UTR, narration, customer or bank…" className="min-w-[220px] flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] outline-none focus:border-blue-500" />
         <select value={mappingFilter} onChange={e=>setMappingFilter(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px]"><option value="all">All customers</option><option value="mapped">Mapped</option><option value="unmapped">Unmapped</option></select>
-        <select value={decisionFilter} onChange={e=>setDecisionFilter(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px]"><option value="all">All decisions</option><option value="discounting">Discounting</option><option value="regular">Regular</option></select>
+        <select value={decisionFilter} onChange={e=>setDecisionFilter(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px]"><option value="all">All decisions</option><option value="discounting">Discounting</option><option value="unassigned">Unassigned</option><option value="regular">Regular</option></select>
         <ActiveFilters table={table}/>
         <button type="button" onClick={exportVouchers} className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100">↓ Export Discounting Vouchers</button>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[1120px] border-collapse text-left">
+        <table className="w-full min-w-[1000px] border-collapse text-left">
           <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500"><tr>
             <th className="w-10 px-2 py-2">Select</th>
             <ColumnHeader table={table} column="receiptDate"/><ColumnHeader table={table} column="bank"/><ColumnHeader table={table} column="utr"/><ColumnHeader table={table} column="customerName"/><ColumnHeader table={table} column="amount"/><ColumnHeader table={table} column="discountRate"/><ColumnHeader table={table} column="decision"/>
@@ -228,11 +240,11 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
                 <td className="px-2 py-2"><input type="checkbox" disabled={finalized || saving} checked={selected.has(row.id)} onChange={()=>toggle(row.id)} aria-label={`Mark ${row.id} as Discounting`} className="h-4 w-4 accent-blue-700"/></td>
                 <td className="whitespace-nowrap px-2 py-2 text-[10px] text-slate-600">{row.receiptDate}</td>
                 <td className="px-2 py-2 text-[10px] text-slate-700">{row.bank || 'Unknown'}</td>
-                <td className="max-w-[260px] px-2 py-2"><div className="truncate text-[10px] font-semibold text-slate-800" title={row.utr || ''}>{row.utr || 'No UTR'}</div><div className="max-w-[260px] truncate text-[9px] text-slate-500" title={row.particulars}>{row.particulars}</div></td>
-                <td className="min-w-[200px] px-2 py-2">{row.customerId ? <div className="max-w-[230px] truncate text-[10px] font-semibold text-slate-800" title={row.customerName || ''}>{row.customerName || 'Mapped customer'}</div> : <div className="relative" onFocus={loadCustomers}><div className="mb-0.5 text-[9px] font-medium text-amber-700">Unmapped</div><input value={q} onChange={e=>setSearches(prev=>({...prev,[row.id]:e.target.value}))} onFocus={()=>{setOpenCustomerRow(row.id);loadCustomers();}} onBlur={()=>setOpenCustomerRow(null)} disabled={finalized || saving} placeholder="Search customer master…" className="w-full rounded border border-slate-300 px-2 py-1 text-[10px] outline-none focus:border-blue-500"/>{!finalized && openCustomerRow===row.id && <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-md border border-slate-200 bg-white shadow-lg">{filtered.map(c=><button key={c.id} type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>assignCustomer(row,c)} className="block w-full px-2 py-1.5 text-left text-[10px] hover:bg-blue-50">{c.name}</button>)}{!filtered.length && <div className="p-2 text-[10px] text-slate-500">No customer found</div>}</div>}</div>}</td>
+                <td className="max-w-[200px] px-2 py-2"><div className="truncate text-[10px] font-semibold text-slate-800" title={row.utr || ''}>{row.utr || 'No UTR'}</div><div className="max-w-[200px] truncate text-[9px] text-slate-500" title={row.particulars}>{row.particulars}</div></td>
+                <td className="min-w-[170px] px-2 py-2">{row.customerId ? <div className="max-w-[230px] truncate text-[10px] font-semibold text-slate-800" title={row.customerName || ''}>{row.customerName || 'Mapped customer'}</div> : <div className="relative" onFocus={loadCustomers}><div className="mb-0.5 text-[9px] font-medium text-amber-700">Unmapped</div><input value={q} onChange={e=>setSearches(prev=>({...prev,[row.id]:e.target.value}))} onFocus={()=>{setOpenCustomerRow(row.id);loadCustomers();}} onBlur={()=>setOpenCustomerRow(null)} disabled={finalized || saving} placeholder="Search customer master…" className="w-full rounded border border-slate-300 px-2 py-1 text-[10px] outline-none focus:border-blue-500"/>{!finalized && openCustomerRow===row.id && <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-md border border-slate-200 bg-white shadow-lg">{filtered.map(c=><button key={c.id} type="button" onMouseDown={e=>e.preventDefault()} onClick={()=>assignCustomer(row,c)} className="block w-full px-2 py-1.5 text-left text-[10px] hover:bg-blue-50">{c.name}</button>)}{!filtered.length && <div className="p-2 text-[10px] text-slate-500">No customer found</div>}</div>}</div>}</td>
                 <td className="whitespace-nowrap px-2 py-2 text-right text-[10px] font-semibold tabular-nums text-slate-800">{money(row.amount)}</td>
                 <td className="px-2 py-2">{selected.has(row.id) ? <button type="button" onClick={()=>openVoucher(row)} className="text-[10px] font-semibold text-purple-700 underline">{Number(rates[row.id] || 0).toFixed(2)}% · Edit</button> : <span className="text-[10px] text-slate-400">—</span>}</td>
-                <td className="px-2 py-2"><span className={`inline-flex rounded-full px-2 py-1 text-[9px] font-medium ${selected.has(row.id) ? 'bg-purple-100 text-purple-800' : 'bg-slate-100 text-slate-600'}`}>{selected.has(row.id) ? 'Discounting' : 'Regular'}</span>{selected.has(row.id) && <button type="button" onClick={()=>openVoucher(row)} className="ml-2 text-[9px] font-semibold text-blue-700 underline">Select invoices</button>}</td>
+                <td className="px-2 py-2"><button type="button" disabled={finalized || saving} onClick={()=>toggle(row.id)} title={finalized ? 'Reopen the date to change this' : selected.has(row.id) ? 'Click to mark as Regular' : 'Click to mark as Discounting'} className={`inline-flex rounded-full px-2 py-1 text-[9px] font-medium enabled:hover:ring-1 enabled:hover:ring-purple-400 ${selected.has(row.id) ? 'bg-purple-100 text-purple-800' : 'bg-slate-100 text-slate-600'}`}>{selected.has(row.id) ? 'Discounting' : 'Regular'}</button>{selected.has(row.id) && <button type="button" onClick={()=>openVoucher(row)} className="ml-2 text-[9px] font-semibold text-blue-700 underline">Select invoices</button>}{selected.has(row.id) && !Number(row.voucherCount || 0) && <span className="mt-1 flex w-fit rounded-full bg-amber-100 px-2 py-1 text-[9px] font-medium text-amber-800">Unassigned</span>}</td>
               </tr>;
             })}
             {!loading && !visibleRows.length && <tr><td colSpan={8} className="p-8 text-center text-xs text-slate-500">No transactions match these filters.</td></tr>}
@@ -243,12 +255,32 @@ export default function DiscountsReview({ day, setDay, onRefresh }) {
     </div>
     {voucherReceipt && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-3" role="dialog" aria-modal="true" aria-label="Select discounted invoices">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b px-4 py-3"><div><div className="text-sm font-bold text-slate-900">Discounting voucher · {voucherData?.customer || voucherReceipt.customerName}</div><div className="text-[10px] text-slate-500">{voucherReceipt.utr || voucherReceipt.bank} · Receipt ₹{money(voucherReceipt.amount)}</div></div><button type="button" onClick={()=>{if (!Number(voucherReceipt?.voucherCount || 0)) setSelected(prev=>{const n=new Set(prev);n.delete(voucherReceipt.id);return n;});setVoucherReceipt(null);setVoucherData(null);}} className="rounded-md border px-2 py-1 text-xs">Close</button></div>
+        <div className="flex items-center justify-between border-b px-4 py-3"><div><div className="text-sm font-bold text-slate-900">Discounting voucher · {voucherData?.customer || voucherReceipt.customerName}</div><div className="text-[10px] text-slate-500">{voucherReceipt.utr || voucherReceipt.bank} · Receipt ₹{money(voucherReceipt.amount)}</div></div><button type="button" onClick={()=>{setVoucherReceipt(null);setVoucherData(null);}} className="rounded-md border px-2 py-1 text-xs">Close</button></div>
         <div className="flex flex-wrap items-center gap-3 border-b bg-slate-50 px-4 py-2"><label className="text-[11px] font-semibold">Discounting rate (% p.a.) <input type="number" min="0" max="100" step="0.01" value={voucherRate} onChange={e=>setVoucherRate(e.target.value)} className="ml-2 w-24 rounded border bg-white px-2 py-1 text-right text-xs"/></label><span className="text-[10px] text-slate-500">Applied to each selected invoice for days paid early.</span><span className="ml-auto text-[10px] font-semibold">{voucherSelected.size} invoices selected</span></div>
         <div className="min-h-0 flex-1 overflow-auto">{voucherLoading ? <div className="p-8 text-center text-xs text-slate-500">Loading invoices…</div> : <table className="w-full text-left text-[11px]"><thead className="sticky top-0 bg-slate-100 text-[10px] uppercase text-slate-600"><tr><th className="p-2">Select</th><th className="p-2">Invoice</th><th className="p-2">Invoice date</th><th className="p-2">Due date</th><th className="p-2 text-right">Outstanding</th><th className="p-2 text-right">Taxable value</th></tr></thead><tbody className="divide-y">{(voucherData?.invoices || []).map(inv=><tr key={inv.invoiceId} className="hover:bg-blue-50"><td className="p-2"><input type="checkbox" checked={voucherSelected.has(inv.invoiceId)} onChange={()=>setVoucherSelected(prev=>{const next=new Set(prev);next.has(inv.invoiceId)?next.delete(inv.invoiceId):next.add(inv.invoiceId);return next;})} className="h-4 w-4 accent-blue-700"/></td><td className="p-2 font-semibold">{inv.invoiceNumber}</td><td className="p-2">{inv.invoiceDate || '—'}</td><td className="p-2">{inv.dueDate || '—'}</td><td className="p-2 text-right">{money(inv.outstanding)}</td><td className="p-2 text-right">{inv.taxableValue == null ? 'Not provided' : money(inv.taxableValue)}</td></tr>)}</tbody></table>}{!voucherLoading && !(voucherData?.invoices || []).length && <div className="p-8 text-center text-xs text-slate-500">No open invoices found for this customer.</div>}</div>
-        <div className="flex justify-end gap-2 border-t bg-slate-50 px-4 py-3"><button type="button" onClick={()=>{if (!Number(voucherReceipt?.voucherCount || 0)) setSelected(prev=>{const n=new Set(prev);n.delete(voucherReceipt.id);return n;});setVoucherReceipt(null);setVoucherData(null);}} className="rounded-md border bg-white px-3 py-2 text-xs">Cancel</button><button type="button" disabled={voucherLoading || saving || !voucherSelected.size} onClick={saveVoucher} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save discounted invoices</button></div>
+        <div className="flex justify-end gap-2 border-t bg-slate-50 px-4 py-3"><button type="button" onClick={()=>{setVoucherReceipt(null);setVoucherData(null);}} className="rounded-md border bg-white px-3 py-2 text-xs">Cancel</button><button type="button" disabled={voucherLoading || saving || !voucherSelected.size} onClick={saveVoucher} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">Save discounted invoices</button></div>
       </div>
     </div>}
+    <div className="overflow-hidden rounded-lg border border-amber-200 bg-white">
+      <div className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">Unassigned discounting payments (all dates) · {unassigned.length} · {money(unassigned.reduce((s,r)=>s+Number(r.amount||0),0))}</div>
+      <div className="max-h-72 overflow-auto">
+        <table className="w-full min-w-[760px] border-collapse text-left text-[10px]">
+          <thead className="sticky top-0 bg-slate-50 font-semibold uppercase tracking-wide text-slate-500"><tr><th className="px-2 py-2">Date</th><th className="px-2 py-2">Bank</th><th className="px-2 py-2">UTR / Narration</th><th className="px-2 py-2">Customer</th><th className="px-2 py-2 text-right">Credit amount</th><th className="px-2 py-2">Category</th><th className="px-2 py-2">Action</th></tr></thead>
+          <tbody className="divide-y divide-slate-100">
+            {unassigned.map(row => <tr key={row.id} className="hover:bg-slate-50">
+              <td className="whitespace-nowrap px-2 py-2">{row.receiptDate}</td>
+              <td className="px-2 py-2">{row.bank || 'Unknown'}</td>
+              <td className="max-w-[260px] px-2 py-2"><div className="truncate font-semibold" title={row.utr || ''}>{row.utr || 'No UTR'}</div><div className="truncate text-[9px] text-slate-500" title={row.particulars}>{row.particulars}</div></td>
+              <td className="px-2 py-2 font-semibold">{row.customerName || 'Unmapped'}</td>
+              <td className="whitespace-nowrap px-2 py-2 text-right font-semibold tabular-nums">{money(row.amount)}</td>
+              <td className="px-2 py-2"><span className="inline-flex rounded-full bg-amber-100 px-2 py-1 text-[9px] font-medium text-amber-800">Unassigned</span></td>
+              <td className="whitespace-nowrap px-2 py-2"><button type="button" onClick={()=>openVoucher(row)} className="font-semibold text-blue-700 underline">Assign rate &amp; invoices</button></td>
+            </tr>)}
+            {!unassigned.length && <tr><td colSpan={7} className="p-4 text-center text-slate-500">No discounting payments are waiting for invoices.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
     <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-md"><div className="text-xs"><strong>{totals.discountCount}</strong> Discounting · {money(totals.discountAmount)} <span className="mx-2 text-slate-300">|</span> <strong>{totals.regularCount}</strong> Regular · {money(totals.regularAmount)}</div>{!finalized ? <button disabled={saving||loading} onClick={save} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">{saving?'Saving…':'Double-check & Finalise date'}</button> : <span className="text-xs font-medium text-emerald-700">Date finalised</span>}</div>
   </div>;
 }

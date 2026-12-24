@@ -118,17 +118,19 @@ export default function PaymentCollection() {
   useEffect(() => { setLimit(PAGE); }, [range, bank, type, search]);
 
   const all = data?.rows || [];
-  const rows = useMemo(() => {
+  // `base` feeds the cards, so picking one card does not zero the others.
+  const base = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return (data?.rows || []).filter((r) => (!bank || r.bank === bank) && (!type || r.type === type)
+    return (data?.rows || []).filter((r) => (!bank || r.bank === bank)
       && (!needle || `${r.customer || 'not matched'} ${r.particulars} ${r.utr}`.toLowerCase().includes(needle)));
-  }, [data, bank, type, search]);
+  }, [data, bank, search]);
+  const rows = useMemo(() => (!type ? base : base.filter((r) => (type === 'UNMATCHED' ? !r.customerId : r.type === type))), [base, type]);
   const sum = (list) => list.reduce((s, r) => s + r.amount, 0);
   const cards = [
-    ['Total collected', sum(rows), `${rows.length.toLocaleString('en-IN')} receipts`],
-    ['Regular', sum(rows.filter((r) => r.type === 'REGULAR')), 'bank transfers'],
-    ['Discounting', sum(rows.filter((r) => r.type === 'DISCOUNTING')), 'discounting receipts'],
-    ['Customer not matched', sum(rows.filter((r) => !r.customerId)), `${rows.filter((r) => !r.customerId).length} receipts`],
+    ['Total collected', sum(base), `${base.length.toLocaleString('en-IN')} receipts`, ''],
+    ['Regular', sum(base.filter((r) => r.type === 'REGULAR')), 'bank transfers', 'REGULAR'],
+    ['Discounting', sum(base.filter((r) => r.type === 'DISCOUNTING')), 'discounting receipts', 'DISCOUNTING'],
+    ['Customer not matched', sum(base.filter((r) => !r.customerId)), `${base.filter((r) => !r.customerId).length} receipts`, 'UNMATCHED'],
   ];
   const options = (key) => [...new Set(all.map((r) => r[key]))].sort();
   const params = new URLSearchParams({ start: data?.start || '', end: data?.end || '', bank, type, q: search.trim() });
@@ -139,7 +141,7 @@ export default function PaymentCollection() {
       <label className="flex items-center gap-1.5 text-[12px] text-gray-500">From<input type="date" className={field} value={range.start || data?.start || ''} onChange={(e) => setRange({ start: e.target.value, end: range.end || data?.end || '' })} /></label>
       <label className="flex items-center gap-1.5 text-[12px] text-gray-500">To<input type="date" className={field} value={range.end || data?.end || ''} onChange={(e) => setRange({ start: range.start || data?.start || '', end: e.target.value })} /></label>
       <select aria-label="Bank" className={field} value={bank} onChange={(e) => setBank(e.target.value)}><option value="">All banks</option>{options('bank').map((b) => <option key={b}>{b}</option>)}</select>
-      <select aria-label="Type" className={field} value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option>{options('type').map((t) => <option key={t}>{t}</option>)}</select>
+      <select aria-label="Type" className={field} value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option>{options('type').map((t) => <option key={t}>{t}</option>)}<option value="UNMATCHED">Customer not matched</option></select>
       <SearchBox value={search} onChange={setSearch} placeholder="Search customer or narration" />
       <div className="flex-1" />
       {uploaded && <span className="text-[11.5px] text-gray-400">Latest entry {dateLabel(data.lastDate)} · uploaded {uploaded}</span>}
@@ -147,11 +149,11 @@ export default function PaymentCollection() {
     </div>
     {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</p>}
     <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-      {cards.map(([label, value, sub]) => <div key={label} className="rounded-xl border border-[#e0e4ec] bg-white px-3 py-2">
+      {cards.map(([label, value, sub, key]) => <button type="button" key={label} aria-pressed={type === key} onClick={() => setType(type === key ? '' : key)} className={`rounded-xl border px-3 py-2 text-left transition-colors hover:border-[#1b4f99] ${type === key ? 'border-[#1b4f99] bg-[#f4f7ff] ring-1 ring-[#1b4f99]' : 'border-[#e0e4ec] bg-white'}`}>
         <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{label}</p>
         <p className="text-[16px] font-semibold tabular-nums text-gray-900" title={`₹${money(value)}`}>{inr(value)}</p>
         <p className="text-[10.5px] text-gray-400">{sub}</p>
-      </div>)}
+      </button>)}
     </div>
     <div className="min-h-[240px] flex-1 overflow-auto rounded-xl border border-[#e0e4ec] bg-white">
       <table className="w-full min-w-[1100px] text-[12px]">

@@ -182,7 +182,7 @@ def download(start: str = "", end: str = "", bank: str = "", kind: str = Query("
         return _file(buf.getvalue(), "Open_Invoices.xlsx")
     data = collections(db, start, end)
     needle = q.strip().lower()
-    rows = [r for r in data["rows"] if (not bank or r["bank"] == bank) and (not kind or r["type"] == kind)
+    rows = [r for r in data["rows"] if (not bank or r["bank"] == bank) and (not kind or (not r["customerId"] if kind == "UNMATCHED" else r["type"] == kind))
             and (not needle or needle in f'{r["customer"] or "not matched"} {r["particulars"]} {r["utr"]}'.lower())]
     if not rows:
         raise HTTPException(404, "There are no collections for this choice.")

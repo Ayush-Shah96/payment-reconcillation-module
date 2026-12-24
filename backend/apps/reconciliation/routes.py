@@ -1589,8 +1589,8 @@ def save_discount_vouchers(receipt_id: str, body: dict, db: Session = Depends(ge
             "paymentKind" AS kind, status, excluded FROM {TABLE} WHERE id=:id''', {"id": receipt_id})
     if not row or row["excluded"]:
         raise HTTPException(404, "Discounting receipt not found.")
-    # Saving the voucher is what marks the receipt as Discounting, so it need not be classified already.
-    if _one(db, "SELECT 1 AS x FROM recon.daily_review WHERE \"reviewDate\"=:d AND status='FINALIZED'", {"d": row["rdate"]}):
+    # A receipt already marked Discounting can get its invoices at any time, also after the date is finalised.
+    if str(row["kind"] or "").upper() != "DISCOUNTING" and _one(db, "SELECT 1 AS x FROM recon.daily_review WHERE \"reviewDate\"=:d AND status='FINALIZED'", {"d": row["rdate"]}):
         raise HTTPException(409, "This date is already finalised. Reopen it with a reason before editing.")
     if row["status"] == "APPROVED":
         raise HTTPException(400, "An Accounts-updated receipt cannot be changed into a discount voucher.")
@@ -1652,6 +1652,47 @@ def discount_voucher_export(date_from: date = Query(alias="date"), db: Session =
         **{k: _num(r[k]) for k in ("bankAmount","discountRate","invoiceAmount","taxableValue","tdsAmount","discountAmount","netAmount")}} for r in rows]}
 
 
+@router.post("/payments/discounts/{receipt_id}/mark")
+def mark_discounting(receipt_id: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admin: save one credit as Discounting or Regular. Rate and invoices can be assigned later."""
+    _require_admin(user)
+    discounting = bool(body.get("discounting"))
+    row = _one(db, f'''SELECT id, "customerKey" AS cid, "receiptDate" AS rdate, status, excluded FROM {TABLE} WHERE id=:id FOR UPDATE''', {"id": receipt_id})
+    if not row or row["excluded"]:
+        raise HTTPException(404, "Receipt not found.")
+    if row["status"] == "APPROVED":
+        raise HTTPException(400, "An Accounts-updated receipt cannot be reclassified.")
+    if discounting and not row["cid"]:
+        raise HTTPException(400, "Assign a customer before selecting Discounting.")
+    if _one(db, 'SELECT 1 AS x FROM recon.daily_review WHERE "reviewDate"=:d AND status=\'FINALIZED\'', {"d": row["rdate"]}):
+        raise HTTPException(409, "This date is already finalised. Reopen it with a reason before editing.")
+    kind = "DISCOUNTING" if discounting else "REGULAR"
+    db.execute(text(f'''UPDATE {TABLE} SET "paymentKind"=:k,"paymentKindBy"=:by WHERE id=:id OR "parentReceiptId"=:id'''),
+               {"k": kind, "by": str(user.get("name") or user.get("username") or "")[:120], "id": receipt_id})
+    if not discounting:
+        db.execute(text('DELETE FROM recon.discount_voucher_line WHERE "receiptId"=:id'), {"id": receipt_id})
+        db.execute(text(f'UPDATE {TABLE} SET "discountRate"=0 WHERE id=:id'), {"id": receipt_id})
+    _audit(db, user, "DISCOUNTING_MARKED", f"{receipt_id}: {kind}")
+    bump_version(db); db.commit()
+    return {"id": receipt_id, "paymentKind": kind}
+
+
+@router.get("/payments/discounts/unassigned")
+def discounts_unassigned(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Admin: Discounting credits of any date that have no invoices assigned yet."""
+    _require_admin(user)
+    rows = _rows(db, f'''SELECT r.id,r."receiptDate" AS "receiptDate",r.bank,r.particulars,r.utr,r.amount,
+        r."customerKey" AS "customerId",r."customerName" AS "customerName",COALESCE(r."discountRate",0) AS "discountRate"
+        FROM {TABLE} r WHERE r."paymentKind"='DISCOUNTING' AND r.excluded=false AND r."parentReceiptId" IS NULL
+          AND r.status<>'APPROVED' AND NOT EXISTS (SELECT 1 FROM recon.discount_voucher_line v WHERE v."receiptId"=r.id)
+        ORDER BY r."receiptDate" DESC,r.amount DESC,r.id''', {})
+    for r in rows:
+        r["receiptDate"] = r["receiptDate"].isoformat() if r["receiptDate"] else None
+        r["amount"] = _num(r["amount"])
+        r["discountRate"] = _num(r["discountRate"])
+    return {"rows": rows}
+
+
 @router.get("/payments/discounts/daily")
 def discounts_daily(review_date: date | None = Query(default=None, alias="date"), db: Session = Depends(get_db), user=Depends(_require_user)):
     _require_admin(user)
@@ -1701,10 +1742,6 @@ def save_discounts_review(body: dict, db: Session = Depends(get_db), user=Depend
     missing_customer = [r["id"] for r in rows if r["id"] in selected and not r["ck"]]
     if missing_customer:
         raise HTTPException(400, "Assign a customer to every selected Discounting transaction before saving.")
-    missing_vouchers = [r["id"] for r in rows if r["id"] in selected and not _one(db,
-        'SELECT COUNT(*) AS n FROM recon.discount_voucher_line WHERE "receiptId"=:rid', {"rid": r["id"]})["n"]]
-    if missing_vouchers:
-        raise HTTPException(400, "Select and save at least one discounted invoice for every Discounting transaction before finalising.")
     raw_rates = body.get("discountRates") or {}
     clean_rates = {}
     for rid in selected:
@@ -1764,7 +1801,9 @@ def reopen_discounts_review(body: dict, db: Session = Depends(get_db), user=Depe
         db.execute(text(f'''UPDATE {TABLE} SET "allocatedInvoiceId"=NULL,"allocatedInvoiceNumber"=NULL,"allocatedAmount"=NULL,
             "matchMethod"=NULL,"matchEdited"=false WHERE id=ANY(:ids)'''), {"ids": affected})
     updated = db.execute(text(f'''UPDATE {TABLE} SET "reviewStatus"='NOT_REVIEWED',"reviewedBy"=NULL,"reviewedAt"=NULL,
-        "reviewReason"=:reason,"paymentKind"=NULL,"paymentKindBy"=NULL,"salespersonStatus"='PENDING',"salespersonAt"=NULL
+        "reviewReason"=:reason,
+        "paymentKind"=CASE WHEN "paymentKind"='DISCOUNTING' THEN "paymentKind" END,
+        "paymentKindBy"=CASE WHEN "paymentKind"='DISCOUNTING' THEN "paymentKindBy" END,"salespersonStatus"='PENDING',"salespersonAt"=NULL
         WHERE "receiptDate"=:d AND excluded=false AND status<>'APPROVED' '''), {"d": day, "reason": reason}).rowcount
     db.execute(text('UPDATE recon.daily_review SET status=\'REOPENED\',"updatedById"=:uid,"updatedByName"=:name,"updatedAt"=now() WHERE "reviewDate"=:d'),
         {"uid": user["id"], "name": user.get("name") or user.get("username"), "d": day})
