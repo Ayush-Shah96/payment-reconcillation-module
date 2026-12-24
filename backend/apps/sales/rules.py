@@ -17,9 +17,9 @@ DEFAULT_TEMPLATE = {
         "Dear {contact},\n\nGreetings from Chem Nine. We are pleased to offer:\n\n"
         "Product: {product}\nQuantity: {qty} MT\nRate: Rs {rate} per kg\nPayment: {payment}\n"
         "Delivery from: {deliver}\nFreight: {freight}\nValidity: {valid}\n{notes}\n"
-        "Please confirm at the earliest.\n\n{signature}"
+        "Please confirm at the earliest."
     ),
-    "signature": "Regards,\n{name}\nSales, Chem Nine\nMobile: (add your number)",
+    "signature": "",
     "cc": "",
 }
 
@@ -100,15 +100,68 @@ def salespeople(db):
     return [dict(r) for r in rows]
 
 
+# ---------- one offer per chemical ----------
+# Five chemicals offered to one customer on one day are five offers. The same chemical sent again (new rate, new format) is still one.
+def product_codes(db):
+    """{short code: product name}, lower case, so "MX" and the full name count as the same chemical."""
+    return {str(r["code"]).strip().lower(): str(r["name"]).strip().lower()
+            for r in db.execute(text("SELECT code, name FROM sales_product WHERE COALESCE(code,'')<>''")).mappings()}
+
+
+def product_key(value, codes):
+    k = " ".join(str(value or "").split()).lower()
+    return codes.get(k, k)
+
+
+def offer_items(quote, events, lines, codes):
+    """Every chemical offered or sold to one customer on one day, newest wording last, one entry per chemical.
+    events: the offer emails still standing, oldest first; without any, the items kept with the entry count."""
+    merged = {}
+    sources = [e.get("items") or [] for e in (events or [])]
+    if not any(sources):
+        sources = [(quote or {}).get("items") or []]
+    for items in sources:
+        for it in items:
+            if not isinstance(it, dict) or not any(str(it.get(k) or "").strip() for k in ("product", "qty", "rate")):
+                continue
+            merged[product_key(it.get("product"), codes)] = {**it, "sold": False}
+    for l in lines or []:
+        k = product_key(l.get("product"), codes)
+        item = dict(merged.get(k) or {"product": l.get("product") or ""})
+        for field, source in (("qty", "qty"), ("rate", "rate"), ("freight", "freight"), ("from", "deliver")):
+            if l.get(source) not in (None, ""):
+                item[field] = l.get(source)
+        item["sold"] = True
+        merged[k] = item
+    if "" in merged and any(k and (v["sold"] or not merged[""]["sold"]) for k, v in merged.items()):
+        del merged[""]                                  # a box without a product name adds nothing to named ones
+    return list(merged.values())
+
+
+def offer_count(items):
+    """(offers, sold) for one customer on one day. A tick without any product is still one offer."""
+    return max(1, len(items)), sum(1 for i in items if i.get("sold"))
+
+
 def daily(db, start, end):
-    """{(salesperson_id, date): (offered, sold)}. A sold offer is one with at least one line."""
-    rows = db.execute(text('''
-        SELECT o.salesperson_id AS sp, o.entry_date AS d, count(*) AS offered,
-               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM sales_offer_line l WHERE l.offer_id=o.id)) AS sold
-        FROM sales_offer o
-        WHERE o.entry_date BETWEEN :a AND :b
-        GROUP BY o.salesperson_id, o.entry_date'''), {"a": start, "b": end}).mappings()
-    return {(r["sp"], r["d"]): (int(r["offered"]), int(r["sold"])) for r in rows}
+    """{(salesperson_id, date): (offered, sold)}, counted per chemical."""
+    args = {"a": start, "b": end}
+    offers = db.execute(text('''SELECT id, salesperson_id AS sp, entry_date AS d, customer_id AS c, quote
+        FROM sales_offer WHERE entry_date BETWEEN :a AND :b'''), args).mappings().all()
+    lines, events = {}, {}
+    for l in db.execute(text('''SELECT l.offer_id, l.product FROM sales_offer_line l JOIN sales_offer o ON o.id=l.offer_id
+            WHERE o.entry_date BETWEEN :a AND :b ORDER BY l.offer_id, l.line_no'''), args).mappings():
+        lines.setdefault(l["offer_id"], []).append({"product": l["product"]})
+    for e in db.execute(text('''SELECT entry_date AS d, customer_id AS c, salesperson_id AS sp, quote->'items' AS items
+            FROM sales_offer_event WHERE entry_date BETWEEN :a AND :b AND withdrawn_at IS NULL ORDER BY id'''), args).mappings():
+        events.setdefault((e["d"], e["c"], e["sp"]), []).append({"items": e["items"]})
+    codes = product_codes(db)
+    out = {}
+    for o in offers:
+        offered, sold = offer_count(offer_items(o["quote"], events.get((o["d"], o["c"], o["sp"])), lines.get(o["id"]), codes))
+        o_sum, s_sum = out.get((o["sp"], o["d"]), (0, 0))
+        out[(o["sp"], o["d"])] = (o_sum + offered, s_sum + sold)
+    return out
 
 
 def company_averages(db, s, t, counts=None):
@@ -134,6 +187,39 @@ def raised(s, avg_offer, avg_sale, is_super):
     if is_super:
         return avg_offer, avg_sale
     return avg_offer + float(s["offer_boost"]), avg_sale + float(s["accept_boost"])
+
+
+def quarter_start(t):
+    return t.replace(month=3 * ((t.month - 1) // 3) + 1, day=1)
+
+
+def quarter_label(t):
+    a = quarter_start(t)
+    return f"{a:%b}–{a.replace(month=a.month + 2):%b %Y}"
+
+
+def customer_quarter_targets(db):
+    """{salesperson id: MT per quarter} added up from the Customer Master's Active customers. A salesperson with none is not listed."""
+    if not db.execute(text("""SELECT 1 FROM information_schema.columns
+            WHERE table_schema='recon' AND table_name='customer_master' AND column_name='quarterTargetMt'""")).scalar():
+        return {}
+    from .sync import match_salesperson
+    rows = db.execute(text("""SELECT salesman, "quarterTargetMt" AS n FROM recon.customer_master
+        WHERE "quarterTargetMt" > 0 AND status='Active'""")).mappings().all()
+    if not rows:
+        return {}
+    people = [{"id": x["user_id"], "name": x["display_name"]} for x in db.execute(
+        text("SELECT user_id, display_name FROM sales_roles WHERE role='salesperson'")).mappings()]
+    out, seen = {}, {}
+    for r in rows:
+        if r["salesman"] not in seen:
+            seen[r["salesman"]] = match_salesperson(r["salesman"], people)
+        person = seen[r["salesman"]]
+        if person:
+            a = out.setdefault(str(person["id"]), {"mt": 0.0, "customers": 0})
+            a["mt"] = round(a["mt"] + float(r["n"]), 3)
+            a["customers"] += 1
+    return out
 
 
 def context(db, s, t, is_super):

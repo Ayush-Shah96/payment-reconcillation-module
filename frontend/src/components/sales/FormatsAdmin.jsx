@@ -93,7 +93,7 @@ export function FormatEditor({ format, columns, onClose, onSave }) {
           <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
             <label className={labelCls}>Name<input className={inputCls} value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Ex Works" /></label>
             <label className={labelCls}>Kind
-              <select className={inputCls} value={f.kind} onChange={(e) => set('kind', e.target.value)}><option value="offer">Offer email</option><option value="withdraw">Withdrawal email</option></select>
+              <select className={inputCls} value={f.kind} onChange={(e) => set('kind', e.target.value)}><option value="offer">Offer email</option></select>
             </label>
           </div>
           <label className={labelCls}>Short description (shown on the button)<input className={inputCls} value={f.hint || ''} onChange={(e) => set('hint', e.target.value)} /></label>

@@ -8,7 +8,7 @@ import PayInput from './PayInput';
 export const emptyLine = () => ({ product: '', qty: '', rate: '', deliver: '', pay: '', freight: '', notes: '' });
 
 /* Sold boxes for one customer. Blank boxes are allowed; the review screen flags them. */
-export default function EntryEditor({ customerName, lines, note, onChange, onSave, onCancel, products, busy }) {
+export default function EntryEditor({ customerName, lines, note, onChange, onSave, onCancel, products, busy, creditDays = '' }) {
   const set = (i, k, v) => onChange({ lines: lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)), note });
   const add = () => onChange({ lines: [...lines, emptyLine()], note });
   const remove = (i) => onChange({ lines: lines.filter((_, j) => j !== i).length ? lines.filter((_, j) => j !== i) : [emptyLine()], note });
@@ -40,7 +40,7 @@ export default function EntryEditor({ customerName, lines, note, onChange, onSav
               <label className={lc}>Rate (₹/kg)<input className={ci} inputMode="decimal" value={l.rate} onChange={(e) => set(i, 'rate', e.target.value)} /></label>
               <label className={lc}>Freight (₹ or E)<input className={ci} value={l.freight} onChange={(e) => set(i, 'freight', e.target.value)} /></label>
               <label className={`${lc} col-span-2 sm:col-span-3`}>Dispatch from<input className={ci} list="sales-deliver" value={l.deliver} onChange={(e) => set(i, 'deliver', e.target.value)} /></label>
-              <div className={`${lc} col-span-2 sm:col-span-6`}>Payment terms<div className="mt-1"><PayInput value={l.pay} onChange={(v) => set(i, 'pay', v)} /></div></div>
+              <div className={`${lc} col-span-2 sm:col-span-6`}>Payment terms<div className="mt-1"><PayInput creditDays={creditDays} value={l.pay} onChange={(v) => set(i, 'pay', v)} /></div></div>
               <label className={`${lc} col-span-2 sm:col-span-5`}>Notes<input className={ci} value={l.notes} onChange={(e) => set(i, 'notes', e.target.value)} /></label>
               <div className="col-span-2 flex items-end justify-between gap-2 sm:col-span-1">
                 <span className="pb-1.5 text-[10.5px] text-[#77839a]">{l.rate ? `Total ₹${Number(total.toFixed(2))}/kg` : ''}</span>

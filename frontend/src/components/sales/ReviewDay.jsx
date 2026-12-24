@@ -1,9 +1,10 @@
 'use client';
+import { saleValue, saleUnit, saleNumber } from '@/lib/money';
 import { useEffect, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { phoneLinks, wholeEmailText, copyRich } from './email';
-import { isPhone, shortName, todayIsoLocal } from './util';
+import { isPhone, shortName, todayIsoLocal, offeredItems } from './util';
 import { ScoreTiles } from './Scorecard';
 import {
   COLUMNS, DEFAULT_REPORT_TEMPLATE, reportRows, reportTotals, offersSentRows, buildDayReport, downloadDayDraft,
@@ -43,9 +44,15 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     if ((key === 'qty' || key === 'rate') && value !== '' && !(Number(value) >= 0)) { onError(`${key === 'qty' ? 'MT' : '₹/kg'} must be a number.`); return; }
     setBusy(true);
     try {
-      const source = o.lines?.length ? o.lines : (o.quote?.items || []).map((x) => ({ product: x.product || '', qty: x.qty ?? '', rate: x.rate ?? '', deliver: x.deliver || x.from || '', pay: x.pay || '', freight: x.freight || '', notes: x.notes || '' }));
-      const lines = source.map((l, i) => cleanLine(i === r.lineIndex ? { ...l, [key]: value } : l));
-      await salesApi('/entries', { method: 'POST', body: { customer_id: o.customer_id, offered: !o.sold, lines, note: '' } });
+      if (r.status === 'Sold') {
+        const lines = o.lines.map((l, i) => cleanLine(i === r.lineIndex ? { ...l, [key]: value } : l));
+        await salesApi('/entries', { method: 'POST', body: { customer_id: o.customer_id, offered: true, lines, note: '' } });
+      } else {                   // correcting what was offered never turns it into a sale
+        const field = key === 'deliver' ? 'from' : key;
+        const current = offeredItems(o);
+        const items = current.length ? current.map((x, i) => (i === r.itemIndex ? { ...x, [field]: value } : x)) : [{ [field]: value }];
+        await salesApi('/offers/details', { method: 'POST', body: { customer_id: o.customer_id, items } });
+      }
       await (onEdited ? onEdited() : Promise.resolve());
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
@@ -82,13 +89,13 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     return (
       <Modal title="Sent to your team lead" onClose={onConfirmed} width="max-w-5xl">
         <p role="status" className="mb-3 rounded-[9px] bg-[#e3f5ec] p-3 text-sm text-[#1f6f49]">✓ The day is saved and the report is ready for {settings.lead || 'your team lead'}{settings.to ? ` (${settings.to})` : ''}.</p>
-        <p className="mb-3 text-sm text-[#4c5a71]"><b>{totals.offered}</b> offers sent today, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b>.</p>
+        <p className="mb-3 text-sm text-[#4c5a71]"><b>{totals.offered}</b> offers sent today, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{saleValue(totals.value)}</b>.</p>
         {sc && target && <div className="mb-4"><ScoreTiles sc={sc} target={target} companyAverage={companyAverage} compact /></div>}
         <div className="grid gap-4 lg:grid-cols-2">
           <section aria-label="Sold today">
             <h3 className="mb-1 text-sm font-semibold text-[#1b2943]">Sold today ({totals.sold})</h3>
             <ul className="space-y-1 rounded-[10px] border border-[#e4e9f1] p-3 text-sm">
-              {rows.map((r) => <li key={r.id}><b>{r.customer}</b> · {r.product || '—'} · {r.qty || '—'} MT @ ₹{r.rate || '—'}/kg{r.value ? ` · ${r.value} Cr` : ''}</li>)}
+              {rows.map((r) => <li key={r.id}><b>{r.customer}</b> · {r.product || '—'} · {r.qty || '—'} MT @ ₹{r.rate || '—'}/kg{r.value ? ` · ${saleValue(r.value)}` : ''}</li>)}
               {!rows.length && <li className="text-[#77839a]">No sales today.</li>}
             </ul>
           </section>
@@ -112,7 +119,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
     return (
       <Modal title="Review day" onClose={onClose} width="max-w-6xl" onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
         <p className="mb-3 text-sm text-[#4c5a71]">
-          <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{totals.value} Cr</b> (total price = ₹/kg + freight, × MT). Click a product, MT, ₹/kg, freight or dispatch to edit it here; the total and value update.
+          <b>{totals.offered}</b> offers sent, <b>{totals.sold}</b> sold, <b>{totals.mt}</b> MT, value <b>{saleValue(totals.value)}</b> (total price = ₹/kg + freight, × MT). Click a product, MT, ₹/kg, freight or dispatch to edit it here; the total and value update.
         </p>
         {blanks.length > 0 && (
           <p role="alert" className="mb-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">
@@ -122,7 +129,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
         <div className="max-h-[55vh] overflow-auto rounded-[10px] border border-[#e4e9f1]">
           <table className="w-full min-w-[960px] text-left text-sm">
             <thead className="sticky top-0 bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] text-[#77839a]">
-              <tr>{COLUMNS.map((c) => <th key={c.key} className={`px-3 py-2 ${c.num ? 'text-right' : '!text-left'}`}>{c.label}</th>)}</tr>
+              <tr>{COLUMNS.map((c) => <th key={c.key} className={`px-3 py-2 ${c.num ? 'text-right' : '!text-left'}`}>{c.key === 'value' ? `Value (${saleUnit()})` : c.label}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-[#f0f2f6]">
               {rows.map((r) => (
@@ -136,7 +143,7 @@ export default function ReviewDay({ offers, me, serverLead, today, scorecard, ta
                             aria-label={`${c.label} for ${r.customer}`} placeholder={r.missing.includes(c.key) ? 'blank' : c.key === 'freight' ? 'E / ₹' : ''}
                             onBlur={(e) => saveCell(r, c.key, e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                             className={`w-full rounded border border-transparent bg-transparent px-1.5 py-1 text-sm hover:border-[#d8dde8] focus:border-[#315bd6] focus:bg-white focus:outline-none ${c.num ? 'text-right' : ''} ${r.missing.includes(c.key) ? 'bg-[#fdf1f1] placeholder:text-[#c0392b]' : ''} ${c.key === 'product' ? 'min-w-[140px]' : c.key === 'deliver' ? 'min-w-[100px]' : c.key === 'freight' ? 'min-w-[70px]' : 'min-w-[60px]'}`} />
-                        ) : (r[c.key] === '' ? '' : r[c.key])}
+                        ) : (r[c.key] === '' ? '' : c.key === 'value' ? saleNumber(r[c.key]) : r[c.key])}
                       </td>
                     );
                   })}

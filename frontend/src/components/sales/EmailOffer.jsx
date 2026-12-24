@@ -7,8 +7,8 @@ import PayInput from './PayInput';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost } from './Dialogs';
 import { inputFields, markedToHtml } from './offerFormats';
 import { COLUMN_LABELS } from './defaultFormats';
-import { buildEmail, buildEml, downloadEml, phoneLinks, wholeEmailText, copyRich, markedToHtml as emailHtml } from './email';
-import { shortName, shortDate, isPhone, timeHasPassed, time12, todayIsoLocal, densityFor } from './util';
+import { buildEmail, buildEml, downloadEml, copyRich, markedToHtml as emailHtml } from './email';
+import { shortName, timeHasPassed, time12, todayIsoLocal, densityFor, payFromTerms, creditDays } from './util';
 
 const VALID_KEY = 'c9-sales-validity';
 const OFFER_FORMAT_ORDER = ['bt', 'delivered', 'exworks', 'cipla', 'direct'];
@@ -21,56 +21,49 @@ export function Marked({ text }) {
   return <div className="text-sm leading-6" dangerouslySetInnerHTML={{ __html: markedToHtml(text, true) }} />;
 }
 
-export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, withdraw = false, eventId = null, eventItems = null, entryDate = null, onMarked, onClose, onError, onCustomerChanged }) {
+export default function EmailOffer({ customer, offer, tpl, user, products, formats: formatsProp = [], columns: columnsProp = {}, onMarked, onClose, onError, onCustomerChanged }) {
   const todayIso = todayIsoLocal();
   const formats = formatsProp;
   const columns = Object.keys(columnsProp).length ? columnsProp : COLUMN_LABELS;
-  const phone = isPhone();
   const savedLines = offer?.lines || [];
   const seed = savedLines.length ? savedLines : [{}];
   const blank = { product: '', qty: '', rate: '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' };
-  // withdrawing one offer: start from what that offer said, so the withdrawal mail names the same products
-  const startItems = withdraw && eventItems?.length ? eventItems.map((l) => ({ ...blank, ...l })) : null;
   const [step, setStep] = useState('form');
   const [section, setSection] = useState('formats');   // keyboard section: formats | products | details | validity
   const formRef = useRef(null);
   const [form, setForm] = useState({
-    items: startItems || seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
+    items: seed.map((l) => ({ product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', tanker: '', location: '', city: '', freight: '', from: '', note: '', delivery: '', density: '' })),
     extra: {},
     deliverTo: '',
     deliver: seed[0]?.deliver || customer.deliver_from || '',
-    pay: seed[0]?.pay || customer.payment_terms || (/^advance$/i.test(customer.master_terms || '') ? 'A' : customer.master_terms) || '',
+    pay: seed[0]?.pay || payFromTerms(customer.master_terms) || payFromTerms(customer.payment_terms),
     freight: seed[0]?.freight || '',
     contact: customer.contact_name || 'Sir/Madam',
     notes: '',
     dealType: offer?.quote?.deal_type || '',
     delivery: '',
-    reason: '',
-    withdraw,
-    offeredAt: entryDate ? `on ${shortDate(entryDate)}` : offer?.quote?.validity ? '' : 'earlier today',
   });
   // Keep the five customer-facing formats in the exact order used by the offer workflow.
   const offerFormats = formats
     .filter((f) => f.kind === 'offer' && OFFER_FORMAT_ORDER.includes(f.key))
     .sort((a, b) => OFFER_FORMAT_ORDER.indexOf(a.key) - OFFER_FORMAT_ORDER.indexOf(b.key));
-  const withdrawFormats = formats.filter((f) => f.kind === 'withdraw');
-  const format = withdraw
-    ? (withdrawFormats.find((f) => f.key === form.wdKey) || withdrawFormats[0] || null)
-    : (offerFormats.find((f) => f.key === form.dealType) || offerFormats[0] || null);
+  const format = offerFormats.find((f) => f.key === form.dealType) || offerFormats[0] || null;
   const uses = (col) => (format?.columns || []).includes(col);
   const usesToken = (t) => new RegExp(`\\{\\{${t}(_UPPER)?\\}\\}`).test(`${format?.subject || ''}${format?.body || ''}${format?.caption || ''}`);
   const perKgFreight = format?.key === 'bt' || usesToken('ITEM_FREIGHT');
   const extraFields = useMemo(() => inputFields(format), [format]);
   const [validity, setValidity] = useState(loadValidity);
-  const [editing, setEditing] = useState(false);
   const [emails, setEmails] = useState({ to: customer.email_to || '', cc: customer.email_cc || '' });
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState('');
   const previewActionsRef = useRef(null);
-  const editToRef = useRef(null);
+  // The To / CC boxes are open when the customer has no address yet, or after "Change". They stay open while typing.
+  const [editEmails, setEditEmails] = useState(!customer.email_to);
+  const [emailError, setEmailError] = useState('');
+  const savedEmails = useRef({ to: customer.email_to || '', cc: customer.email_cc || '' });
   // Always start on the five format tabs, even when this customer has no saved email address.
   useEffect(() => {
-    if (step !== 'form' || withdraw || !offerFormats.length) return undefined;
+    if (step !== 'form' || !offerFormats.length) return undefined;
     const timer = setTimeout(() => {
       const first = document.getElementById(`fmt-${offerFormats[0].key}`);
       first?.focus();
@@ -78,7 +71,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     }, 80);
     return () => clearTimeout(timer);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, withdraw]);
+  }, [step]);
 
 
   const setItem = (i, k, v) => setForm((f) => ({ ...f, items: f.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
@@ -96,20 +89,32 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
   const blanks = email.blanks;
   const passed = timeHasPassed(validity);
 
+  const offerBody = (channel) => ({
+    items: form.items, to, cc, subject: email.subject, validity: email.valid, channel, deal_type: format?.key || form.dealType,
+  });
+
   async function mark(channel) {
-    if (withdraw) {
-      await salesApi(`/customers/${customer.id}/offer-withdraw`, {
-        method: 'POST', body: { to, cc, subject: email.subject, reason: form.reason, channel, event_id: eventId, entry_date: entryDate },
-      });
-    } else {
-      await salesApi(`/customers/${customer.id}/offer-email`, {
-        method: 'POST',
-        body: {
-          items: form.items, to, cc, subject: email.subject, validity: email.valid, channel, deal_type: format?.key || form.dealType,
-        },
-      });
-    }
+    await salesApi(`/customers/${customer.id}/offer-email`, { method: 'POST', body: offerBody(channel) });
     onMarked();
+  }
+
+  /* An address typed here is saved for the customer and in Master data, so nobody has to type it again. */
+  async function commitEmails() {
+    const next = { to: emails.to.trim(), cc: emails.cc.trim() };
+    const changed = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== savedEmails.current[k] && (v || k === 'cc')));
+    if (!Object.keys(changed).length) { setEmailError(''); return true; }
+    const before = savedEmails.current;
+    savedEmails.current = { ...before, ...changed };
+    try {
+      await salesApi(`/customers/${customer.id}/emails`, { method: 'PATCH', body: changed });
+      setEmailError('');
+      onCustomerChanged?.();
+      return true;
+    } catch (e) { savedEmails.current = before; setEmailError(e.message); return false; }
+  }
+
+  async function preview() {
+    if (await commitEmails()) setStep('check');
   }
 
   async function downloadDraft() {
@@ -118,41 +123,22 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
       const toHeader = splitAddrs(to).map((a) => `"${customer.name.replace(/["\\]/g, '')}" <${a}>`).join(', ');
       const eml = buildEml({ to: toHeader, cc, subject: email.subject, text: email.text, marked: email.marked });
       const safe = `${shortName(customer.name)} - ${todayIso}`.replace(/[\\/:*?"<>|]/g, '');
-      downloadEml(`${withdraw ? 'Offer withdrawn' : 'Offer'} - ${safe}.eml`, eml);
+      downloadEml(`Offer - ${safe}.eml`, eml);
       await mark('draft-download');
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
-  async function copyEmail(what) {
-    const ok = what === 'subject'
-      ? await copyRich({ html: email.subject.replace(/&/g, '&amp;').replace(/</g, '&lt;'), text: email.subject })
-      : await copyRich({ html: emailHtml(email.marked), text: email.text });
-    setCopied(ok ? what : 'failed');
+  async function copyEmail() {
+    const ok = await copyRich({ html: emailHtml(email.marked), text: email.text });
+    setCopied(ok ? 'body' : 'failed');
     setTimeout(() => setCopied(''), 2000);
-    if (ok && what !== 'subject' && withdraw) {              // copying the withdrawal mail withdraws the offer: the customer is unticked
-      try { await mark('copy'); } catch (e) { onError(e.message); }
-    } else if (ok && what !== 'subject') {           // copying the mail counts as sending the offer: the customer turns blue, the window stays open
-      try {
-        await salesApi(`/customers/${customer.id}/offer-email`, { method: 'POST', body: {
-          items: form.items, to, cc, subject: email.subject, validity: email.valid, channel: 'copy', deal_type: format?.key || form.dealType } });
-        onCustomerChanged?.();
-      } catch (e) { onError(e.message); }
-    }
-  }
-
-  async function saveEmails() {
-    setBusy(true);
+    if (!ok) return;            // copying the mail counts as sending the offer: the customer turns blue, the window stays open
     try {
-      await salesApi(`/customers/${customer.id}/details`, { method: 'PATCH', body: {
-        to: emails.to, cc: emails.cc, contact: form.contact, pay: form.pay, deliver: form.deliver,
-        signature: customer.signature || '',
-      } });
-      setEditing(false);
-      onCustomerChanged();
-    } catch (e) { onError(e.message); } finally { setBusy(false); }
+      await salesApi(`/customers/${customer.id}/offer-email`, { method: 'POST', body: offerBody('copy') });
+      onCustomerChanged?.();
+    } catch (e) { onError(e.message); }
   }
 
-  const links = phoneLinks({ to, cc, subject: email.subject, text: email.text });
   useEffect(() => { if (step !== 'check') return; const t = setTimeout(() => previewActionsRef.current?.querySelector('button:not([disabled])')?.focus(), 60); return () => clearTimeout(t); }, [step]);
 
   if (step === 'form') {
@@ -161,7 +147,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
     const perProductFrom = usesToken('ITEM_FROM') || form.items.length > 1;   // several products are usually dispatched from different places, so each row asks for its own
     const extraRow = perKgFreight || uses('tanker') || uses('location') || uses('delivered_ltr') || uses('freight_ltr') || perProductFrom || usesToken('ITEM_DELIVERY') || /\{\{ITEM(_NOTE)?\}\}/.test(format?.body || '');
     return (
-      <Modal title={`${withdraw ? 'Withdraw offer' : 'Email offer'} · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
+      <Modal title={`Email offer · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[940px]">
         <div ref={formRef} onKeyDown={(e) => {
           const active = document.activeElement;
           const fmtKeys = offerFormats.map((f) => f.key);
@@ -258,7 +244,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
             }
           }
         }}>
-        {!withdraw && (
+        {(
           <div className="mb-2">
             <div className="mb-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">① Format</span><span className="text-[9px] text-[#9aa5b5]">{section === 'formats' ? '— Tab / ← → to browse · Enter to continue' : ''}</span></div>
             {!offerFormats.length && <p role="alert" className="mb-2 rounded-[9px] bg-[#fdf1f1] p-2 text-sm text-[#a23f3f]">No offer format is available. Ask an admin to show or add one in Offers &gt; Offer formats.</p>}
@@ -273,16 +259,6 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
               {format?.hint && <span className="ml-auto hidden max-w-[320px] truncate pl-3 text-[10.5px] text-gray-400 md:block" title={format.hint}>{format.hint}</span>}
             </div>
           </div>
-        )}
-        {withdraw && withdrawFormats.length > 1 && (
-          <label className={lc}>Withdrawal format
-            <select className={ci} value={format?.key || ''} onChange={(e) => setForm({ ...form, wdKey: e.target.value })}>{withdrawFormats.map((f) => <option key={f.key} value={f.key}>{f.name}</option>)}</select>
-          </label>
-        )}
-        {withdraw && (
-          <label className={lc}>Reason (optional, goes in the email)
-            <input className={ci} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. stock no longer available" />
-          </label>
         )}
         <div data-section="products">
           <div className="mb-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">② Products</span><span className="text-[9px] text-[#9aa5b5]">{section === 'products' ? '— Tab through fields · Enter when done' : ''}</span></div>
@@ -307,7 +283,7 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         ))}
         </div>{/* end products section */}
         <button className="mb-2 text-[12px] text-[#315bd6]" tabIndex={-1} onClick={addItem}>+ Add another product</button>
-        {!withdraw && (<>
+        {(<>
           <div className="mb-1 mt-1 flex items-center gap-2"><span className="text-[9px] font-bold uppercase tracking-widest text-[#9aa5b5]">③ Delivery</span><span className="text-[9px] text-[#9aa5b5]">{section === 'details' ? '— Tab through fields' : ''}</span></div>
           <div data-section="details" className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
             {!perProductFrom && (
@@ -315,13 +291,13 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
                 <PlaceInput value={form.deliver} onChange={(v) => setForm((f) => ({ ...f, deliver: v }))} extra={[customer.deliver_from]} label="Location from" />
               </label>
             )}
-            {(uses('loc_to') || usesToken('LOCATION_TO')) && (
-              <label className={lc}>Location to
-                <PlaceInput value={form.deliverTo} onChange={(v) => setForm((f) => ({ ...f, deliverTo: v }))} extra={[customer.deliver_from]} placeholder="Buyer plant, e.g. Vizag" label="Location to" />
+            {(format?.key === 'bt' || uses('loc_to') || usesToken('LOCATION_TO')) && (
+              <label className={lc}>Delivered to
+                <PlaceInput value={form.deliverTo} onChange={(v) => setForm((f) => ({ ...f, deliverTo: v }))} extra={[customer.deliver_from]} placeholder="Buyer plant, e.g. Vizag" label="Delivered to" />
               </label>
             )}
             <div className={`${lc} sm:col-span-2`}>Payment terms
-              <PayInput value={form.pay} onChange={(v) => setForm((f) => ({ ...f, pay: v }))} />
+              <PayInput creditDays={creditDays(customer)} value={form.pay} onChange={(v) => setForm((f) => ({ ...f, pay: v }))} />
             </div>
             <label className={lc}>Delivery (all products)<input className={ci} value={form.delivery} onChange={(e) => setForm({ ...form, delivery: e.target.value })} placeholder={String(format?.delivery || '').includes('{{') ? '' : (format?.delivery || '')} /></label>
             {extraFields.map((x) => (
@@ -346,31 +322,39 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
         </div>{/* end formRef */}
         {/* EMAIL — always last, no tab, just clickable ─── */}
         <div className="mt-2 rounded-lg border border-[#cfd9ee] bg-[#f6f9ff] px-3 py-2">
-          {!to.trim() ? (
-            <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+          {editEmails ? (
+            <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-3">
               <label className={lc}>To (email IDs, comma separated)
-                <input id="email-to-field" tabIndex={-1} className={`${ci} !border-[#e0a3a3] !bg-[#fff8f8]`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
-                  onChange={(e) => setEmails({ ...emails, to: e.target.value })} />
+                <input id="email-to-field" tabIndex={-1} className={`${ci} ${!to.trim() ? '!border-[#e0a3a3] !bg-[#fff8f8]' : ''}`} value={emails.to} placeholder="buyer@company.com, purchase@company.com" autoComplete="off"
+                  onChange={(e) => setEmails({ ...emails, to: e.target.value })} onBlur={commitEmails} />
               </label>
               <label className={lc}>CC (you are added automatically)
-                <input tabIndex={-1} className={ci} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} />
+                <input tabIndex={-1} className={ci} value={emails.cc} placeholder="optional" autoComplete="off" onChange={(e) => setEmails({ ...emails, cc: e.target.value })} onBlur={commitEmails} />
               </label>
-              <p className="col-span-2 text-[10.5px] text-[#a23f3f]">No email ID for this customer yet. Add one for this preview, then use Change emails to save it to the customer.</p>
+              <label className={lc}>Contact name (Dear …)
+                <input tabIndex={-1} className={ci} value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} />
+              </label>
+              <p className={`text-[10.5px] sm:col-span-3 ${emailError ? 'font-semibold text-[#c0392b]' : 'text-[#77839a]'}`} role={emailError ? 'alert' : undefined}>{emailError || 'Email IDs typed here are saved to the customer and to Master data.'}</p>
             </div>
           ) : (
             <div className="flex items-center gap-2 text-[11.5px] text-[#4c5a71]">
               <span className="font-semibold text-[#1b2943]">To:</span>
               <span className="truncate">{to}</span>
               {cc && <><span className="text-[#c5cddc]">|</span><span className="font-semibold text-[#1b2943]">CC:</span><span className="truncate max-w-[200px]">{cc}</span></>}
-              <button tabIndex={-1} className="ml-auto shrink-0 text-[11px] text-[#315bd6] underline" onClick={() => setEmails({ ...emails, to: '' })}>Change</button>
+              <button tabIndex={-1} className="ml-auto shrink-0 text-[11px] text-[#315bd6] underline" onClick={() => setEditEmails(true)}>Change</button>
             </div>
           )}
         </div>
         <div className="mt-2 flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>Close</button>
-          {withdraw && <button className={`${btnGhost} !text-[#c0392b]`} disabled={busy} title="Unticks the offer without sending a withdrawal mail"
-            onClick={async () => { setBusy(true); try { await mark('no-email'); } catch (e) { onError(e.message); } finally { setBusy(false); } }}>Withdraw without email</button>}
-          <button id="preview-btn" className={btnPrimary} onKeyDown={(e) => { if (e.key === 'Tab') { e.preventDefault(); if (e.shiftKey) { const items = [...(formRef.current?.querySelectorAll('[data-section="validity"] button, [data-section="validity"] input') || [])].filter((el) => el.tabIndex >= 0); items[items.length - 1]?.focus(); } else { const first = offerFormats[0]; if (first) { setSection('formats'); document.getElementById(`fmt-${first.key}`)?.focus(); } } } }} onClick={() => setStep('check')}>Preview email</button>
+          {/* Preview email is the end of the keyboard path: Tab stays here, only Shift + Tab goes back. */}
+          <button id="preview-btn" className={btnPrimary} onClick={preview} onKeyDown={(e) => {
+            if (e.key !== 'Tab') return;
+            e.preventDefault(); e.stopPropagation();
+            if (!e.shiftKey) return;
+            const items = [...(formRef.current?.querySelectorAll('[data-section="validity"] button, [data-section="validity"] input') || [])].filter((el) => el.tabIndex >= 0);
+            items[items.length - 1]?.focus();
+          }}>Preview email</button>
         </div>
       </Modal>
     );
@@ -378,68 +362,32 @@ export default function EmailOffer({ customer, offer, tpl, user, products, forma
 
   return (
     <Modal title={`Preview email · ${shortName(customer.name)}`} onClose={onClose} width="max-w-[980px]">
-      {editing ? (
-        <div className="mb-3 rounded-[10px] border border-[#e4e9f1] p-3">
-          <label className={labelCls}>Contact name<input className={inputCls} value={form.contact} onChange={(e) => setForm({ ...form, contact: e.target.value })} /></label>
-          <label className={labelCls}>To (emails, comma separated)<input ref={editToRef} className={inputCls} value={emails.to} onChange={(e) => setEmails({ ...emails, to: e.target.value })} /></label>
-          <label className={labelCls}>CC (emails, comma separated)<input className={inputCls} value={emails.cc} onChange={(e) => setEmails({ ...emails, cc: e.target.value })} /></label>
-          <div className="flex justify-end"><button className={btnPrimary} disabled={busy} onClick={saveEmails}>Done</button></div>
-        </div>
-      ) : (
-        <div className="mb-3 space-y-1 text-sm">
-          <div><span className="inline-block w-16 text-[#77839a]">To</span> {to ? <><b>{customer.name}</b> &lt;{to}&gt;</> : <span className="text-[#c0392b]">No email yet. Press Change emails or add it in Master data &gt; Customer Directory.</span>}</div>
-          <div><span className="inline-block w-16 text-[#77839a]">CC</span> {cc || '—'}</div>
-          {/* Quick actions: Download, Copy, Copy Subject — at the top for fast access */}
-          <div ref={previewActionsRef} onKeyDown={(e) => {
-            if (e.key !== 'Tab') return;
-            const items = [...(previewActionsRef.current?.querySelectorAll('button:not([disabled])') || [])];
-            if (!items.length) return;
-            const i = items.indexOf(document.activeElement);
-            const n = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i < 0 || i === items.length - 1 ? 0 : i + 1);
-            e.preventDefault(); items[n]?.focus();
-          }} className="mb-2 flex flex-wrap gap-2">
-            <button className={btnGhost} disabled={busy} onClick={downloadDraft} title="Download as .eml to open in Outlook">⬇ Download</button>
-            <button className={btnGhost} onClick={() => copyEmail('body')}>{copied === 'body' ? '✓ Copied' : '⎘ Copy email'}</button>
-            <button className={btnGhost} onClick={async () => { const ok = await copyRich({ html: `<b>${email.subject.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</b>`, text: email.subject }); setCopied(ok ? 'subj' : 'failed'); setTimeout(() => setCopied(''), 2000); }}>{copied === 'subj' ? '✓ Copied' : '⎘ Copy subject'}</button>
-          </div>
-          <div><span className="inline-block w-16 text-[#77839a]">Subject</span> <b>{email.subject}</b></div>
-        </div>
-      )}
+      <div className="mb-3 space-y-1 text-sm">
+        <div><span className="inline-block w-16 text-[#77839a]">To</span> {to ? <><b>{customer.name}</b> &lt;{to}&gt;</> : <span className="text-[#c0392b]">No email ID yet. Press Change details to add one.</span>}</div>
+        <div><span className="inline-block w-16 text-[#77839a]">CC</span> {cc || '—'}</div>
+        <div><span className="inline-block w-16 text-[#77839a]">Subject</span> <b>{email.subject}</b></div>
+      </div>
       <div className="max-h-[60vh] overflow-auto rounded-[10px] border border-[#e4e9f1] bg-[#f8f9fb] p-4 text-sm leading-6">
         <Marked text={email.marked} />
       </div>
       {blanks.length > 0 && (
-        <p role="alert" className="mt-3 rounded-[9px] bg-[#fdf1f1] p-3 text-sm text-[#a23f3f]">Left blank: <b>{blanks.join(', ')}</b>. The email shows it in [brackets]. Press ← Change details to fill it in.</p>
+        <p role="alert" className="mt-3 rounded-[9px] bg-[#fdf1f1] p-3 text-sm text-[#a23f3f]">Left blank: <b>{blanks.join(', ')}</b>. The email shows it in [brackets]. Press Change details to fill it in.</p>
       )}
       {passed && (
-        <p role="alert" className="mt-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">{time12(validity.time)} has already passed today. Press ← Change details to pick a later time.</p>
+        <p role="alert" className="mt-3 rounded-[9px] bg-[#fff8ea] p-3 text-sm text-[#8a5a10]">{time12(validity.time)} has already passed today. Press Change details to pick a later time.</p>
       )}
-      <p className="mt-3 text-xs text-[#77839a]">Words in <b><i>bold italics</i></b> come from your offer boxes. {!editing && <button className="text-[#315bd6]" onClick={() => { setEditing(true); requestAnimationFrame(() => editToRef.current?.focus()); }}>Change emails or contact name</button>}</p>
-
-      {phone ? (
-        <div className="mt-4 space-y-2">
-          <p className="text-sm text-[#4c5a71]">Open in Outlook: a new email opens with To, CC, subject and text filled in. Check it and press Send. This also ticks <b>Offered</b>. Phones show the email without bold.</p>
-          <div className="flex flex-wrap justify-end gap-2">
-            <a className={btnPrimary} href={links.outlook} target="_blank" rel="noopener noreferrer" onClick={() => mark('phone-outlook')}>Open in Outlook</a>
-            <a className={btnGhost} href={links.mailto} target="_blank" rel="noopener noreferrer" onClick={() => mark('phone-mailto')}>Other email app</a>
-            <button className={btnGhost} disabled={busy || !to} onClick={downloadDraft}>Download .eml</button>
-            <button className={btnGhost} onClick={() => copyEmail('body')}>{copied === 'body' ? 'Copied ✓' : 'Copy email'}</button>
-            <button className={btnGhost} onClick={() => navigator.clipboard?.writeText(wholeEmailText({ to, cc, subject: email.subject, text: email.text }))}>Copy whole email</button>
-            <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
-          </div>
-          {links.android && <p className="text-xs text-[#77839a]">On Android, if the phone asks which app to use, pick Outlook and tap Always.</p>}
-        </div>
-      ) : (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-[#77839a]">Download saves the email as an .eml draft addressed to the company, with you in CC. Open the file and Outlook shows it ready to send. It ticks <b>Offered</b>, and so does Copy email. You can offer the same customer again later; every offer is kept and can be withdrawn on its own.</p>
-          <div className="flex flex-wrap gap-2">
-            <button className={btnGhost} onClick={() => setStep('form')}>← Change details</button>
-            <button className={btnGhost} onClick={() => copyEmail('subject')}>{copied === 'subject' ? 'Copied ✓' : 'Copy subject'}</button>
-            <button className={btnGhost} onClick={() => copyEmail('body')} title="Copies the email with its formatting, ready to paste into Outlook">{copied === 'body' ? 'Copied ✓' : copied === 'failed' ? 'Copy blocked' : 'Copy email'}</button>
-            <button className={btnPrimary} disabled={busy || !to} onClick={downloadDraft}>{busy ? 'Saving…' : withdraw ? 'Download withdrawal .eml' : 'Download .eml'}</button>
-          </div>
-        </div>
-      )}
+      <p className="mt-3 text-xs text-[#77839a]">Words in <b><i>bold italics</i></b> come from your offer boxes. Download EML and Copy both tick <b>Offered</b>.</p>
+      <div ref={previewActionsRef} className="mt-3 flex flex-wrap justify-end gap-2" onKeyDown={(e) => {
+        if (e.key !== 'Tab') return;
+        const items = [...(previewActionsRef.current?.querySelectorAll('button:not([disabled])') || [])];
+        const i = items.indexOf(document.activeElement);
+        e.preventDefault(); e.stopPropagation();
+        items[e.shiftKey ? Math.max(0, i - 1) : Math.min(items.length - 1, i + 1)]?.focus();
+      }}>
+        <button className={btnGhost} onClick={() => setStep('form')}>Change details</button>
+        <button className={btnGhost} onClick={copyEmail} title="Copies the email with its formatting, ready to paste into Outlook">{copied === 'body' ? 'Copied ✓' : copied === 'failed' ? 'Copy blocked' : 'Copy'}</button>
+        <button className={btnPrimary} disabled={busy || !to} onClick={downloadDraft}>{busy ? 'Saving…' : 'Download EML'}</button>
+      </div>
     </Modal>
   );
 }

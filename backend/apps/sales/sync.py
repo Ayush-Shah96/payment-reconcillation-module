@@ -80,6 +80,11 @@ def push_master_to_offers(db, rows: list[dict], *, create: bool = False, user=No
                 db.execute(text('''INSERT INTO sales_customer(name, salesperson_id, payment_terms, updated_by) VALUES (:n, :o, :p, :by)
                     ON CONFLICT DO NOTHING'''), {"n": r["name"], "o": owner["id"], "p": terms_to_offers(r.get("paymentTerms")), "by": (user or {}).get("id")})
                 done["created"] += 1
+                from apps.customers.priority import priority_map, set_priority
+                from apps.sales.routes import _name_key
+                level = priority_map(db).get(_name_key(r["name"]), 1)
+                if level > 1:
+                    set_priority(db, r["name"], level, (user or {}).get("id"))
             continue
         sets, params = [], {"id": c["id"], "by": (user or {}).get("id")}
         if owner and owner["id"] != c["salesperson_id"]:

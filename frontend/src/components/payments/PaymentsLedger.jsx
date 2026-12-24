@@ -258,7 +258,7 @@ export default function PaymentsLedger() {
             'Customer': customerOf(p) || '—', 'Invoice No': invoiceOf(p) || '—',
             'Amount': p.amount, 'Payment Date': formatDate(p.paymentDate) || '',
             'Source': sourceLabel(p), 'Note': p.note || '',
-        })), 'Payments', 'Payments');
+        })), 'Receipts', 'Receipts');
     }
     const inp = 'w-full border border-[#c5c2ae] rounded-lg px-3 py-2 text-[13px] bg-[#f4f3ef] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100 focus:bg-white';
     return (<div className="p-4 md:p-5 flex flex-col gap-3 flex-1 min-h-0 h-full overflow-hidden bg-[#f4f3ef]">
@@ -266,7 +266,7 @@ export default function PaymentsLedger() {
       <div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 gap-2">
         {[
             { label: 'Total Received', value: formatCurrency(summary.totalReceived), sub: `${table.rows.length} records`, key: '', color: 'text-green-700', border: 'border-l-green-500' },
-            { label: 'Manual Payments', value: summary.manualCount.toString(), sub: 'recorded by team', key: 'MANUAL', color: 'text-blue-700', border: 'border-l-blue-500' },
+            { label: 'Manual Receipts', value: summary.manualCount.toString(), sub: 'recorded by team', key: 'MANUAL', color: 'text-blue-700', border: 'border-l-blue-500' },
             { label: 'From uploads', value: summary.inferredCount.toString(), sub: 'auto-detected', key: 'SNAPSHOT_INFERRED', color: 'text-amber-700', border: 'border-l-amber-400' },
             { label: 'Imported', value: summary.importedCount.toString(), sub: 'from payment file', key: 'FILE_UPLOAD', color: 'text-purple-700', border: 'border-l-purple-500' },
         ].map((s) => (<button type="button" key={s.label} aria-pressed={source === s.key} onClick={() => setSource(source === s.key ? '' : s.key)} className={`text-left border border-l-4 ${s.border} rounded-lg px-3 py-2.5 transition-colors hover:bg-blue-50/40 ${source === s.key ? 'bg-blue-50 border-[#1b4f99] ring-1 ring-[#1b4f99]' : 'bg-white border-[#e0ddd4]'}`}>
@@ -297,7 +297,7 @@ export default function PaymentsLedger() {
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4"/>
             </svg>
-            Record Payment
+            Record Receipt
           </button>
         </div>
       </div>
@@ -305,7 +305,7 @@ export default function PaymentsLedger() {
       {/* Add Payment Form */}
       {showForm && (<div className="bg-white border border-[#e0ddd4] rounded-xl shadow-sm p-5">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-semibold text-gray-900 text-[14px]">Record Payment</h3>
+            <h3 className="font-semibold text-gray-900 text-[14px]">Record Receipt</h3>
             <button onClick={() => { setShowForm(false); setDupWarning(false); }} title="Close form" className="text-gray-400 hover:text-gray-600 text-xl leading-none w-7 h-7 flex items-center justify-center rounded-md hover:bg-gray-100">&times;</button>
           </div>
 

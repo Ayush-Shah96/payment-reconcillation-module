@@ -1,8 +1,10 @@
 'use client';
+import { amount as formatCurrency } from '@/lib/money';
+import { Flag, FlagButton, PriorityHead, nextLevel } from '@/components/PriorityFlag';
 import { Fragment, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSession } from 'next-auth/react';
 import { useDebounce } from '@/lib/useDebounce';
-import { formatCurrency, agingBadgeColor, formatDate, getCustomerEmails, getCustomerCcEmails } from '@/lib/utils';
+import { agingBadgeColor, formatDate, getCustomerEmails } from '@/lib/utils';
 import { EmailModal } from '@/components/dashboard/EmailModal';
 import { WhatsAppModal } from '@/components/dashboard/WhatsAppModal';
 import { CommitmentModal } from '@/components/dashboard/CommitmentModal';
@@ -50,14 +52,20 @@ function getSavedFilters() {
         return {};
     }
 }
-function getSavedStarredCustomers() {
-    try {
-        const value = JSON.parse(localStorage.getItem('dash_starred_customer_ids') || '[]');
-        return new Set(Array.isArray(value) ? value.map(String) : []);
+/* Stars this browser kept before priority flags were shared; they become Red flags once, then the list is dropped. */
+async function moveOldStars(levels) {
+    let ids = [];
+    try { ids = JSON.parse(localStorage.getItem('dash_starred_customer_ids') || '[]'); } catch { return levels; }
+    if (!Array.isArray(ids) || !ids.length) return levels;
+    const next = { ...levels };
+    let failed = false;
+    for (const id of ids.map(String).filter((id) => !next[id])) {
+        const res = await fetch('/api/customer-priority', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customerId: id, level: 3 }) });
+        if (res.ok) next[id] = 3;
+        else if (res.status !== 404) failed = true;
     }
-    catch {
-        return new Set();
-    }
+    if (!failed) localStorage.removeItem('dash_starred_customer_ids');
+    return next;
 }
 export default function DashboardPage() {
     const saved = typeof window !== 'undefined' ? getSavedFilters() : {};
@@ -155,7 +163,8 @@ export default function DashboardPage() {
         setStatusFilter('');
         clearAdvanced();
         setSearch('');
-        setShowStarredOnly(false);
+        setFlagFilter(0);
+        setOver5(false);
         setAppliedAging('');
         setAppliedStatusFilter('');
     }
@@ -209,25 +218,59 @@ export default function DashboardPage() {
     const [commitmentModal, setCommitmentModal] = useState(null);
     const [detailModal, setDetailModal] = useState(null);
     const [noteModal, setNoteModal] = useState(null);
-    const [selectedIds, setSelectedIds] = useState(new Set());
-    const [starredCustomerIds, setStarredCustomerIds] = useState(() => typeof window !== 'undefined' ? getSavedStarredCustomers() : new Set());
-    const [showStarredOnly, setShowStarredOnly] = useState(false);
+    const [priorities, setPriorities] = useState({});          // customer id -> 3 Red / 2 Yellow; anyone else is Green
+    const [flagFilter, setFlagFilter] = useState(0);           // 0 = every flag
+    const [flagSort, setFlagSort] = useState(null);            // null = sorted by the chosen column only
+    const [over5, setOver5] = useState(saved.over5 === true);  // only invoices more than 5 days past due
+    const [masterInfo, setMasterInfo] = useState({});          // customer id -> credit terms and salesman, from Master Data
+    const isAdminViewer = (() => {
+        try { return /^(ADMIN|SUPER_?ADMIN)$/.test(String(JSON.parse(localStorage.getItem('collections_user') || '{}').role || '').toUpperCase()); }
+        catch { return false; }
+    })();
+    useEffect(() => {
+        let alive = true;
+        const load = async () => {
+            try {
+                const res = await fetch('/api/customers/master/lookup', { cache: 'no-store' });
+                if (!res.ok) return;
+                const info = {};
+                for (const m of (await res.json()).customers || []) {
+                    const value = { terms: m.paymentTerms || '', salesman: m.salesman || '' };
+                    if (m.customerId) info[String(m.customerId)] = value;
+                    info[`name:${String(m.name || '').trim().toLowerCase()}`] = value;
+                }
+                if (alive) setMasterInfo(info);
+            } catch { /* the columns stay blank until the next visit */ }
+        };
+        load();
+        window.addEventListener('focus', load);
+        return () => { alive = false; window.removeEventListener('focus', load); };
+    }, []);
+    const infoOf = useCallback((c) => masterInfo[String(c.id)] || masterInfo[`name:${String(c.name || '').trim().toLowerCase()}`] || {}, [masterInfo]);
     const searchRef = useRef(null);
     const { toast, toastWithUndo } = useToast();
-    // Keep customer priorities on this browser so they survive refreshes without requiring a backend change.
+    // The flag is shared with Offers and Master Data, so it is read again whenever this screen is returned to.
     useEffect(() => {
-        try {
-            localStorage.setItem('dash_starred_customer_ids', JSON.stringify([...starredCustomerIds]));
-        }
-        catch { }
-    }, [starredCustomerIds]);
+        let alive = true;
+        const load = async () => {
+            try {
+                const res = await fetch('/api/customer-priority', { cache: 'no-store' });
+                if (!res.ok) return;
+                const levels = await moveOldStars((await res.json()).levels || {});
+                if (alive) setPriorities(levels);
+            } catch { /* the last flags stay on screen */ }
+        };
+        load();
+        window.addEventListener('focus', load);
+        return () => { alive = false; window.removeEventListener('focus', load); };
+    }, []);
     // Persist filters to localStorage
     useEffect(() => {
         try {
-            localStorage.setItem('dash_filters', JSON.stringify({ search, aging: appliedAging, statusFilter: appliedStatusFilter, sortKey, sortDir, view, amtMin: appliedAmtMin, amtMax: appliedAmtMax, dueTill: appliedDueTill, odMin: appliedOdMin, odMax: appliedOdMax, invDateFrom: appliedInvDateFrom, invDateTo: appliedInvDateTo, dueDateFrom: appliedDueDateFrom, invAmtMin: appliedInvAmtMin, invAmtMax: appliedInvAmtMax, invNum: appliedInvNum, payStatus: appliedPayStatus, customerEmail: appliedCustomerEmail, customerPhone: appliedCustomerPhone, salesmanIds: appliedSalesmanIds, srepId: appliedSrepId }));
+            localStorage.setItem('dash_filters', JSON.stringify({ over5, search, aging: appliedAging, statusFilter: appliedStatusFilter, sortKey, sortDir, view, amtMin: appliedAmtMin, amtMax: appliedAmtMax, dueTill: appliedDueTill, odMin: appliedOdMin, odMax: appliedOdMax, invDateFrom: appliedInvDateFrom, invDateTo: appliedInvDateTo, dueDateFrom: appliedDueDateFrom, invAmtMin: appliedInvAmtMin, invAmtMax: appliedInvAmtMax, invNum: appliedInvNum, payStatus: appliedPayStatus, customerEmail: appliedCustomerEmail, customerPhone: appliedCustomerPhone, salesmanIds: appliedSalesmanIds, srepId: appliedSrepId }));
         }
         catch { }
-    }, [search, appliedAging, appliedStatusFilter, sortKey, sortDir, view, appliedAmtMin, appliedAmtMax, appliedDueTill, appliedOdMin, appliedOdMax, appliedInvDateFrom, appliedInvDateTo, appliedDueDateFrom, appliedInvAmtMin, appliedInvAmtMax, appliedInvNum, appliedPayStatus, appliedCustomerEmail, appliedCustomerPhone, appliedSalesmanIds, appliedSrepId]);
+    }, [over5, search, appliedAging, appliedStatusFilter, sortKey, sortDir, view, appliedAmtMin, appliedAmtMax, appliedDueTill, appliedOdMin, appliedOdMax, appliedInvDateFrom, appliedInvDateTo, appliedDueDateFrom, appliedInvAmtMin, appliedInvAmtMax, appliedInvNum, appliedPayStatus, appliedCustomerEmail, appliedCustomerPhone, appliedSalesmanIds, appliedSrepId]);
     const loadData = useCallback(async () => {
         setLoadError('');
         const seq = ++loadSeqRef.current;
@@ -372,7 +415,7 @@ export default function DashboardPage() {
             } catch (invoiceError) {
                 if (stale()) return;
                 console.error('Dashboard invoice details load failed:', invoiceError);
-                setLoadError(`Dashboard summary is ready, but invoice details could not be loaded: ${invoiceError?.message || 'Unknown error'}. Retry to load the full dashboard.`);
+                setLoadError(`Collections summary is ready, but invoice details could not be loaded: ${invoiceError?.message || 'Unknown error'}. Retry to load the full list.`);
             } finally {
                 if (!stale()) { setInvoiceDataLoading(false); setLoading(false); }
             }
@@ -411,6 +454,7 @@ export default function DashboardPage() {
         });
     }
     function handleSort(key) {
+        setFlagSort(null);
         if (sortKey === key)
             setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
         else {
@@ -466,7 +510,7 @@ export default function DashboardPage() {
             return;
         }
         if (view === 'customer') {
-            exportCustomerReport('Dashboard Export', filtered.map((c) => ({
+            exportCustomerReport('Collections Export', filtered.map((c) => ({
                 name: c.name, email1: c.email1, phone: c.phone,
                 invoiceCount: c.invoiceCount, totalOutstanding: c.totalOutstanding,
                 totalOverdue: c.totalOverdue, maxDaysOverdue: c.maxDaysOverdue,
@@ -478,7 +522,7 @@ export default function DashboardPage() {
                 dueDate: i.dueDate ? new Date(i.dueDate) : null,
                 invoiceAmount: i.invoiceAmount, outstandingAmount: i.outstandingAmount,
                 daysOverdue: i.daysOverdue,
-            })), 'Dashboard_Customers');
+            })), 'Collections_Customers');
         }
         else {
             exportToExcel(flatInvoices.map((inv) => ({
@@ -487,7 +531,7 @@ export default function DashboardPage() {
                 'Due Date': formatDate(inv.dueDate) || '',
                 'Invoice Amount': inv.invoiceAmount, 'Outstanding': inv.outstandingAmount,
                 'Days Overdue': inv.daysOverdue, 'Status': inv.daysOverdue >= 0 ? 'Overdue' : 'Not Due',
-            })), 'Dashboard_Invoices', 'Invoices');
+            })), 'Collections_Invoices', 'Invoices');
         }
     }
     const invMatchesFilter = useCallback((inv, ignoreBucket = false) => {
@@ -513,6 +557,8 @@ export default function DashboardPage() {
             if (!(inv.dueDate && new Date(inv.dueDate).getTime() <= cutoff.getTime() && !inv.isPaid))
                 return false;
         }
+        if (over5 && !(Number(inv.daysOverdue) > 5 && !inv.isPaid))
+            return false;
         // ── Days Overdue range (supports negatives) ──
         const odMinVal = odMin !== '' ? parseFloat(odMin) : null;
         const odMaxVal = odMax !== '' ? parseFloat(odMax) : null;
@@ -591,11 +637,13 @@ export default function DashboardPage() {
         if (payStatus === 'unpaid' && inv.isPaid)
             return false;
         return true;
-    }, [aging, statusFilter, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, customerEmail, customerPhone, salesmanIds, payStatus]);
+    }, [over5, aging, statusFilter, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, customerEmail, customerPhone, salesmanIds, payStatus]);
     // Filter + sort
     const filtered = useMemo(() => customers
         .filter((c) => {
-        if (showStarredOnly && !starredCustomerIds.has(String(c.id)))
+        if (flagFilter && (priorities[String(c.id)] || 1) !== flagFilter)
+            return false;
+        if (over5 && !invoiceDataLoaded && !(Number(c.maxDaysOverdue) > 5))
             return false;
         if (statusFilter === 'overdue' && c.totalOverdue === 0)
             return false;
@@ -617,13 +665,36 @@ export default function DashboardPage() {
         }
         return true;
     })
+        .map((c) => {
+        // Always recalculate maxDaysOverdue from invoices to preserve negative values
+        const customerInvoices = Array.isArray(c.invoices) ? c.invoices : [];
+        if (!invoiceDataLoaded) return { ...c, maxDaysOverdue: Number(c.maxDaysOverdue ?? c.daysOverdue ?? 0) };
+        const computedMax = customerInvoices.reduce((m, i) => Math.max(m, Number(i.daysOverdue) || 0), -Infinity);
+        const hasAnyFilter = over5 || aging !== '' || statusFilter === 'overdue' || statusFilter === 'critical' || dueTill !== '' || odMin !== '' || odMax !== '' || invDateFrom !== '' || invDateTo !== '' || dueDateFrom !== '' || invAmtMin !== '' || invAmtMax !== '' || amtMin !== '' || amtMax !== '' || invNum !== '' || payStatus !== 'all' || customerEmail !== '' || customerPhone !== '' || salesmanIds.length > 0 || srepId !== '';
+        if (!hasAnyFilter)
+            return { ...c, maxDaysOverdue: computedMax };
+        const mapLinks = c.staffLinks || [];
+        const matchingInvs = customerInvoices.filter((i) => invMatchesFilter({ ...i, customerEmail: c.email1, customerPhone: c.phone, staffLinks: mapLinks }));
+        if (matchingInvs.length === customerInvoices.length)
+            return { ...c, maxDaysOverdue: computedMax };
+        const totalOutstanding = matchingInvs.reduce((s, i) => s + i.outstandingAmount, 0);
+        const totalOverdue = matchingInvs.filter(i => i.daysOverdue >= 0).reduce((s, i) => s + i.outstandingAmount, 0);
+        const maxDaysOverdue = matchingInvs.reduce((m, i) => Math.max(m, i.daysOverdue), -Infinity);
+        return { ...c, invoices: matchingInvs, totalOutstanding, totalOverdue, maxDaysOverdue, invoiceCount: matchingInvs.length };
+    })
         .sort((a, b) => {
-        const priorityOrder = Number(starredCustomerIds.has(String(b.id))) - Number(starredCustomerIds.has(String(a.id)));
+        // Flags lead only when the Priority header is used to sort; otherwise flagged customers must not sit above the chosen column.
+        const priorityOrder = !flagSort ? 0 : (flagSort === 'asc' ? 1 : -1) * ((priorities[String(a.id)] || 1) - (priorities[String(b.id)] || 1));
         if (priorityOrder !== 0)
             return priorityOrder;
         const m = sortDir === 'asc' ? 1 : -1;
         if (sortKey === 'name')
             return m * a.name.localeCompare(b.name);
+        if (sortKey === 'terms' || sortKey === 'salesman') {
+            const x = String(infoOf(a)[sortKey] || ''), y = String(infoOf(b)[sortKey] || '');
+            if (!x || !y) return (x ? 0 : 1) - (y ? 0 : 1);
+            return m * x.localeCompare(y, 'en', { numeric: true });
+        }
         if (sortKey === 'days')
             return m * (a.maxDaysOverdue - b.maxDaysOverdue);
         if (sortKey === 'overdue')
@@ -635,57 +706,24 @@ export default function DashboardPage() {
         if (sortKey === 'payPattern')
             return m * ((a.payPattern ?? 999) - (b.payPattern ?? 999));
         return 0;
-    })
-        .map((c) => {
-        // Always recalculate maxDaysOverdue from invoices to preserve negative values
-        const customerInvoices = Array.isArray(c.invoices) ? c.invoices : [];
-        if (!invoiceDataLoaded) return { ...c, maxDaysOverdue: Number(c.maxDaysOverdue ?? c.daysOverdue ?? 0) };
-        const computedMax = customerInvoices.reduce((m, i) => Math.max(m, Number(i.daysOverdue) || 0), -Infinity);
-        const hasAnyFilter = aging !== '' || statusFilter === 'overdue' || statusFilter === 'critical' || dueTill !== '' || odMin !== '' || odMax !== '' || invDateFrom !== '' || invDateTo !== '' || dueDateFrom !== '' || invAmtMin !== '' || invAmtMax !== '' || amtMin !== '' || amtMax !== '' || invNum !== '' || payStatus !== 'all' || customerEmail !== '' || customerPhone !== '' || salesmanIds.length > 0 || srepId !== '';
-        if (!hasAnyFilter)
-            return { ...c, maxDaysOverdue: computedMax };
-        const mapLinks = c.staffLinks || [];
-        const matchingInvs = customerInvoices.filter((i) => invMatchesFilter({ ...i, customerEmail: c.email1, customerPhone: c.phone, staffLinks: mapLinks }));
-        if (matchingInvs.length === customerInvoices.length)
-            return { ...c, maxDaysOverdue: computedMax };
-        const totalOutstanding = matchingInvs.reduce((s, i) => s + i.outstandingAmount, 0);
-        const totalOverdue = matchingInvs.filter(i => i.daysOverdue >= 0).reduce((s, i) => s + i.outstandingAmount, 0);
-        const maxDaysOverdue = matchingInvs.reduce((m, i) => Math.max(m, i.daysOverdue), -Infinity);
-        return { ...c, invoices: matchingInvs, totalOutstanding, totalOverdue, maxDaysOverdue, invoiceCount: matchingInvs.length };
-    }), [customers, invoiceDataLoaded, statusFilter, srepId, sortDir, sortKey, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, invMatchesFilter, starredCustomerIds, showStarredOnly]);
+    }), [over5, infoOf, customers, invoiceDataLoaded, statusFilter, srepId, sortDir, sortKey, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, invMatchesFilter, priorities, flagFilter, flagSort]);
     // Tables go back to page 1 when the filters or sort change, not when a save merely reloads the same view.
-    const pageResetKey = JSON.stringify([search, statusFilter, srepId, sortKey, sortDir, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, showStarredOnly, [...starredCustomerIds].sort()]);
-    const selectedCustomers = useMemo(() => filtered.filter((c) => selectedIds.has(c.id)), [filtered, selectedIds]);
-    function toggleSelect(id) {
-        setSelectedIds((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+    const pageResetKey = JSON.stringify([search, statusFilter, srepId, sortKey, sortDir, aging, dueTill, odMin, odMax, invDateFrom, invDateTo, dueDateFrom, invAmtMin, invAmtMax, amtMin, amtMax, invNum, payStatus, customerEmail, customerPhone, salesmanIds, flagFilter, flagSort, over5]);
+    async function cyclePriority(customer) {
+        const key = String(customer.id);
+        const before = priorities[key] || 1;
+        const level = nextLevel(before);
+        setPriorities((p) => ({ ...p, [key]: level }));
+        try {
+            const res = await fetch('/api/customer-priority', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customerId: key, level }) });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'The flag was not saved');
+        } catch (e) {
+            setPriorities((p) => ({ ...p, [key]: before }));
+            toast(e.message, 'error');
+        }
     }
-    function toggleStarredCustomer(id) {
-        const key = String(id);
-        setStarredCustomerIds((previous) => {
-            const next = new Set(previous);
-            if (next.has(key)) next.delete(key);
-            else next.add(key);
-            return next;
-        });
-    }
-    function toggleSelectAll() {
-        setSelectedIds(selectedIds.size === filtered.length ? new Set() : new Set(filtered.map((c) => c.id)));
-    }
-    async function bulkEmail() {
-        if (selectedCustomers.length > 0)
-            setEmailModal({ customer: selectedCustomers[0] });
-    }
-    function bulkWhatsApp() {
-        if (selectedCustomers.length > 0)
-            setWhatsAppModal({ customer: selectedCustomers[0] });
-    }
-    function bulkExport() {
-        exportToExcel(selectedCustomers.map((c) => ({
-            'Customer': c.name, 'Email': getCustomerEmails(c).join(', '), 'CC Mails': getCustomerCcEmails(c).join(', '), 'Phone': c.phone || '',
-            'Outstanding': c.totalOutstanding, 'Overdue': c.totalOverdue, 'Max Days': c.maxDaysOverdue,
-            'Pay Pattern': c.payPattern ?? '', 'Invoices': c.invoiceCount,
-        })), 'Selected_Customers', 'Customers');
-    }
+    const flagCounts = customers.reduce((n, c) => ({ ...n, [priorities[String(c.id)] || 1]: n[priorities[String(c.id)] || 1] + 1 }), { 0: customers.length, 1: 0, 2: 0, 3: 0 });
     function invSortCompare(a, b) {
         const dir = invSortDir === 'desc' ? -1 : 1;
         switch (invSortKey) {
@@ -758,14 +796,14 @@ export default function DashboardPage() {
       </div>
     </div>);
     const isEmpty = customers.length === 0 && !loading;
-    const hasNoData = isEmpty && !search && !aging && !statusFilter && !amtMin && !amtMax && !dueTill && !showStarredOnly;
+    const hasNoData = isEmpty && !search && !aging && !statusFilter && !amtMin && !amtMax && !dueTill && !flagFilter && !over5;
     return (<>
       <div className="p-3 md:p-4 flex flex-col gap-2.5 bg-[#f4f3ef] h-full">
           {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">{loadError} <button onClick={loadData} className="ml-2 underline font-semibold">Retry</button></div>}
-          {invoiceDataLoading && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] text-blue-800" role="status">Dashboard summary is ready. Loading invoice details in the background; you can continue using the customer list.</div>}
+          {invoiceDataLoading && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] text-blue-800" role="status">Collections summary is ready. Loading invoice details in the background; you can continue using the customer list.</div>}
           {/* ── Stats Row ── */}
           {kpi && (<div className="kpi-scroll-row grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
-              <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); setShowStarredOnly(false); }} active={false}/>
+              <StatCard label="Total Outstanding" value={formatCurrency(kpi.totalOutstanding)} sub={`${kpi.totalCustomers} customers · click to clear filters`} borderClass="border-l-gray-400" valueClass="text-gray-800" onClick={() => { setAging(''); setStatusFilter(''); setAmtMin(''); setAmtMax(''); setDueTill(''); setSearch(''); setFlagFilter(0); }} active={false}/>
               <StatCard label="Total Overdue" value={formatCurrency(kpi.totalOverdue)} sub={`${kpi.overdueCustomers} customers`} borderClass="border-l-red-500" valueClass="text-red-600" onClick={() => handleStatClick('overdue')} active={statusFilter === 'overdue'}/>
               <StatCard label="Not Yet Due" value={formatCurrency(kpi.notYetDue)} sub={`${kpi.countNotYetDue} invoices`} borderClass="border-l-green-500" valueClass="text-green-700" onClick={() => handleStatClick('not-due')} active={aging === 'not-due'}/>
               {agingBuckets.map((b) => (<StatCard key={b.value} label={b.label} value={formatCurrency(b.amount)} sub={`${b.count} inv`} borderClass={b.border} valueClass={b.colorVal} onClick={() => handleStatClick(b.value)} active={aging === b.value}/>))}
@@ -794,9 +832,12 @@ export default function DashboardPage() {
             {/* Right side */}
             <div className="ml-auto flex items-center gap-1.5">
               <span className="text-[12px] text-gray-400 tabular-nums">{filtered.length} customers</span>
-              <button type="button" onClick={() => setShowStarredOnly(value => !value)} aria-pressed={showStarredOnly} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${showStarredOnly ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`} title="Show only starred customers">
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill={showStarredOnly ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 2.7 5.47 6.03.88-4.36 4.25 1.03 6.01L12 16.77l-5.4 2.84 1.03-6.01-4.36-4.25 6.03-.88L12 3z"/></svg>
-                Starred ({starredCustomerIds.size})
+              <button type="button" role="switch" aria-checked={over5} onClick={() => setOver5((v) => !v)} title="Show only what is more than 5 days past due"
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${over5 ? 'bg-red-50 text-red-700 border-red-300' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`}>
+                <span className={`relative inline-block h-4 w-7 rounded-full transition-colors ${over5 ? 'bg-red-600' : 'bg-gray-300'}`}>
+                  <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${over5 ? 'left-3.5' : 'left-0.5'}`}/>
+                </span>
+                Due more than 5 days
               </button>
               <button onClick={() => setShowFilters(!showFilters)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${hasActiveFilters ? 'bg-red-600 text-white border-red-600' : 'bg-white text-gray-600 border-[#c5c2ae] hover:bg-[#f4f3ef]'}`}>
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1055,27 +1096,6 @@ export default function DashboardPage() {
               </div>
             </>)}
 
-          {/* ── Bulk Action Bar ── */}
-          {selectedIds.size > 0 && view === 'customer' && (<div className="flex items-center gap-2 bg-[#18181b] text-white px-4 py-2.5 rounded-lg shadow-sm flex-wrap">
-              <span className="text-[12.5px] font-semibold">{selectedIds.size} selected</span>
-              <div className="w-px h-4 bg-white/20"/>
-              <button onClick={bulkEmail} className="flex items-center gap-1.5 px-3 py-1 bg-white/10 hover:bg-white/20 rounded-md text-[12px] font-medium border border-white/10 transition-colors">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
-                Email First
-              </button>
-              <button onClick={bulkWhatsApp} className="flex items-center gap-1.5 px-3 py-1 bg-white/10 hover:bg-white/20 rounded-md text-[12px] font-medium border border-white/10 transition-colors">
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
-                WhatsApp First
-              </button>
-              <button onClick={bulkExport} className="flex items-center gap-1.5 px-3 py-1 bg-white/10 hover:bg-white/20 rounded-md text-[12px] font-medium border border-white/10 transition-colors">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                Export Selected
-              </button>
-              <button onClick={() => setSelectedIds(new Set())} className="ml-auto text-white/50 hover:text-white text-[12px] px-2 py-1 hover:bg-white/10 rounded">
-                ✕ Clear selection
-              </button>
-            </div>)}
-
           {/* ── Main Table / Empty State ── */}
           <div className="bg-white rounded-lg border border-[#e0ddd4] overflow-hidden shadow-sm flex-1 min-h-0 flex flex-col">
             {isEmpty ? (<div className="flex flex-col items-center justify-center py-16 text-center flex-1">
@@ -1091,7 +1111,7 @@ export default function DashboardPage() {
                     <p className="text-sm text-gray-400 mb-5">Try adjusting your search or filters</p>
                     <button onClick={clearAllFilters} className="bg-[#18181b] hover:bg-[#2d2c28] text-white px-5 py-2 rounded-lg text-[13px] font-medium">Clear all filters</button>
                   </>)}
-              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} selectedIds={selectedIds} toggleSelect={toggleSelect} toggleSelectAll={toggleSelectAll} starredCustomerIds={starredCustomerIds} toggleStarredCustomer={toggleStarredCustomer}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
+              </div>) : view === 'customer' ? (<CustomerTable resetKey={pageResetKey} customers={filtered} loading={loading} invoiceDataLoading={invoiceDataLoading} expandedIds={expandedIds} toggleExpand={toggleExpand} sortKey={sortKey} sortDir={sortDir} handleSort={handleSort} SortIcon={SortIcon} agingFilter={aging} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setCommitmentModal={setCommitmentModal} setNoteModal={setNoteModal} setDetailModal={setDetailModal} handleMarkPaid={handleMarkPaid} isAdminViewer={isAdminViewer} infoOf={infoOf} priorities={priorities} cyclePriority={cyclePriority} priorityHead={<PriorityHead level={flagFilter} onLevel={setFlagFilter} counts={flagCounts} dir={flagSort} onSort={setFlagSort}/>}/>) : (<InvoiceTable resetKey={`${pageResetKey}|${invSortKey}|${invSortDir}`} invoices={flatInvoices} loading={loading || invoiceDataLoading} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={(c, inv) => setWhatsAppModal({ customer: c, invoice: inv })} setNoteModal={setNoteModal} invSortKey={invSortKey} invSortDir={invSortDir} handleInvSort={handleInvSort}/>)}
           </div>
         </div>
 
@@ -1114,7 +1134,7 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
     </div>);
 }
 // ── Customer Table ─────────────────────────────────────────────────────────────
-function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setNoteModal, setDetailModal, handleMarkPaid, selectedIds, toggleSelect, toggleSelectAll, starredCustomerIds, toggleStarredCustomer }) {
+function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setNoteModal, setDetailModal, handleMarkPaid, isAdminViewer, infoOf, priorities, cyclePriority, priorityHead }) {
     const [visibleStart, setVisibleStart] = useState(0);
     const [visibleCount, setVisibleCount] = useState(50);
     const [companySearch, setCompanySearch] = useState('');
@@ -1153,8 +1173,7 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
     }, [pendingScrollId, pageCustomers.length]);
     const hasPrevious = visibleStart > 0;
     const hasMore = visibleStart + visibleCount < customers.length;
-    const allSelected = customers.length > 0 && customers.every((c) => selectedIds.has(c.id));
-    const someSelected = customers.some((c) => selectedIds.has(c.id));
+    const columns = isAdminViewer ? 9 : 8;
     return (<div ref={scrollContainerRef} className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
       <div className="px-3 py-2 border-b border-[#e0ddd4] bg-white flex flex-wrap items-center gap-2">
         <div className="relative w-full max-w-md">
@@ -1176,44 +1195,31 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
           {showCompanyMatches && companySearch.trim() && <div className="absolute left-0 right-0 top-full mt-1 z-30 max-h-64 overflow-y-auto rounded-lg border border-[#e0ddd4] bg-white shadow-xl">
             {matchingCompanies.length ? matchingCompanies.map((company) => <button key={company.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => jumpToCompany(company)} className="block w-full px-3 py-2 text-left text-[12px] text-gray-700 hover:bg-blue-50">
               <span className="font-semibold">{company.name}</span>
-              <span className="ml-2 text-[10px] text-gray-400">{starredCustomerIds.has(String(company.id)) ? '★ Priority' : 'Company'}</span>
+              <span className="ml-2 text-[10px] text-gray-400"><Flag level={priorities[String(company.id)] || 1} size={11}/></span>
             </button>) : <p className="px-3 py-2 text-[11px] text-gray-400">No matching company names</p>}
           </div>}
         </div>
         <span className="text-[10.5px] text-gray-400">{customers.length ? `Showing ${visibleStart + 1}–${visibleStart + pageCustomers.length} of ${customers.length}` : 'No companies'}</span>
       </div>
-      <table className="w-full text-[13px] min-w-[1060px]">
+      <table className="w-full text-[13px] min-w-[980px]">
         <thead className="sticky top-0 z-10">
           <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-            <th className="w-9 px-3 py-2.5">
-              <input type="checkbox" checked={allSelected} ref={el => { if (el)
-        el.indeterminate = someSelected && !allSelected; }} onChange={toggleSelectAll} className="w-3.5 h-3.5 rounded accent-[#1b4f99] cursor-pointer"/>
-            </th>
             <th className="w-6 px-2 py-2.5"/>
-            <th className="w-12 px-2 py-2.5 text-center font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">Star</th>
+            <th className="w-24 px-1 py-2.5 text-center font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">{priorityHead}</th>
             <SortTh col="name" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Customer</SortTh>
-            <SortTh col="invoices" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Inv</SortTh>
+            {isAdminViewer && <SortTh col="salesman" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Salesman</SortTh>}
+            <SortTh col="terms" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Credit terms</SortTh>
             <SortTh col="outstanding" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Outstanding</SortTh>
             <SortTh col="overdue" current={sortKey} dir={sortDir} onSort={handleSort} align="right">Overdue</SortTh>
             <SortTh col="days" current={sortKey} dir={sortDir} onSort={handleSort} align="center">Max Days</SortTh>
-            <SortTh col="payPattern" current={sortKey} dir={sortDir} onSort={handleSort} align="center">Pay Pattern</SortTh>
             <th className="text-right px-3 py-2.5 font-semibold text-right text-gray-500 text-[10px] uppercase tracking-[0.07em]">Payment</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[#f0efe9]">
           {loading ? (Array.from({ length: 8 }).map((_, i) => (<tr key={i} className="animate-pulse">
-                <td className="px-3 py-2.5"><div className="w-3.5 h-3.5 bg-gray-200 rounded"/></td>
-                <td className="px-2 py-2.5"><div className="w-3.5 h-3.5 bg-gray-200 rounded"/></td>
-                <td className="px-2 py-2.5"><div className="w-4 h-4 mx-auto bg-gray-200 rounded"/></td>
-                <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-36"/></td>
-                <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-6 ml-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-20 ml-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded w-20 ml-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-5 bg-gray-200 rounded-full w-10 mx-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-5 bg-gray-200 rounded-full w-10 mx-auto"/></td>
-                <td className="px-3 py-2.5"><div className="h-6 bg-gray-200 rounded w-20 ml-auto"/></td>
+                {Array.from({ length: columns }).map((__, n) => <td key={n} className="px-3 py-2.5"><div className="h-3 bg-gray-200 rounded"/></td>)}
               </tr>))) : customers.length === 0 ? (<tr>
-              <td colSpan={10} className="text-center py-16">
+              <td colSpan={columns} className="text-center py-16">
                 <div className="text-gray-400">
                   <svg className="w-10 h-10 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
@@ -1226,31 +1232,27 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
             const expanded = expandedIds.has(c.id);
             const hasBrokenCommitment = c.commitments?.some((cm) => cm.status === 'BROKEN');
             const hasPendingCommitment = c.commitments?.some((cm) => cm.status === 'PENDING' || cm.status === 'PARTIAL');
-            const isStarred = starredCustomerIds.has(String(c.id));
+            const level = priorities[String(c.id)] || 1;
             return (<Fragment key={c.id}>
-                  <tr data-customer-id={String(c.id)} className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : c.note ? 'bg-yellow-50/60' : ''} ${selectedIds.has(c.id) ? 'bg-blue-50/40' : ''}`}>
-                    <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" checked={selectedIds.has(c.id)} onChange={() => toggleSelect(c.id)} className="w-3.5 h-3.5 rounded accent-[#1b4f99] cursor-pointer"/>
-                    </td>
+                  <tr data-customer-id={String(c.id)} className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : c.note ? 'bg-green-50' : ''}`}>
                     <td className="px-2 py-2.5 text-gray-400" onClick={() => toggleExpand(c.id)}>
                       <svg className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7"/>
                       </svg>
                     </td>
                     <td className="px-2 py-2.5 text-center" onClick={(event) => event.stopPropagation()}>
-                      <button type="button" onClick={() => toggleStarredCustomer(c.id)} aria-label={isStarred ? `Remove ${c.name} from priority customers` : `Star ${c.name} as a priority customer`} aria-pressed={isStarred} title={isStarred ? 'Remove priority star' : 'Mark as priority'} className={`inline-flex items-center justify-center rounded-md p-1 transition-colors ${isStarred ? 'text-amber-500 hover:bg-amber-50' : 'text-gray-300 hover:text-amber-500 hover:bg-amber-50'}`}>
-                        <svg className="w-4 h-4" viewBox="0 0 24 24" fill={isStarred ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3 2.7 5.47 6.03.88-4.36 4.25 1.03 6.01L12 16.77l-5.4 2.84 1.03-6.01-4.36-4.25 6.03-.88L12 3z"/></svg>
-                      </button>
+                      <FlagButton level={level} name={c.name} onClick={() => cyclePriority(c)}/>
                     </td>
                     <td className="px-3 py-2.5" onClick={() => toggleExpand(c.id)}>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-gray-900">{c.name}</span>
                       </div>
                       {c.note && (<div className="mt-0.5">
-                          <span className="text-[10.5px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-100">{c.note}</span>
+                          <span className="text-[10.5px] text-green-800 bg-green-100 px-1.5 py-0.5 rounded border border-green-200">{c.note}</span>
                         </div>)}
                     </td>
-                    <td className="px-3 py-2.5 text-right text-gray-500 tabular-nums" onClick={() => toggleExpand(c.id)}>{c.invoiceCount}</td>
+                    {isAdminViewer && <td className="px-3 py-2.5 text-[12px] text-gray-600" onClick={() => toggleExpand(c.id)}>{infoOf(c).salesman || <span className="text-gray-300">—</span>}</td>}
+                    <td className="px-3 py-2.5 text-[12px] whitespace-nowrap text-gray-700" onClick={() => toggleExpand(c.id)}>{infoOf(c).terms || <span className="text-gray-300">—</span>}</td>
                     <td className="px-3 py-2.5 text-right" onClick={() => toggleExpand(c.id)}>
                       <span className="font-semibold text-gray-800 tabular-nums">{formatCurrency(c.totalOutstanding)}</span>
                     </td>
@@ -1262,21 +1264,18 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
                     <td className="px-3 py-2.5 text-center" onClick={() => toggleExpand(c.id)}>
                       {c.maxDaysOverdue > 0 ? (<span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${agingBadgeColor(c.maxDaysOverdue)}`}>{c.maxDaysOverdue}d</span>) : c.maxDaysOverdue === 0 ? (<span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800">0d</span>) : <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-green-100 text-green-700">{c.maxDaysOverdue}d</span>}
                     </td>
-                    <td className="px-3 py-2.5 text-center" onClick={() => toggleExpand(c.id)}>
-                      {c.payPattern == null ? (<span className="text-gray-300 text-[12px]">—</span>) : (<PayPatternBadge customer={c}/>)}
-                    </td>
                     <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-0.5">
                         <ActionBtn title="View Detail" onClick={() => setDetailModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>} hoverClass="hover:bg-blue-50 hover:text-blue-600"/>
                         <ActionBtn title="Send Email" onClick={() => setEmailModal({ customer: c })} icon={<svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-blue-50 hover:text-blue-600"/>
                         <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(c)} icon={<svg className="w-3.5 h-3.5 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
                         <ActionBtn title="Record Commitment" onClick={() => setCommitmentModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-purple-50 hover:text-purple-600"/>
-                        <ActionBtn title="Add Note" onClick={() => setNoteModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
+                        <ActionBtn title={c.note ? "Edit Note" : "Add Note"} active={!!c.note} onClick={() => setNoteModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
                       </div>
                     </td>
                   </tr>
                   {expanded && (<tr className="bg-[#eeede7]">
-                      <td colSpan={10} className="px-3 pb-4 pt-1">
+                      <td colSpan={columns} className="px-3 pb-4 pt-1">
                         {invoiceDataLoading && !(c.invoices || []).length ? <div className="rounded-lg bg-white border border-[#e0ddd4] p-4 text-[12px] text-gray-500">Loading this customer's invoice details…</div> : <InvoiceSubTable customer={c} agingFilter={agingFilter} handleMarkPaid={handleMarkPaid} setEmailModal={setEmailModal} openWhatsApp={openWhatsApp} setNoteModal={setNoteModal}/>}
                       </td>
                     </tr>)}
@@ -1293,15 +1292,6 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
         </button>}
       </div>}
     </div>);
-}
-function PayPatternBadge({ customer: c }) {
-    const badgeCls = c.payPattern <= 0 ? 'bg-green-50 text-green-700 border-green-200' :
-        c.payPattern <= 15 ? 'bg-gray-100 text-gray-600 border-gray-200' :
-            c.payPattern <= 45 ? 'bg-amber-50 text-amber-700 border-amber-200' :
-                'bg-red-50 text-red-700 border-red-200';
-    return (<span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${badgeCls}`}>
-      {c.payPattern > 0 ? `+${c.payPattern}d` : `${c.payPattern}d`}
-    </span>);
 }
 function SortTh({ col, current, dir, onSort, align, children }) {
     const active = current === col;
@@ -1377,7 +1367,7 @@ function InvoiceSubTable({ customer, agingFilter, handleMarkPaid, setEmailModal,
                     <div className="flex items-center justify-end gap-0.5">
                       <ActionBtn title="Email" onClick={() => setEmailModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>
                       <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(customer, inv)} icon={<svg className="w-3 h-3 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
-                      <ActionBtn title="Note" onClick={() => setNoteModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
+                      <ActionBtn title="Note" active={!!inv.note} onClick={() => setNoteModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
                       {!inv.isPaid && (<ActionBtn title="Mark as Paid" onClick={() => { if (confirmMarkPaid({ invoiceNumber: inv.invoiceNumber }))
                 handleMarkPaid(inv.id, true); }} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>)}
                     </div>
@@ -1491,8 +1481,8 @@ function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailMod
     </div>);
 }
 // ── Action Button ──────────────────────────────────────────────────────────────
-function ActionBtn({ title, onClick, icon, hoverClass }) {
-    return (<button title={title} onClick={onClick} className={`p-1.5 rounded-md text-gray-400 transition-colors ${hoverClass}`}>
+function ActionBtn({ title, onClick, icon, hoverClass, active }) {
+    return (<button title={title} aria-label={title} onClick={onClick} className={`p-1.5 rounded-md transition-colors ${active ? 'bg-green-100 text-green-700 ring-1 ring-green-300' : 'text-gray-400'} ${hoverClass}`}>
       {icon}
     </button>);
 }

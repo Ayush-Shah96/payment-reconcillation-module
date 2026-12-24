@@ -9,12 +9,12 @@ import { useEffectiveSession } from '@/lib/effective-session';
 import { fetchJson } from '@/lib/http';
 
 const NAV = [
-  { href: '/dashboard', accessKey: 'dashboard', label: 'Dashboard', d: 'M3 10.5 12 3l9 7.5M5 9v11h14V9M9 20v-6h6v6' },
+  { href: '/dashboard', accessKey: 'dashboard', label: 'Collections', d: 'M3 10.5 12 3l9 7.5M5 9v11h14V9M9 20v-6h6v6' },
   { href: '/sales', accessKey: 'sales', label: 'Offers', d: 'M3 3v18h18M7 14l4-4 4 4 6-7' },
   { href: '/reconciliation', accessKey: 'reconciliation', label: 'Reconciliation', d: 'M4 7h16M4 12h16M4 17h16M8 4v16m8-16v16' },
   { href: '/forecast', accessKey: 'forecast', label: 'Forecast', d: 'M4 19V5m0 14h17M7 15l4-4 3 2 6-7' },
   { href: '/discounting-option', accessKey: 'discounting-option', label: 'Discounting', d: 'M4 5h16M7 5v14m10-14v14M4 10h4m8 0h4M4 15h4m8 0h4' },
-  { href: '/payments', accessKey: 'payments', label: 'Payments', d: 'M3 7h18v11H3zM3 10h18M7 14h3' },
+  { href: '/payments', accessKey: 'payments', label: 'Receipts', d: 'M3 7h18v11H3zM3 10h18M7 14h3' },
   { href: '/credit-limit', accessKey: 'credit-limit', label: 'Credit Limits', d: 'M3 6h18v12H3zM3 10h18M7 14h3' },
   { href: '/upload', accessKey: 'upload', label: 'Master Data', d: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12' },
   { href: '/settings', accessKey: 'settings', label: 'Settings', d: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM4 12H2m20 0h-2M12 4V2m0 20v-2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19' },

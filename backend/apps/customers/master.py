@@ -24,6 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from apps.analytics.payment_days import normalize_customer_name
+from apps.customers.priority import NAMES as FLAGS, levels_by_customer_id, parse_level, priority_map, set_priority
 from apps.customers.salesman_alias import LABELS, NONE_LABEL, canonical
 from apps.legacy_api.common import _audit, _id, _json, _one, _require_user, _rows, _upload_admin, get_db
 
@@ -53,6 +54,7 @@ def ensure_table(db) -> None:
                 "nameKey" text PRIMARY KEY, name text NOT NULL, "paymentTerms" text, salesman text, reviewer text,
                 "avgEarly" numeric, "avgDelay" numeric, status text NOT NULL DEFAULT 'Active',
                 "updatedAt" timestamp NOT NULL DEFAULT now(), "updatedByName" text)'''))
+            db.execute(text('ALTER TABLE recon.customer_master ADD COLUMN IF NOT EXISTS "quarterTargetMt" numeric'))     # sales target, MT per quarter
             db.commit()
             break
         except (IntegrityError, ProgrammingError):
@@ -88,6 +90,19 @@ def _number(v: Any, label: str):
     return round(n, 2)
 
 
+def _tonnes(v: Any):
+    """A quarterly target in MT: blank, or 0 and above."""
+    if v in (None, ""):
+        return None
+    try:
+        n = float(str(v).replace(",", "").strip())
+    except ValueError:
+        raise ValueError("Quarterly target (MT) must be a number") from None
+    if not 0 <= n <= 1_000_000:
+        raise ValueError("Quarterly target (MT) must be between 0 and 10,00,000")
+    return round(n, 3)
+
+
 def clean_row(body: dict, *, keep_custom: bool = False) -> dict:
     """One master row from user input (screen or file). Raises ValueError with a sentence a person can act on.
     keep_custom: a salesman typed on the screen is kept as written when it is not on the list (an uploaded sheet saves Unassigned)."""
@@ -103,6 +118,7 @@ def clean_row(body: dict, *, keep_custom: bool = False) -> dict:
         "avgEarly": _number(pick("avgEarly", "Average Early Days"), "Average early days"),
         "avgDelay": _number(pick("avgDelay", "Average Delay Days"), "Average delay days"),
         "status": clean_status(pick("status", "Status")),
+        "quarterTargetMt": _tonnes(pick("quarterTargetMt")), "hasTarget": "quarterTargetMt" in body,
     }
 
 
@@ -121,10 +137,10 @@ def master_rows(db) -> list[dict]:
     customer directory add for names that have no master row yet."""
     ensure_table(db)
     out: dict[str, dict] = {}
-    for r in _rows(db, 'SELECT "nameKey", name, "paymentTerms", salesman, reviewer, "avgEarly", "avgDelay", status FROM recon.customer_master'):
+    for r in _rows(db, 'SELECT "nameKey", name, "paymentTerms", salesman, reviewer, "avgEarly", "avgDelay", status, "quarterTargetMt" FROM recon.customer_master'):
         out[r["nameKey"]] = {"key": r["nameKey"], "name": r["name"], "paymentTerms": r["paymentTerms"] or "", "salesman": r["salesman"] or "",
                              "reviewer": r["reviewer"] or "", "avgEarly": None if r["avgEarly"] is None else float(r["avgEarly"]),
-                             "avgDelay": None if r["avgDelay"] is None else float(r["avgDelay"]), "status": r["status"] or "Active", "saved": True}
+                             "avgDelay": None if r["avgDelay"] is None else float(r["avgDelay"]), "status": r["status"] or "Active", "quarterTargetMt": None if r["quarterTargetMt"] is None else float(r["quarterTargetMt"]), "saved": True}
     if out:                      # a saved master (an uploaded sheet) is the whole list: nothing else is added to it
         return _with_ids(db, out)
     for a in _avg_rows(db):
@@ -236,10 +252,11 @@ def save_rows(db, user, rows: list[dict], *, old_names: dict[str, str] | None = 
         old = old_names.get(r["nameKey"])
         if old and normalize_customer_name(old) != r["nameKey"]:
             db.execute(text('DELETE FROM recon.customer_master WHERE "nameKey"=:k'), {"k": normalize_customer_name(old)})
-        db.execute(text('''INSERT INTO recon.customer_master ("nameKey",name,"paymentTerms",salesman,reviewer,"avgEarly","avgDelay",status,"updatedAt","updatedByName")
-                VALUES (:nameKey,:name,:paymentTerms,:salesman,:reviewer,:avgEarly,:avgDelay,:status,now(),:who)
+        db.execute(text('''INSERT INTO recon.customer_master ("nameKey",name,"paymentTerms",salesman,reviewer,"avgEarly","avgDelay",status,"quarterTargetMt","updatedAt","updatedByName")
+                VALUES (:nameKey,:name,:paymentTerms,:salesman,:reviewer,:avgEarly,:avgDelay,:status,:quarterTargetMt,now(),:who)
                 ON CONFLICT ("nameKey") DO UPDATE SET name=EXCLUDED.name, "paymentTerms"=EXCLUDED."paymentTerms", salesman=EXCLUDED.salesman,
                     reviewer=EXCLUDED.reviewer, "avgEarly"=EXCLUDED."avgEarly", "avgDelay"=EXCLUDED."avgDelay", status=EXCLUDED.status,
+                    "quarterTargetMt"=CASE WHEN :hasTarget THEN EXCLUDED."quarterTargetMt" ELSE customer_master."quarterTargetMt" END,
                     "updatedAt"=now(), "updatedByName"=:who'''), {**r, "who": who})
     _audit(db, user, "CUSTOMER_MASTER_SAVED", audit_text)
     if sync_offers:
@@ -273,11 +290,19 @@ def replace_master(db, user, rows: list[dict], *, audit_text: str) -> None:
     from apps.uploads.routes import _avg_payload, _avg_save_and_apply
     ensure_table(db)
     who = (user.get("name") or user.get("email") or "")[:120]
+    kept = {x["nameKey"]: x["quarterTargetMt"] for x in _rows(db, 'SELECT "nameKey", "quarterTargetMt" FROM recon.customer_master')}
     db.execute(text("DELETE FROM recon.customer_master"))
     for r in rows:
-        db.execute(text('''INSERT INTO recon.customer_master ("nameKey",name,"paymentTerms",salesman,reviewer,"avgEarly","avgDelay",status,"updatedAt","updatedByName")
-            VALUES (:nameKey,:name,:paymentTerms,:salesman,:reviewer,:avgEarly,:avgDelay,:status,now(),:who)'''), {**r, "who": who})
+        if not r["hasTarget"]:                     # a file without the column keeps the targets already set
+            r = {**r, "quarterTargetMt": kept.get(r["nameKey"])}
+        db.execute(text('''INSERT INTO recon.customer_master ("nameKey",name,"paymentTerms",salesman,reviewer,"avgEarly","avgDelay",status,"quarterTargetMt","updatedAt","updatedByName")
+            VALUES (:nameKey,:name,:paymentTerms,:salesman,:reviewer,:avgEarly,:avgDelay,:status,:quarterTargetMt,now(),:who)'''), {**r, "who": who})
     synced = _offers_sync(db, user, rows, create=False)
+    now_levels = priority_map(db)
+    from apps.sales.routes import _name_key
+    for r in rows:
+        if r.get("priority") and r["priority"] != now_levels.get(_name_key(r["name"]), 1):
+            set_priority(db, r["name"], r["priority"], user.get("id"))
     old, meta = _avg_payload(db)
     old_by = {normalize_customer_name(b.get("customerName")): b for b in old}
     now = datetime.utcnow().isoformat() + "Z"
@@ -295,9 +320,104 @@ def replace_master(db, user, rows: list[dict], *, audit_text: str) -> None:
     return synced
 
 
-def _summary(db) -> dict:
-    rows = master_rows(db)
+def _mails(*values) -> list[str]:
+    out: list[str] = []
+    for v in values:
+        for part in (v if isinstance(v, list) else re.split(r"[,;\s]+", str(v or ""))):
+            mail = str(part or "").strip()
+            if "@" in mail and mail.lower() not in (m.lower() for m in out):
+                out.append(mail)
+    return out
+
+
+def with_details(db, rows: list[dict], user) -> list[dict]:
+    """Adds, to each master row, what the rest of the application holds about that customer: contact, phone, emails, priority, credit, expo and
+    the targets of its salesman. Read only; the seven master columns are untouched. A salesperson is shown only their own target."""
+    try:
+        from apps.sales import rules as R
+        from apps.sales.routes import _name_key, _target_row, credit_figures
+        from apps.sales.sync import match_salesperson
+
+        directory: dict[str, list[dict]] = {}
+        for c in _rows(db, 'SELECT name, phone, email1, email2, email3, emails, "toMails", "ccMails" FROM public."Customer"'):
+            directory.setdefault(_name_key(c["name"]), []).append(c)
+        offers: dict[str, dict] = {}
+        for c in _rows(db, "SELECT name, contact_name, email_to, email_cc FROM sales_customer"):
+            offers.setdefault(_name_key(c["name"]), c)
+        figures = credit_figures(db)
+        levels = priority_map(db)
+        people = [{"id": x["user_id"], "name": x["display_name"]} for x in _rows(db,
+                  "SELECT user_id, display_name FROM sales_roles WHERE role='salesperson' ORDER BY display_name")]
+        mine = None
+        if str(user.get("role") or "").upper() in ("SALESMAN", "SALES_REP"):
+            mine = user.get("id")
+        today, targets, matched = R.today(), {}, {}
+        for row in rows:
+            key = _name_key(row["name"])
+            entries, offer = directory.get(key, []), offers.get(key) or {}
+            to, cc, phone = [], [], ""
+            for e in entries:
+                own = _json(e.get("toMails"), []) or _json(e.get("emails"), []) or [e.get("email1"), e.get("email2"), e.get("email3")]
+                to = _mails(to, own)
+                cc = _mails(cc, _json(e.get("ccMails"), []) or [])
+                phone = phone or str(e.get("phone") or "").strip()
+            row["contact"] = str(offer.get("contact_name") or "").strip()
+            row["phone"] = phone
+            row["toMails"] = ", ".join(to or _mails(offer.get("email_to")))
+            row["ccMails"] = ", ".join(cc or _mails(offer.get("email_cc")))
+            row["priority"] = levels.get(key, 1)
+            row["credit"] = (figures.get(key) or {}).get("credit")
+            row["expo"] = (figures.get(key) or {}).get("expo")
+            said = row.get("salesman") or ""
+            if said not in matched:
+                matched[said] = match_salesperson(said, people)
+            person = matched[said]
+            row["goal"] = ""
+            row["goalAmount"] = row["goalDone"] = None
+            if not person or (mine and person["id"] != mine):
+                continue
+            if person["id"] not in targets:
+                targets[person["id"]] = _target_row(db, person, today)
+            t = targets[person["id"]]
+            goal = t.get("target")
+            if goal:
+                unit = "MT" if goal["metric"] == "qty" else "Cr"
+                row["goal"] = f"{goal['amount']:g} {unit} · {goal['period_label']}"
+                row["goalAmount"], row["goalDone"] = goal["amount"], goal.get("pct")
+    except Exception:               # the extra columns are a help; the master works without them
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).exception("Customer master details could not be read")
+    return rows
+
+
+def salesman_targets(db, user) -> list[dict]:
+    """Each salesman's quarterly target in MT, added up from the customers in the master, with what has been sold this quarter.
+    A salesperson sees only their own."""
+    try:
+        from apps.sales import rules as R
+        from apps.sales.routes import _progress
+        with db.begin_nested():
+            today = R.today()
+            found = R.customer_quarter_targets(db)
+            names = {x["user_id"]: x["display_name"] for x in _rows(db, "SELECT user_id, display_name FROM sales_roles WHERE role='salesperson'")}
+            mine = user.get("id") if str(user.get("role") or "").upper() in ("SALESMAN", "SALES_REP") else None
+            out = []
+            for pid, t in found.items():
+                if pid in names and (not mine or pid == mine):
+                    p = _progress(db, pid, "qty", "quarter", t["mt"], today)
+                    out.append({"name": names[pid], **t, "done": p["done"], "pct": p["pct"], "quarter": R.quarter_label(today)})
+        return sorted(out, key=lambda x: x["name"])
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Salesman targets could not be added up")
+        return []
+
+
+def _summary(db, user) -> dict:
+    rows = with_details(db, master_rows(db), user)
     return {"rows": rows, "headers": HEADERS, "count": len(rows),
+            "targets": salesman_targets(db, user),
             "options": {"salesman": LABELS, "reviewer": sorted({r["reviewer"] for r in rows if r["reviewer"]}),
                         "paymentTerms": sorted({r["paymentTerms"] for r in rows if r["paymentTerms"]}), "status": list(STATUSES)}}
 
@@ -305,7 +425,7 @@ def _summary(db) -> dict:
 # ---------- routes ----------
 @router.get("/master-data/customer-master")
 def get_master(db: Session = Depends(get_db), user=Depends(_require_user)):
-    return _summary(db)
+    return _summary(db, user)
 
 
 @router.put("/master-data/customer-master/row")
@@ -321,9 +441,19 @@ def put_row(body: dict, db: Session = Depends(get_db), user=Depends(_require_use
     okey = normalize_customer_name(original) if original else None
     if (not original or okey != row["nameKey"]) and row["nameKey"] in existing:
         raise HTTPException(409, "A customer with that name is already in the master. Edit that row instead.")
+    try:
+        level = parse_level(body.get("priority"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    from apps.sales.routes import _name_key
+    before = priority_map(db).get(_name_key(original or row["name"]), 1)
     save_rows(db, user, [row], old_names={row["nameKey"]: original} if original and okey != row["nameKey"] else {}, clear_blank=True,
               audit_text=f"Customer master: {row['name']}")
-    return {"success": True, **_summary(db)}
+    renamed = bool(original) and _name_key(original) != _name_key(row["name"])
+    if (level and level != before) or (renamed and (level or before) > 1):
+        set_priority(db, row["name"], level or before, user.get("id"))
+        db.commit()
+    return {"success": True, **_summary(db, user)}
 
 
 @router.delete("/master-data/customer-master/row")
@@ -343,7 +473,7 @@ def delete_row(name: str, db: Session = Depends(get_db), user=Depends(_require_u
         _avg_save_and_apply(db, user, left, meta, f"Removed {name} from the customer master")
     else:
         db.commit()
-    return {"success": True, **_summary(db)}
+    return {"success": True, **_summary(db, user)}
 
 
 def _parse_upload(filename: str, content: bytes) -> list[list[Any]]:
@@ -364,27 +494,41 @@ def parse_master_sheet(raw: list[list[Any]]) -> tuple[list[dict], list[str], lis
     want = {"name": ("customername", "customer", "name", "party", "partyname"), "paymentTerms": ("paymentterms", "terms", "payment", "paymentterm", "creditterms"),
             "salesman": ("salesman", "salesperson", "salesrep", "salesmanname"), "reviewer": ("reviewer", "reviewedby", "collectionowner"),
             "avgEarly": ("averageearlydays", "avgearlydays", "earlydays", "averageearly"),
-            "avgDelay": ("averagedelaydays", "avgdelaydays", "delaydays", "averagedelay", "averagedaystopay"), "status": ("status", "active", "activestatus")}
+            "avgDelay": ("averagedelaydays", "avgdelaydays", "delaydays", "averagedelay", "averagedaystopay"), "status": ("status", "active", "activestatus"),
+            "priority": ("priority", "flag", "priorityflag"),
+            "quarterTargetMt": ("quarterlytargetmt", "quarterlytarget", "targetmtquarter", "targetmt", "quartertargetmt")}
     col = {f: next((i for i, n in enumerate(names) if n in opts), None) for f, opts in want.items()}
     if col["name"] is None:
         raise HTTPException(400, "No Customer Name column found.")
     rows, problems, seen = [], [], {}
     for n, r in enumerate(raw[head_at + 1:], start=head_at + 2):
         get = lambda f: (r[col[f]] if col[f] is not None and col[f] < len(r) else None)  # noqa: E731
+        extra, notes = {}, []
+        if col["quarterTargetMt"] is not None:
+            try:
+                extra["quarterTargetMt"] = _tonnes(get("quarterTargetMt"))
+            except ValueError as exc:
+                notes.append(f"{exc}; the earlier target is kept")
         try:
             row = clean_row({"name": get("name"), "paymentTerms": get("paymentTerms"), "salesman": get("salesman"), "reviewer": get("reviewer"),
-                             "avgEarly": get("avgEarly"), "avgDelay": get("avgDelay"), "status": get("status")})
+                             "avgEarly": get("avgEarly"), "avgDelay": get("avgDelay"), "status": get("status"), **extra})
         except ValueError as exc:
             if str(get("name") or "").strip():
                 problems.append(f"Row {n} ({str(get('name'))[:40]}): {exc}")
             continue
+        try:
+            row["priority"] = parse_level(get("priority"))
+        except ValueError as exc:
+            notes.append(f"{exc}; the earlier flag is kept")
+        problems.extend(f"Row {n} ({row['name'][:40]}): {note}." for note in notes)
         said = str(get("salesman") or "").strip()
         if said and canonical(said) is None:
             problems.append(f"Row {n} ({row['name'][:40]}): salesman \"{said[:40]}\" is not on the salesman list, saved as Unassigned.")
         if row["nameKey"] in seen:
             problems.append(f"Row {n} ({row['name'][:40]}) repeats an earlier customer; the later row is used.")
         seen[row["nameKey"]] = row
-    found = [HEADERS[i] for i, f in enumerate(("name", "paymentTerms", "salesman", "reviewer", "avgEarly", "avgDelay", "status")) if col[f] is not None]
+    found = [label for f, label in zip(("name", "paymentTerms", "salesman", "reviewer", "avgEarly", "avgDelay", "status", "priority", "quarterTargetMt"),
+                                        [*HEADERS, "Priority", "Quarterly Target (MT)"]) if col[f] is not None]
     return list(seen.values()), problems, found
 
 
@@ -414,28 +558,33 @@ def upload_master(file: UploadFile = File(...), db: Session = Depends(get_db), u
     synced = replace_master(db, user, rows, audit_text=f"Customer master replaced by upload: {name}, {len(rows)} customers ({new} new, {dropped} removed)") or {}
     offers = f" Offers customers updated to match (salesman, active / not active): {synced['updated']}." if synced.get("updated") else ""
     return {"success": True, "message": f"The master now has exactly the {len(rows)} customers in the file ({new} new, {len(rows) - new} updated, {dropped} not in the file removed)." + offers, "problems": problems[:50],
-            "problemCount": len(problems), "columns": found, **_summary(db)}
+            "problemCount": len(problems), "columns": found, **_summary(db, user)}
 
 
 @router.get("/master-data/customer-master/download")
 def download_master(status: str = "", db: Session = Depends(get_db), user=Depends(_require_user)):
-    """The master as an Excel sheet with the same seven columns the upload reads."""
+    """The master as an Excel sheet. The upload reads the first nine columns; the rest are for reference."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
-    rows = master_rows(db)
+    rows = with_details(db, master_rows(db), user)
     if status in STATUSES:
         rows = [r for r in rows if r["status"] == status]
     wb = Workbook()
     ws = wb.active
     ws.title = "Customer Master"
-    ws.append(HEADERS)
+    cr = lambda v: None if v is None else round(v / 1e7, 2)  # noqa: E731
+    extra = [("Contact Name", "contact", 20), ("Phone", "phone", 16), ("TO Mails", "toMails", 40), ("CC Mails", "ccMails", 40),
+             ("Credit (Cr)", "credit", 13), ("Expo (Cr)", "expo", 13), ("Salesman Target", "goal", 24), ("Salesman Progress %", "goalDone", 18)]
+    ws.append(HEADERS + ["Priority", "Quarterly Target (MT)"] + [label for label, _, _ in extra])
     for r in rows:
-        ws.append([r["name"], r["paymentTerms"] or None, r["salesman"] or None, r["reviewer"] or None, r["avgEarly"], r["avgDelay"], r["status"]])
+        more = [cr(r.get(k)) if k in ("credit", "expo") else (r.get(k) if r.get(k) != "" else None) for _, k, _ in extra]
+        ws.append([r["name"], r["paymentTerms"] or None, r["salesman"] or None, r["reviewer"] or None, r["avgEarly"], r["avgDelay"], r["status"],
+                   FLAGS.get(r.get("priority") or 1), r.get("quarterTargetMt"), *more])
     for c in ws[1]:
         c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1B2943")
         c.alignment = Alignment(vertical="center")
-    for i, w in enumerate((46, 16, 20, 16, 18, 18, 12), start=1):
+    for i, w in enumerate((46, 16, 20, 16, 18, 18, 12, 10, 24, *(w for _, _, w in extra)), start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     for row in ws.iter_rows(min_row=2, min_col=5, max_col=6):
         for c in row:
@@ -447,6 +596,35 @@ def download_master(status: str = "", db: Session = Depends(get_db), user=Depend
     stamp = datetime.now().strftime("%Y%m%d")
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="Customer_Master_{stamp}.xlsx"'})
+
+
+@router.get("/customer-priority")
+def get_priorities(db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Red (3) and Yellow (2) customers by Customer Directory id; everyone else is Green."""
+    return {"levels": levels_by_customer_id(db)}
+
+
+@router.post("/customer-priority")
+def put_priority(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Change one customer's flag from the Collections screen. It is the same flag Offers and Master Data show."""
+    try:
+        level = parse_level(body.get("level"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    customer = _one(db, 'SELECT id, name FROM public."Customer" WHERE id=:id', {"id": str(body.get("customerId") or "")})
+    if not level or not customer:
+        raise HTTPException(400 if not level else 404, "Choose Red, Yellow or Green" if not level else "Customer not found")
+    if str(user.get("role") or "").upper() in ("SALESMAN", "SALES_REP"):
+        from apps.sales.routes import _name_key, may_touch_customer, role_for
+        key = _name_key(customer["name"])
+        ids = [c["id"] for c in _rows(db, "SELECT id, name FROM sales_customer") if _name_key(c["name"]) == key]
+        if not ids:
+            raise HTTPException(403, "Customer is not accessible to you")
+        may_touch_customer(db, role_for(db, user), user, ids[0])
+    set_priority(db, customer["name"], level, user.get("id"))
+    _audit(db, user, "CUSTOMER_PRIORITY_SET", f"{customer['name']}: {FLAGS[level]}")
+    db.commit()
+    return {"success": True, "level": level}
 
 
 @router.get("/customers/master/lookup")

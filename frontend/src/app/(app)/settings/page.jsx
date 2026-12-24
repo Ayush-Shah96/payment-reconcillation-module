@@ -219,7 +219,7 @@ export default function SettingsPage() {
 // ── User Manual ────────────────────────────────────────────────────────────────
 const MANUAL_SECTIONS = [
     {
-        title: 'Dashboard', sidebarKey: 'dashboard',
+        title: 'Collections', sidebarKey: 'dashboard',
         desc: 'Your main operational hub for monitoring outstanding invoices and taking action.',
         items: [
             'View your total outstanding, overdue amounts, DSO, and aging bucket breakdown.',
@@ -270,7 +270,7 @@ const MANUAL_SECTIONS = [
         ],
     },
     {
-        title: 'Payments', sidebarKey: 'payments',
+        title: 'Receipts', sidebarKey: 'payments',
         desc: 'View all payment records across your customers.',
         items: [
             'See payment amounts, dates, source (Manual / Imported / Inferred), and notes.',
@@ -439,12 +439,12 @@ function SaveBtn({ saving, saved, onClick }) {
 }
 // ── Sidebar Tab ────────────────────────────────────────────────────────────────
 const SIDEBAR_ITEMS = [
-    { key: 'dashboard', label: 'Dashboard', group: 'Operations' },
+    { key: 'dashboard', label: 'Collections', group: 'Operations' },
     { key: 'monitoring', label: 'Monitoring', group: 'Operations' },
     { key: 'follow-up', label: 'Follow-ups', group: 'Operations' },
     { key: 'customers', label: 'Customers', group: 'Operations' },
     { key: 'invoices', label: 'Invoices', group: 'Operations' },
-    { key: 'payments', label: 'Payments', group: 'Operations' },
+    { key: 'payments', label: 'Receipts', group: 'Operations' },
     { key: 'reconciliation', label: 'Reconcillation', group: 'Operations' },
     { key: 'credit-limit', label: 'Credit Limits', group: 'Operations' },
     { key: 'upload', label: 'Master Data', group: 'Operations' },

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from infrastructure.database.session import get_db
 from apps.legacy_api.common import _require_user, _audit
+from apps.customers.priority import priority_map, set_priority
 from . import rules as R
 from . import formats as F
 
@@ -202,7 +203,7 @@ def write_lines(db, oid, lines):
                     "d": l["deliver"], "pay": l["pay"], "f": l["freight"], "n": l["notes"]})
 
 
-def _share_emails_with_directory(db, cid, to, cc):
+def _share_emails_with_directory(db, cid, to, cc, clear_cc=False):
     """Emails typed in the Email offer window become the customer's emails everywhere: the Customer Directory (Master data) is the
     shared record, so the same To / CC are used by every salesperson, by Payments reminders and by the offers of other people."""
     def split(v):
@@ -214,21 +215,35 @@ def _share_emails_with_directory(db, cid, to, cc):
                 out.append(x)
         return out
     to_list, cc_list = split(to), split(cc)
-    if not to_list and not cc_list:
+    set_cc = bool(cc_list) or clear_cc
+    if not to_list and not set_cc:
         return
     try:
         with db.begin_nested():
+            _ensure_directory_entry(db, cid, to_list)
             db.execute(text('''UPDATE public."Customer" SET
                     emails = CASE WHEN :has_to THEN CAST(:to AS jsonb) ELSE emails END,
                     "toMails" = CASE WHEN :has_to THEN CAST(:to AS jsonb) ELSE "toMails" END,
                     email1 = CASE WHEN :has_to THEN :first ELSE email1 END,
                     "ccMails" = CASE WHEN :has_cc THEN CAST(:cc AS jsonb) ELSE "ccMails" END,
                     "updatedAt" = now()
-                WHERE lower(trim(name)) = (SELECT lower(trim(name)) FROM sales_customer WHERE id = :cid)'''),
-                       {"cid": cid, "has_to": bool(to_list), "has_cc": bool(cc_list), "to": json.dumps(to_list), "cc": json.dumps(cc_list),
+                WHERE id = ANY(:ids)'''),
+                       {"ids": _same_name_ids(db, db.execute(text("SELECT name FROM sales_customer WHERE id=:c"), {"c": cid}).scalar()), "has_to": bool(to_list), "has_cc": set_cc, "to": json.dumps(to_list), "cc": json.dumps(cc_list),
                         "first": to_list[0] if to_list else None})
     except Exception:
         pass        # the directory is optional (older databases): the customer's own emails are already saved
+
+
+def _ensure_directory_entry(db, cid, to_list):
+    """A customer Offers knows but the Customer Directory does not gets a directory entry, so the email is in Master data."""
+    name = db.execute(text("SELECT trim(name) FROM sales_customer WHERE id=:c"), {"c": cid}).scalar()
+    if not name or not to_list:
+        return
+    key = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    found = _same_name_ids(db, name) or db.execute(text('SELECT 1 FROM public."Customer" WHERE key=:k LIMIT 1'), {"k": key}).first()
+    if not found:
+        db.execute(text('''INSERT INTO public."Customer" (id,name,key,"isPaid",emails,"toMails","ccMails","createdAt","updatedAt")
+            VALUES (:id,:n,:k,true,'[]','[]','[]',now(),now())'''), {"id": uuid.uuid4().hex, "n": name, "k": key or uuid.uuid4().hex})
 
 
 def directory_contacts(db):
@@ -250,7 +265,8 @@ def directory_contacts(db):
     out = {}
     for x in rows:
         to = as_list(x["to_mails"]) or as_list(x["emails"]) or as_list(x["email1"])
-        out[str(x["name"] or "").strip().lower()] = {"to": ", ".join(to), "cc": ", ".join(as_list(x["cc_mails"])), "phone": x["phone"]}
+        if to or _name_key(x["name"]) not in out:
+            out[_name_key(x["name"])] = {"to": ", ".join(to), "cc": ", ".join(as_list(x["cc_mails"])), "phone": x["phone"]}
     return out
 
 
@@ -280,7 +296,9 @@ def customer_rows(db, r, uid, t, s):
         WHERE (:adm AND c.active) OR (NOT :adm AND (c.salesperson_id=:uid OR ''' + UNOWNED_SQL + _labels_sql(db, "uid") + '''))
         ORDER BY c.name'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
     out = []
+    flags = priority_map(db)
     directory = directory_contacts(db)
+    figures = credit_figures(db)
     try:
         from apps.customers.master import lookup as master_lookup_index, master_of
         master = master_lookup_index(db)
@@ -293,10 +311,14 @@ def customer_rows(db, r, uid, t, s):
         if m:
             c.update({"master_terms": m["paymentTerms"] or None, "master_reviewer": m["reviewer"] or None, "master_status": m["status"],
                       "master_avg_delay": m["avgDelay"], "master_avg_early": m["avgEarly"]})
-        d = directory.get(str(c["name"] or "").strip().lower())
+        c["priority"] = flags.get(_name_key(c["name"]), 1)
+        c["is_star"] = c["priority"] == 3
+        d = directory.get(_name_key(c["name"]))
         if d:
             c["email_to"] = d["to"] or c.get("email_to")          # the global Customer Directory is the shared record
             c["email_cc"] = d["cc"] or c.get("email_cc")
+        figure = figures.get(_name_key(c["name"]), {})
+        c["credit_limit"], c["exposure"] = figure.get("credit"), figure.get("expo")
         c.update(R.customer_status(c, s, t))
         if not c.get("active"):                       # a salesman sees not-active customers too, but they are never chased
             for k in ("offer", "sale", "meet"):
@@ -334,7 +356,15 @@ def today_offers(db, r, uid, t):
         LEFT JOIN sales_roles s ON s.user_id=o.salesperson_id
         WHERE o.entry_date=:t AND (:adm OR o.salesperson_id=:uid)
         ORDER BY o.saved_at'''), {"t": t, "adm": adm, "uid": uid}).mappings().all()
-    return [offer_payload(x) for x in rows]
+    codes = R.product_codes(db)
+    return [with_items(offer_payload(x), x.get("events"), codes) for x in rows]
+
+
+def with_items(d, events, codes):
+    """offered_items: one entry per chemical offered or sold; offer_count / sold_count: what it counts for."""
+    d["offered_items"] = R.offer_items(d.get("quote"), events, d.get("lines"), codes)
+    d["offer_count"], d["sold_count"] = R.offer_count(d["offered_items"])
+    return d
 
 
 def last_offer_day(db, uid, t):
@@ -366,7 +396,8 @@ def previous_offers(db, uid, t):
         FROM sales_offer o JOIN sales_customer c ON c.id=o.customer_id
         WHERE o.salesperson_id=:u AND o.entry_date=:d
         ORDER BY c.name'''), {"u": uid, "d": day}).mappings().all()
-    return {"date": day.isoformat(), "rows": [{**dict(x), "sold": bool(x["lines"])} for x in rows]}
+    codes = R.product_codes(db)
+    return {"date": day.isoformat(), "rows": [with_items({**dict(x), "sold": bool(x["lines"])}, x["events"], codes) for x in rows]}
 
 
 def template_for(db, uid):
@@ -604,6 +635,10 @@ def edit_offer(body: dict, db: Session = Depends(get_db), user=Depends(_require_
         AND withdrawn_at IS NULL ORDER BY id DESC LIMIT 1"""), {"d": d, "c": cid, "u": user["id"]}).mappings().first()
     if event:
         db.execute(text("UPDATE sales_offer_event SET quote=CAST(:q AS jsonb) WHERE id=:id"), {"q": merged(event["quote"]), "id": event["id"]})
+    if event:           # the corrected list is the whole list: an earlier email must not bring a removed chemical back
+        db.execute(text("""UPDATE sales_offer_event SET quote=jsonb_set(quote, '{items}', '[]'::jsonb) WHERE entry_date=:d AND customer_id=:c
+            AND salesperson_id=:u AND withdrawn_at IS NULL AND id<>:id AND quote IS NOT NULL"""),
+                   {"d": d, "c": cid, "u": user["id"], "id": event["id"]})
     db.execute(text("UPDATE sales_offer SET quote=CAST(:q AS jsonb), saved_at=now() WHERE id=:id"), {"q": merged(row["quote"]), "id": row["id"]})
     if d == t:
         unconfirm_day(db, user["id"], t)
@@ -619,6 +654,7 @@ def mark_offered_by_email(cid: str, body: dict, db: Session = Depends(get_db), u
     t = R.today()
     may_touch_customer(db, r, user, cid)
     quote = {k: body.get(k) for k in ("items", "to", "cc", "subject", "validity", "channel", "deal_type")}
+    quote["items"] = [{**i, "product": product_name(db, i.get("product")) or ""} for i in (quote["items"] or []) if isinstance(i, dict)]
     upsert_offer(db, user["id"], cid, t, quote=quote)
     # One log row per offer sent. The same email copied twice in a row is one offer; a different one (other products, rate,
     # format) is another offer to the same customer.
@@ -822,17 +858,17 @@ def set_deal_type(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
 
 @router.post("/sales/customers/{cid}/star")
 def toggle_star(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
-    """Priority stars: 3 very important, 2 less important, 1 not important. Salespeople: own and unassigned customers. Admins: any.
+    """Priority flag: 3 Red, 2 Yellow, 1 Green, the same one Master Data and Collections show. Salespeople: own and unassigned customers. Admins: any.
     Level 3 is the existing star (is_star), so the shorter offer limits and the admin screens keep working. {"star": bool} is still accepted."""
     r = role_for(db, user)
     may_touch_customer(db, r, user, cid)
     level = body.get("level", 3 if body.get("star") else 1)
     if level not in (1, 2, 3):
-        raise HTTPException(400, "Stars must be 1, 2 or 3")
-    res = db.execute(text("UPDATE sales_customer SET is_star=:s, priority=:p, updated_at=now(), updated_by=:by WHERE id=:id"),
-                     {"s": level == 3, "p": level, "by": user["id"], "id": cid})
-    if not res.rowcount:
+        raise HTTPException(400, "Priority must be 1 (Green), 2 (Yellow) or 3 (Red)")
+    name = db.execute(text("SELECT name FROM sales_customer WHERE id=:id"), {"id": cid}).scalar()
+    if not name:
         raise HTTPException(404, "Customer not found")
+    set_priority(db, name, level, user["id"])
     db.commit()
     return {"success": True, "level": level, "is_star": level == 3}
 
@@ -1100,6 +1136,109 @@ def customer_details(cid: str, body: dict, db: Session = Depends(get_db), user=D
     return {"success": True}
 
 
+EMAIL_RE = re.compile(r"^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$")
+
+
+@router.patch("/sales/customers/{cid}/emails")
+def customer_emails(cid: str, body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """To / CC typed in the Email window. Saved on the Offers customer and in Master data > Customer Directory."""
+    r = role_for(db, user)
+    may_touch_customer(db, r, user, cid)
+    fields = {}
+    for key in ("to", "cc"):
+        if key not in body:
+            continue
+        parts = [x.strip() for x in str(body.get(key) or "").replace(";", ",").split(",") if x.strip()]
+        bad = [x for x in parts if not EMAIL_RE.match(x)]
+        if bad:
+            raise HTTPException(400, f"Not an email ID: {bad[0]}")
+        fields[key] = ", ".join(parts)
+    if not fields.get("to"):                        # an emptied To box never wipes the saved address
+        fields.pop("to", None)
+    if not fields:
+        return {"success": True}
+    for key, column in (("to", "email_to"), ("cc", "email_cc")):
+        if key in fields:
+            db.execute(text(f"UPDATE sales_customer SET {column}=:v, updated_at=now(), updated_by=:by WHERE id=:id"),
+                       {"v": fields[key] or None, "by": user["id"], "id": cid})
+    _share_emails_with_directory(db, cid, fields.get("to"), fields.get("cc"), clear_cc="cc" in fields)
+    db.commit()
+    _to_master(db, user, [cid])
+    return {"success": True}
+
+
+# ---------- what the customer owes ----------
+_NAME_WORDS = {"private": "pvt", "p": "pvt", "limited": "ltd", "company": "co"}
+
+
+def _name_key(name):
+    """The same company however its name is punctuated or abbreviated: "Pvt. Ltd." and "Private Limited" match."""
+    words = re.sub(r"[^a-z0-9]+", " ", str(name or "").lower().replace("&", " and ")).split()
+    return "".join(_NAME_WORDS.get(w, w) for w in words)
+
+
+def _same_name_ids(db, name):
+    """Customer Directory entries of this company."""
+    key = _name_key(name)
+    return [x["id"] for x in db.execute(text('SELECT id, name FROM public."Customer"')).mappings() if _name_key(x["name"]) == key]
+
+
+def directory_ids(db):
+    """{name without case, spaces and punctuation: [Customer ids]}, location groups under their parent."""
+    out = {}
+    rows = db.execute(text('SELECT id, name, "parentId" AS parent FROM public."Customer"')).mappings().all()
+    children = {}
+    for x in rows:
+        out.setdefault(_name_key(x["name"]), set()).add(x["id"])
+        if x["parent"]:
+            children.setdefault(x["parent"], []).append(x["id"])
+    for ids in out.values():
+        ids.update([child for i in ids for child in children.get(i, [])])
+    return out
+
+
+def credit_figures(db):
+    """Credit and Expo per name, the figures of the Credit Limit tab: the credit limit, and open invoices less payment holds."""
+    try:
+        holds = bool(db.execute(text("SELECT to_regclass('recon.payment_hold') IS NOT NULL")).scalar())
+        customers = {x["id"]: dict(x) for x in db.execute(text('''SELECT c.id, c."creditLimit" AS lim, c."originalCreditLimit" AS original,
+            COALESCE((SELECT SUM(i."outstandingAmount") FROM public."Invoice" i WHERE i."customerId"=c.id AND i."isPaid"=false),0) AS os
+            FROM public."Customer" c''')).mappings()}
+        held = {x["k"]: float(x["h"] or 0) for x in db.execute(text(
+            'SELECT "customerKey" AS k, SUM("activeAmount") AS h FROM recon.payment_hold WHERE "activeAmount">0 GROUP BY 1')).mappings()} if holds else {}
+        out = {}
+        for key, ids in directory_ids(db).items():
+            rows = [customers[i] for i in ids if i in customers]
+            limits = [float(x["lim"] if x["lim"] is not None else x["original"]) for x in rows
+                      if x["lim"] is not None or x["original"] is not None]
+            out[key] = {"credit": max(limits) if limits else None,
+                        "expo": round(sum(max(0.0, float(x["os"] or 0) - held.get(x["id"], 0.0)) for x in rows), 2)}
+        return out
+    except Exception:               # the figures are a help; the Offers screen works without them
+        db.rollback()
+        return {}
+
+
+@router.get("/sales/customers/{cid}/dues")
+def customer_dues(cid: str, db: Session = Depends(get_db), user=Depends(_require_user)):
+    """Shown before an offer is written: every open invoice, what is due, what is not yet due."""
+    r = role_for(db, user)
+    may_touch_customer(db, r, user, cid)
+    name = db.execute(text("SELECT name FROM sales_customer WHERE id=:c"), {"c": cid}).scalar()
+    from apps.payments.collection_view import open_invoices
+    ids = sorted(directory_ids(db).get(_name_key(name), set()))
+    invoices = open_invoices(db, ids)
+    invoices.sort(key=lambda i: (i["dueDate"] is None, i["dueDate"] or "", i["number"] or ""))
+    due = [i for i in invoices if i["days"] is not None and i["days"] >= 0]
+    figures = credit_figures(db).get(_name_key(name), {})
+    phones = db.execute(text('SELECT phone FROM public."Customer" WHERE id = ANY(:ids) AND COALESCE(phone,\'\')<>\'\' LIMIT 1'),
+                        {"ids": ids}).scalar() if ids else None
+    return {"found": bool(ids), "invoices": invoices, "phone": phones,
+            "due": round(sum(i["outstanding"] for i in due), 2),
+            "not_due": round(sum(i["outstanding"] for i in invoices if i not in due), 2),
+            "credit": figures.get("credit"), "expo": figures.get("expo")}
+
+
 # ---------- admin: customers ----------
 CUSTOMER_FIELDS = {"is_star", "is_ignored", "salesperson_id", "active", "email_to", "email_cc",
                    "contact_name", "payment_terms", "deliver_from", "signature"}
@@ -1135,6 +1274,8 @@ def add_customer(body: dict, db: Session = Depends(get_db), user=Depends(_requir
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "A customer with this name already exists")
+    if body.get("is_star"):
+        set_priority(db, name, 3, user["id"])
     _audit(db, user, "SALES_CUSTOMER_ADDED", name)
     db.commit()
     _share_emails_with_directory(db, cid, body.get("email_to"), body.get("email_cc")); db.commit()
@@ -1160,6 +1301,9 @@ def edit_customer(cid: str, body: dict, db: Session = Depends(get_db), user=Depe
     res = db.execute(text(f"UPDATE sales_customer SET {', '.join(sets)} WHERE id=:id"), params)
     if not res.rowcount:
         raise HTTPException(404, "Customer not found")
+    if "is_star" in params:                     # the admin's flag button: keep the shared flag in step
+        set_priority(db, db.execute(text("SELECT name FROM sales_customer WHERE id=:id"), {"id": cid}).scalar(),
+                     3 if params["is_star"] else 1, user["id"])
     _audit(db, user, "SALES_CUSTOMER_UPDATED", cid)
     db.commit()
     if "email_to" in params or "email_cc" in params:
@@ -1293,6 +1437,9 @@ def import_customers(body: dict, db: Session = Depends(get_db), user=Depends(_re
                     WHERE id=:id'''), {"o": it["owner"], "m": bool(it["master"]), "lab": it["label"], "act": bool(it["active"]), "to": d["email_to"], "cc": d["email_cc"],
                                        "contact": d["contact_name"], "pay": d["payment_terms"],
                                        "deliver": d["deliver_from"], "by": user["id"], "id": it["id"]})
+        for it in plan:
+            if it["action"] == "new" and it["star"]:
+                set_priority(db, it["customer"], 3, user["id"])
         _audit(db, user, "SALES_CUSTOMERS_IMPORTED", json.dumps(counts))
         db.commit()
         names = [it["customer"] for it in plan if it["action"] in ("new", "moved", "updated")]
@@ -1319,23 +1466,27 @@ def admin_offers(frm: Optional[date] = Query(None, alias="from"), to: Optional[d
                COALESCE((SELECT jsonb_agg(jsonb_build_object('line_no', l.line_no, 'product', l.product,
                    'qty', l.qty_mt, 'rate', l.rate_per_kg, 'deliver', l.deliver_from, 'pay', l.payment_terms,
                    'freight', l.freight, 'notes', l.notes) ORDER BY l.line_no)
-                 FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines
+                 FROM sales_offer_line l WHERE l.offer_id=o.id), '[]'::jsonb) AS lines,
+               COALESCE((SELECT jsonb_agg(jsonb_build_object('items', COALESCE(e.quote->'items', '[]'::jsonb)) ORDER BY e.id)
+                 FROM sales_offer_event e WHERE e.entry_date=o.entry_date AND e.customer_id=o.customer_id
+                   AND e.salesperson_id=o.salesperson_id AND e.withdrawn_at IS NULL), '[]'::jsonb) AS events
         FROM sales_offer o
         JOIN sales_customer c ON c.id=o.customer_id
         JOIN sales_roles sr ON sr.user_id=o.salesperson_id
         WHERE o.entry_date BETWEEN :a AND :b
         ORDER BY o.entry_date DESC, sr.display_name, c.name
         LIMIT 100000'''), {"a": a, "b": b}).mappings().all()
-    return {"from": a.isoformat(), "to": b.isoformat(), "rows": [offer_payload(x) for x in rows]}
+    codes = R.product_codes(db)
+    return {"from": a.isoformat(), "to": b.isoformat(), "rows": [with_items(offer_payload(x), x["events"], codes) for x in rows]}
 
 
 # ---------- targets (set by the super admin) ----------
-TARGET_PERIODS = {"day": "today", "week": "this week (Mon-Sat)", "month": "this month"}
+TARGET_PERIODS = {"day": "today", "week": "this week (Mon-Sat)", "month": "this month", "quarter": "this quarter"}
 TARGET_METRICS = {"qty": "Quantity sold (MT)", "value": "Value sold (Rs crore)"}
 
 
 def _window(period, t):
-    return {"day": t, "week": R.monday_of(t), "month": R.month_start(t)}[period], t
+    return {"day": t, "week": R.monday_of(t), "month": R.month_start(t), "quarter": R.quarter_start(t)}[period], t
 
 
 def _progress(db, pid, metric, period, amount, t):
@@ -1360,6 +1511,10 @@ def _target_row(db, person, t):
     daily = db.execute(text("SELECT COALESCE(daily_offer_target,20) AS offers, COALESCE(daily_sold_target,5) AS sales FROM sales_roles WHERE user_id=:p"), {"p": person["id"]}).mappings().first()
     out = {"salesperson_id": person["id"], "name": person["name"], "target": None,
            "daily_offer_target": int((daily or {}).get("offers") or 20), "daily_sold_target": int((daily or {}).get("sales") or 5)}
+    auto = R.customer_quarter_targets(db).get(str(person["id"]))          # added up from the Customer Master
+    out["target_auto"] = auto
+    if auto:
+        x = {"metric": "qty", "period": "quarter", "amount": auto["mt"]}
     if x:
         out["target"] = {"metric": x["metric"], "period": x["period"], "amount": float(x["amount"]),
                          "metric_label": TARGET_METRICS[x["metric"]], "period_label": TARGET_PERIODS[x["period"]],

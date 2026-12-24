@@ -11,10 +11,10 @@ export const HUBS = {
     ],
   },
   money: {
-    href: '/money', label: 'Money', blurb: 'Invoices, payments and reconciliation',
+    href: '/money', label: 'Money', blurb: 'Invoices, receipts and reconciliation',
     tabs: [
       { href: '/invoices', label: 'Invoices', key: 'invoices', vis: 'invoices' },
-      { href: '/payments', label: 'Payments', key: 'payments', vis: 'payments' },
+      { href: '/payments', label: 'Receipts', key: 'payments', vis: 'payments' },
       { href: '/reconciliation', label: 'Reconciliation', key: 'reconciliation', vis: 'reconciliation' },
       { href: '/credit-limit', label: 'Credit limits', key: 'credit-limit', vis: 'credit-limit' },
     ],

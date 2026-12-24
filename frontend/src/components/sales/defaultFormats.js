@@ -16,7 +16,6 @@ export const COLUMN_LABELS = {
 };
 
 const REVERT = 'Please revert with your interest/order within the validity of our offer.';
-const SIGN = '\n\n{{SIGNATURE}}';
 
 export const BUILTIN_FORMATS = [
   {
@@ -39,13 +38,14 @@ Quantity : {{ITEM_QTY_FULL}}
 {{IF:MULTI}}-----------------------------------------------------------------------------------------------------------------------------------
 {{/IF}}{{/EACH_ITEM}}
 Delivery : {{DELIVERY}}
+Delivered to : {{LOCATION_TO}}
 
 Quantity : To be discussed / As Per Mutual understanding
 Payment Terms : {{PAYMENT_TERMS}}
 {{NOTES}}
 *Note : During the free storage period, 0.5% operational/evaporation loss will be to your A/c. If the material is lifted after the completion of the free storage period 60 Days then entire losses/shortages will be to your A/c. Additional storage charges @Rs.1000/- per Mt/Per month will be charged after the completion of the free storage period.
 
-${REVERT}${SIGN}`,
+${REVERT}`,
   },
   {
     key: 'delivered', name: 'Delivered', kind: 'offer', sort: 2, builtin: true, active: true,
@@ -72,7 +72,7 @@ Payment Terms : {{PAYMENT_TERMS}}
 
 ${REVERT}
 
-Remarks : D.O. will be issued only after receipt of the scan copy of your formal PO. In your PO all the above terms & conditions should be mentioned.${SIGN}`,
+Remarks : D.O. will be issued only after receipt of the scan copy of your formal PO. In your PO all the above terms & conditions should be mentioned.`,
   },
   {
     key: 'exworks', name: 'Ex Works', kind: 'offer', sort: 3, builtin: true, active: true,
@@ -134,7 +134,7 @@ NOTE:
    • We won’t be able to reserve the material until and unless we receive formal PO copy.
    • [b]Kindly raise PO in favour of CHEMNINE LLP  & CO, Mumbai address[/b]
    • Rs 2000/day detention charges will be levied if the tanker is not unloaded within 24 hours from the time it reaches your plant.
-   • Delivery : [u]subject to availability of tankers on time[/u]${SIGN}`,
+   • Delivery : [u]subject to availability of tankers on time[/u]`,
   },
   {
     key: 'direct', name: 'Direct', kind: 'offer', sort: 5, builtin: true, active: true,
@@ -160,24 +160,7 @@ Our Service charges will be Rs.{{INPUT:Service charges (Rs per kg)=2.50}} per kg
 Note: On direct import all the losses to your A/c [All losses means – receipted loss, handling and operational loss during storage].
 Demurrage (If any) will be to our A/c.
 
-Please revert with your interest/order within the validity of the offer.${SIGN}`,
-  },
-  {
-    key: 'withdraw', name: 'Offer withdrawn', kind: 'withdraw', sort: 90, builtin: true, active: true,
-    hint: 'Sent when an offer is withdrawn',
-    subject: '{{CUSTOMER_CODE}} : OFFER WITHDRAWN : {{PRODUCTS_UPPER}}',
-    columns: [], caption: '', delivery: '', payment: '',
-    body: `Dear {{CONTACT}},
-
-With reference to our offer sent {{OFFERED_AT}} for:
-
-{{EACH_ITEM}}• {{ITEM}} @Rs.{{ITEM_RATE}}/Kg*{{IF:ITEM_QTY}} · {{ITEM_QTY}}{{/IF}}
-{{/EACH_ITEM}}
-We hereby withdraw the said offer with immediate effect. Please treat it as cancelled; no order against it will be accepted.
-{{REASON}}
-We will revert with a fresh offer if required.
-
-Regrets for the inconvenience.${SIGN}`,
+Please revert with your interest/order within the validity of the offer.`,
   },
 ];
 
@@ -186,7 +169,8 @@ const FIELDS = ['name', 'kind', 'hint', 'subject', 'body', 'columns', 'delivery'
 
 /** Defaults + what the database holds (edits to a built-in, hidden flags, formats an admin added). */
 export function mergeFormats(rows = [], includeHidden = false) {
-  const byKey = Object.fromEntries((rows || []).map((r) => [r.key, r]));
+  rows = (rows || []).filter((r) => r.kind !== 'withdraw' && r.key !== 'withdraw');     // offers are not withdrawn any more
+  const byKey = Object.fromEntries(rows.map((r) => [r.key, r]));
   const out = BUILTIN_FORMATS.map((d) => {
     const r = byKey[d.key];
     if (!r) return { ...d, overridden: false };

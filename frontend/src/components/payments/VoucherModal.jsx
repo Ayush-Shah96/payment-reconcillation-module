@@ -95,7 +95,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
     const items = Object.entries(picks).map(([invoiceNumber, amount]) => ({ invoiceNumber, amount: Number(amount) }));
     try {
       await onSave(items, method, false);
-      setStatus(items.length ? 'Invoice mapping saved. You can now email this payment to Accounts from the Payments list.' : 'Invoice mapping cleared.');
+      setStatus(items.length ? 'Invoice mapping saved. You can now email this payment to Accounts from the Receipts list.' : 'Invoice mapping cleared.');
     } catch (err) { setError(err?.message || 'Could not save invoice mapping.'); }
     finally { setSaving(false); }
   }
@@ -157,7 +157,7 @@ export default function VoucherModal({ row, method: initialMethod, onClose, onSa
           {status && <div role="status" className="text-[10px] font-semibold text-blue-700">{status}</div>}
           {error && <div role="alert" className="forecast-inline-error">{error}</div>}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-            <p className="max-w-xl text-[10px] text-slate-500">After saving, this payment can be emailed to Accounts straight away from the Payments list; you do not need to finish the other UTRs first.</p>
+            <p className="max-w-xl text-[10px] text-slate-500">After saving, this payment can be emailed to Accounts straight away from the Receipts list; you do not need to finish the other UTRs first.</p>
             <div className="flex gap-2">
               <button type="button" onClick={onClose} className="forecast-control">Close</button>
               <button type="button" disabled={invoices === null || saving || suggesting || !!problem} onClick={save} className={dark}>{saving ? 'Saving…' : 'Save invoice mapping'}</button>

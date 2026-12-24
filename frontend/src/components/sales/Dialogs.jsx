@@ -7,8 +7,8 @@ import { PLACES, shortName, lineValue } from './util';
 
 export const DEFAULT_TEMPLATE = {
   subject: 'Offer: {product} – Chem Nine',
-  body: 'Dear {contact},\n\nGreetings from Chem Nine. We are pleased to offer:\n\nProduct: {product}\nQuantity: {qty} MT\nRate: Rs {rate} per kg\nPayment: {payment}\nDelivery from: {deliver}\nFreight: {freight}\nValidity: {valid}\n{notes}\nPlease confirm at the earliest.\n\n{signature}',
-  signature: 'Regards,\n{name}\nSales, Chem Nine\nMobile: (add your number)',
+  body: 'Dear {contact},\n\nGreetings from Chem Nine. We are pleased to offer:\n\nProduct: {product}\nQuantity: {qty} MT\nRate: Rs {rate} per kg\nPayment: {payment}\nDelivery from: {deliver}\nFreight: {freight}\nValidity: {valid}\n{notes}\nPlease confirm at the earliest.',
+  signature: '',
   cc: '',
 };
 
@@ -84,11 +84,10 @@ export function TemplateDialog({ template, onSaved, onClose, onError }) {
   }
   return (
     <Modal title="My offer template" onClose={onClose} width="max-w-2xl">
-      <p className="mb-3 text-sm text-[#77839a]">These words are filled in for you: <b>{'{customer} {contact} {product} {qty} {rate} {payment} {deliver} {freight} {valid} {notes} {name} {date} {signature}'}</b></p>
+      <p className="mb-3 text-sm text-[#77839a]">These words are filled in for you: <b>{'{customer} {contact} {product} {qty} {rate} {payment} {deliver} {freight} {valid} {notes} {name} {date}'}</b></p>
       <label className={labelCls}>Email subject<input className={inputCls} value={t.subject} onChange={(e) => setT({ ...t, subject: e.target.value })} /></label>
       <label className={labelCls}>Always CC (your team, comma separated)<input className={inputCls} value={t.cc} onChange={(e) => setT({ ...t, cc: e.target.value })} /></label>
       <label className={labelCls}>Message<textarea rows={9} className={inputCls} value={t.body} onChange={(e) => setT({ ...t, body: e.target.value })} /></label>
-      <label className={labelCls}>Signature<textarea rows={4} className={inputCls} value={t.signature} onChange={(e) => setT({ ...t, signature: e.target.value })} /></label>
       <div className="flex flex-wrap justify-end gap-2">
         <button className={btnGhost} onClick={() => setT({ ...DEFAULT_TEMPLATE })}>Reset to default</button>
         <button className={btnGhost} onClick={onClose}>Close</button>
@@ -121,7 +120,6 @@ export function DetailsDialog({ customer, onSaved, onClose, onError }) {
           <datalist id="sales-places">{PLACES.map((p) => <option key={p} value={p} />)}</datalist>
         </label>
       </div>
-      <label className={labelCls}>Signature for this customer (empty = your normal one)<textarea rows={4} className={inputCls} value={d.signature} onChange={(e) => setD({ ...d, signature: e.target.value })} /></label>
       <div className="flex justify-end gap-2">
         <button className={btnGhost} onClick={onClose}>Close</button>
         <button className={btnPrimary} disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save to customer'}</button>

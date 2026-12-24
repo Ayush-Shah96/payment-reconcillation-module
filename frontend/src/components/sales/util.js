@@ -1,3 +1,4 @@
+import { money, saleValue } from '@/lib/money';
 /* Formatting and naming rules for the Sales screens. Business rules live on the server; these only display. */
 
 export const PLACES = ['Kandla', 'Hazira', 'Mumbai', 'JNPT', 'Local'];
@@ -35,7 +36,7 @@ export function daysAgoText(days) {
 }
 
 export function crore(value) {
-  return `₹ ${Number(value || 0).toFixed(2)} Cr`;
+  return saleValue(value);
 }
 
 export function time12(hm) {
@@ -92,6 +93,8 @@ export function payFrom(text) {
   if (al) return `${al[1].toUpperCase() === 'A' ? 'Advance' : 'LC'} - ${al[2]} days`;
   const c = v.match(/^c\s*[-–]?\s*(\d{1,3})?$/i);            // C-30 -> Credit - 30 days (loan type)
   if (c) return c[1] ? `Credit - ${c[1]} days` : 'Credit';
+  const h = v.match(/^(h|bd)\s*[-–]?\s*(\d{1,3})?$/i);       // H-60 -> Hundi - 60 days, BD-90 -> Bill Discount - 90 days
+  if (h) { const word = h[1].toLowerCase() === 'h' ? 'Hundi' : 'Bill Discount'; return h[2] ? `${word} - ${h[2]} days` : word; }
   const i = v.match(/^immediate\s*[-–]\s*(\d{1,3})$/i);       // Immediate-3 -> Immediate - 3 days
   if (i) return `Immediate - ${i[1]} days`;
   return v;
@@ -113,4 +116,27 @@ export function isPhone() {
 export function todayIsoLocal() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/* Whole rupees in Indian grouping; a dash when there is no figure. */
+export function rupees(v) {
+  return money(v);
+}
+
+/* The customer's credit terms from Master Data, written the way the payment buttons read them: "90 Days" -> C-90, "90 Days PDC" -> PDC-90. */
+export function payFromTerms(terms) {
+  const t = String(terms || '').trim();
+  if (!t) return '';
+  if (/^adv(ance)?$/i.test(t)) return 'A';
+  const lc = t.match(/^l\.?\s?c\.?\s*(\d{1,3})\s*days?$/i);
+  if (lc) return `L-${lc[1]}`;
+  const d = t.match(/^(\d{1,3})\s*days?\s*(pdc)?$/i);
+  return d ? `${d[2] ? 'PDC' : 'C'}-${d[1]}` : t;
+}
+export const creditDays = (customer) => (String(customer?.master_terms || customer?.payment_terms || '').match(/(\d{1,3})\s*days?/i)?.[1]
+  || String(customer?.master_terms || customer?.payment_terms || '').match(/^c\s*-?\s*(\d{1,3})$/i)?.[1] || '');
+
+/* The chemicals offered or sold to a customer on one day, one entry each (worked out on the server). */
+export function offeredItems(entry) {
+  return entry?.offered_items || entry?.quote?.items || [];
 }

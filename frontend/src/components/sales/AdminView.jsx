@@ -1,12 +1,14 @@
 'use client';
+import { fromCrore, saleUnit, saleNumber, saleValue } from '@/lib/money';
 import { useTabAccess, NO_VIEW } from '@/lib/useTabAccess';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { salesApi } from './api';
 import { Modal, inputCls, labelCls, btnPrimary, btnGhost, DetailsDialog } from './Dialogs';
 import { LineChart } from './Scorecard';
-import { shortDate, crore, PLACES, daysAgoText, lineValue } from './util';
+import { shortDate, crore, PLACES, daysAgoText, lineValue, offeredItems } from './util';
 import FormatsAdmin from './FormatsAdmin';
 import Meetings from './Meetings';
+import { FLAGS, FlagButton, nextLevel } from '@/components/PriorityFlag';
 import { ActiveFilters, ColumnHeader, useColumnTable } from '@/components/table/ColumnFilters';
 
 const TABS = [['offered', 'Offered'], ['overdue', 'Overdue offers'], ['people', 'Salespeople'], ['targets', 'Targets'], ['customers', 'Customers'], ['meetings', 'Meetings'], ['formats', 'Offer formats']];
@@ -50,10 +52,10 @@ function flatten(rows) {
     const base = { id: r.id, date: r.entry_date, sp: r.sp, spId: r.salesperson_id, customer: r.customer, note: r.note || '' };
     if (r.lines.length) r.lines.forEach((l, i) => out.push({ ...base, key: `${r.id}-${i}`, status: 'Sold', product: l.product || '', qty: l.qty == null ? null : Number(l.qty), rate: l.rate == null ? null : Number(l.rate),
       value: lineValue(l.qty, l.rate), deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: [r.note, l.notes].filter(Boolean).join(' · ') }));
-    else {
-      const q = (r.quote?.items || [])[0] || {};
-      out.push({ ...base, key: `${r.id}-q`, status: 'Offered', product: q.product || '', qty: q.qty ? Number(q.qty) : null, rate: q.rate ? Number(q.rate) : null, value: 0, deliver: '', pay: '', freight: '', notes: r.note || '' });
-    }
+    // Each chemical offered and not sold is its own row.
+    const open = offeredItems(r).map((q, i) => ({ q, i })).filter(({ q }) => !q.sold);
+    const rest = open.length || r.lines.length ? open : [{ q: {}, i: 0 }];
+    rest.forEach(({ q, i }) => out.push({ ...base, key: `${r.id}-q${i}`, status: 'Offered', product: q.product || '', qty: q.qty ? Number(q.qty) : null, rate: q.rate ? Number(q.rate) : null, value: 0, deliver: '', pay: '', freight: '', notes: r.note || '' }));
   }
   return out;
 }
@@ -66,7 +68,7 @@ const OFFER_COLS = [
   { key: 'product', label: 'Product', type: 'text', value: (r) => r.product },
   { key: 'qty', label: 'Qty (MT)', type: 'number', value: (r) => r.qty },
   { key: 'rate', label: 'Rate (₹/kg)', type: 'number', value: (r) => r.rate },
-  { key: 'value', label: 'Value (₹ Cr)', type: 'number', value: (r) => (r.status === 'Sold' ? r.value : null) },
+  { key: 'value', get label() { return `Value (${saleUnit()})`; }, type: 'number', value: (r) => (r.status === 'Sold' ? Math.round(fromCrore(r.value) * 100) / 100 : null) },
   { key: 'deliver', label: 'Deliver from', type: 'text', value: (r) => r.deliver },
   { key: 'pay', label: 'Payment', type: 'text', value: (r) => r.pay },
   { key: 'freight', label: 'Freight', type: 'text', value: (r) => FREIGHT(r.freight) },
@@ -76,7 +78,7 @@ const OFFER_COLS = [
 const PAGE = 500;
 // Logins left off the Offers screen's salesperson list, table and "No offers yet" card.
 const NOT_ON_BOARD = ['dilip rajiwale', 'rajesh dholakia'];
-const offerCount = (rs) => new Set(rs.map((r) => r.id)).size;
+const offerCount = (rs) => new Set(rs.map((r) => `${r.id}|${String(r.product || '').trim().toLowerCase()}`)).size;    // one offer per chemical
 // Monday to Saturday, the same working days the server uses for "a day" averages.
 function workingDays(a, b) {
   let n = 0;
@@ -189,7 +191,7 @@ function AdminOffered({ data, tick, onError }) {
     { key: 'opd', label: 'Offers a day', type: 'number', value: (r) => r.offered_per_day },
     { key: 'spd', label: 'Sold a day', type: 'number', value: (r) => r.sold_per_day },
     { key: 'mt', label: 'Volume (MT)', type: 'number', value: (r) => r.mt, show: (r) => n2(r.mt, 1) },
-    { key: 'value', label: 'Value (₹ Cr)', type: 'number', value: (r) => r.value, show: (r) => n2(r.value) },
+    { key: 'value', get label() { return `Value (${saleUnit()})`; }, type: 'number', value: (r) => fromCrore(r.value), show: (r) => saleNumber(r.value) },
   ];
   // "Sold only" drops the offers that were not sold, so the offered figures would only repeat the sold ones.
   const bpCols = mode === 'all' ? bpAll : bpAll.filter((c) => !['offered', 'pct', 'opd'].includes(c.key));
@@ -202,7 +204,7 @@ function AdminOffered({ data, tick, onError }) {
     return (
       <tr className={`${cls} text-center font-semibold text-white`}>
         <td colSpan={width} className="px-3 py-1.5">{label}: {mode === 'all' ? `${offerCount(rs)} offered, ` : ''}{offerCount(sold)} sold</td>
-        {shownCols.slice(width).map((c) => <td key={c.key} className="px-3 py-1.5">{c.key === 'qty' ? `${n2(sold.reduce((s, r) => s + (r.qty || 0), 0), 1)} MT` : c.key === 'value' ? `₹${n2(sold.reduce((s, r) => s + r.value, 0))} Cr` : ''}</td>)}
+        {shownCols.slice(width).map((c) => <td key={c.key} className="px-3 py-1.5">{c.key === 'qty' ? `${n2(sold.reduce((s, r) => s + (r.qty || 0), 0), 1)} MT` : c.key === 'value' ? saleValue(sold.reduce((s, r) => s + r.value, 0)) : ''}</td>)}
       </tr>
     );
   };
@@ -217,7 +219,7 @@ function AdminOffered({ data, tick, onError }) {
       case 'status': return <td key={k} className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${r.status === 'Sold' ? 'bg-[#e8f6ee] text-[#1f8a5b]' : 'bg-[#f0f2f6] text-[#77839a]'}`}>{r.status}</span></td>;
       case 'qty': return <td key={k} className={`px-3 py-2 text-right tabular-nums ${dim}`}>{r.qty == null ? '–' : n2(r.qty, 1)}</td>;
       case 'rate': return <td key={k} className={`px-3 py-2 text-right tabular-nums ${dim}`}>{r.rate == null ? '–' : n2(r.rate)}</td>;
-      case 'value': return <td key={k} className="px-3 py-2 text-right tabular-nums">{r.status === 'Sold' && r.qty && r.rate ? n2(r.value) : '–'}</td>;
+      case 'value': return <td key={k} className="px-3 py-2 text-right tabular-nums">{r.status === 'Sold' && r.qty && r.rate ? saleNumber(r.value) : '–'}</td>;
       case 'freight': return <td key={k} className="px-3 py-2">{FREIGHT(r.freight)}</td>;
       case 'notes': return <td key={k} className="max-w-[240px] px-3 py-2 text-[13px]">{r.notes || <span className="text-[#9aa5b5]">–</span>}</td>;
       default: return <td key={k} className={`px-3 py-2 ${dim}`}>{r[k]}</td>;
@@ -253,7 +255,7 @@ function AdminOffered({ data, tick, onError }) {
 
       <div className="flex flex-wrap gap-3">
         <Stat label="Offered" value={totals.offered} /><Stat label="Products sold" value={totals.lines} />
-        <Stat label="Volume sold" value={`${n2(totals.mt, 1)} MT`} /><Stat label="Value sold" value={`₹${n2(totals.value)} Cr`} />
+        <Stat label="Volume sold" value={`${n2(totals.mt, 1)} MT`} /><Stat label="Value sold" value={saleValue(totals.value)} />
         {mode === 'all' && <Stat label="Sold %" value={totals.offered ? `${Math.round((100 * totals.sold) / totals.offered)}%` : '–'} />}
         {days > 1 && mode === 'all' && <><Stat label="Offers a day" value={n2(totals.offered / days, 1)} /><Stat label="Sold a day" value={n2(totals.sold / days, 1)} /></>}
         {from === to && <Stat label="No offers yet" value={quiet.length ? quiet.map((p) => p.name).join(', ') : 'Everyone has'} small />}
@@ -365,7 +367,7 @@ function AdminTargets({ data, tick, onError, notify }) {
     const d = draft(r); setBusy(r.salesperson_id);
     try {
       const body = { dailyOfferTarget: Number(d.dailyOfferTarget), dailySoldTarget: Number(d.dailySoldTarget) };
-      if (d.amount !== '') Object.assign(body, { metric: d.metric, period: d.period, amount: Number(d.amount) });
+      if (!r.target_auto && d.amount !== '') Object.assign(body, { metric: d.metric, period: d.period, amount: Number(d.amount) });
       await salesApi(`/targets/${r.salesperson_id}`, { method: 'PUT', body });
       setEdit((e) => { const { [r.salesperson_id]: _x, ...rest } = e; return rest; });
       notify(`Target saved for ${r.name}`); setInfo(await salesApi('/targets'));
@@ -384,7 +386,7 @@ function AdminTargets({ data, tick, onError, notify }) {
       <div>
         <h2 className="text-xl font-extrabold text-[#1b2943]">Targets</h2>
         <p className="mt-1 text-sm text-[#77839a]">
-          {canEdit ? 'Set each salesperson’s daily order target and sold target, plus optional quantity/value goals over a day, week or month. Defaults are 20 orders and 5 sold. ' : 'Only the super admin can change targets. '}
+          {canEdit ? 'Set each salesperson’s daily order target and sold target, plus optional quantity/value goals over a day, week or month. Defaults are 20 orders and 5 sold. Where customers have a quarterly MT target in Master Data, the salesperson’s target is their total for the quarter. ' : 'Only the super admin can change targets. '}
           Daily targets drive the Offers scorecard; quantity/value goals remain an additional performance measure.
         </p>
       </div>
@@ -401,13 +403,13 @@ function AdminTargets({ data, tick, onError, notify }) {
                   <td className="px-3 py-2 font-medium">{r.name}</td>
                   <td className="px-3 py-2">{canEdit ? <input className={`${inputCls} w-20`} type="number" min="0" value={d.dailyOfferTarget} onChange={e=>set(r,{dailyOfferTarget:e.target.value})} aria-label={`Daily order target for ${r.name}`}/> : r.daily_offer_target}</td>
                   <td className="px-3 py-2">{canEdit ? <input className={`${inputCls} w-20`} type="number" min="0" value={d.dailySoldTarget} onChange={e=>set(r,{dailySoldTarget:e.target.value})} aria-label={`Daily sold target for ${r.name}`}/> : r.daily_sold_target}</td>
-                  <td className="px-3 py-2">{canEdit
+                  <td className="px-3 py-2">{canEdit && !r.target_auto
                     ? <select className={inputCls} value={d.metric} onChange={(e) => set(r, { metric: e.target.value })} aria-label={`Measure for ${r.name}`}>{Object.entries(info.metrics).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
                     : (t ? t.metric_label : <span className="text-[#9aa5b5]">Automatic</span>)}</td>
-                  <td className="px-3 py-2">{canEdit
-                    ? <select className={inputCls} value={d.period} onChange={(e) => set(r, { period: e.target.value })} aria-label={`Period for ${r.name}`}>{Object.entries(info.periods).map(([k, l]) => <option key={k} value={k}>{k === 'day' ? 'Per day' : k === 'week' ? 'Per week' : 'Per month'}</option>)}</select>
+                  <td className="px-3 py-2">{canEdit && !r.target_auto
+                    ? <select className={inputCls} value={d.period} onChange={(e) => set(r, { period: e.target.value })} aria-label={`Period for ${r.name}`}>{Object.entries(info.periods).map(([k, l]) => <option key={k} value={k}>{k === 'day' ? 'Per day' : k === 'week' ? 'Per week' : k === 'month' ? 'Per month' : 'Per quarter'}</option>)}</select>
                     : (t ? t.period_label : '')}</td>
-                  <td className="px-3 py-2">{canEdit
+                  <td className="px-3 py-2">{canEdit && !r.target_auto
                     ? <span className="flex items-center gap-1"><input className={`${inputCls} w-28`} inputMode="decimal" value={d.amount} placeholder="e.g. 500" aria-label={`Target for ${r.name}`}
                       onChange={(e) => set(r, { amount: e.target.value.replace(/[^0-9.]/g, '') })} /><span className="text-xs text-[#77839a]">{unit}</span></span>
                     : (t ? `${t.amount} ${t.metric === 'qty' ? 'MT' : '₹ Cr'}` : '')}</td>
@@ -463,7 +465,7 @@ function AdminOverdue({ data, reload, onError, notify }) {
     { key: 'last', label: `Last ${mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}`, type: 'date', value: (c) => c[lastKey] || '' },
     { key: 'days', label: 'Days ago', type: 'number', value: (c) => c[daysKey] },
     { key: 'limit', label: 'Limit (days)', type: 'number', value: (c) => c[dueKey] },
-    { key: 'star', label: 'Star', type: 'text', value: (c) => (c.is_star ? 'Star' : 'No star') },
+    { key: 'star', label: 'Priority', type: 'text', value: (c) => FLAGS[c.priority || 1].name },
   ], [mode, lastKey, daysKey, dueKey]);
   const odTable = useColumnTable(rows, odCols, { sort: { key: 'days', dir: 'desc' } });
 
@@ -474,7 +476,8 @@ function AdminOverdue({ data, reload, onError, notify }) {
   }, [data.customers, overKey]);
 
   async function toggleStar(c) {
-    try { await salesApi(`/customers/${c.id}`, { method: 'PATCH', body: { is_star: !c.is_star } }); notify(c.is_star ? 'Star removed' : 'Star marked'); reload(); } catch (e) { onError(e.message); }
+    const level = nextLevel(c.priority);
+    try { await salesApi(`/customers/${c.id}/star`, { method: 'POST', body: { level } }); notify(`${c.name}: ${FLAGS[level].name} flag`); reload(); } catch (e) { onError(e.message); }
   }
 
   return (
@@ -500,7 +503,7 @@ function AdminOverdue({ data, reload, onError, notify }) {
                 <td className="px-3 py-2">{c[`last_${mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}`] ? shortDate(c[`last_${mode === 'meet' ? 'meeting' : mode === 'sale' ? 'sale' : 'offer'}`]) : 'Never'}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c[daysKey])}</td>
                 <td className="px-3 py-2 text-right">{c[dueKey]} days</td>
-                <td className="px-3 py-2 text-center"><button onClick={() => toggleStar(c)} aria-label="Toggle star" className="text-amber-500">{c.is_star ? '★' : '☆'}</button></td>
+                <td className="px-3 py-2 text-center"><FlagButton level={c.priority || 1} name={c.name} onClick={() => toggleStar(c)} /></td>
               </tr>
             ))}
             {!odTable.rows.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-[#77839a]">Nobody in this list.</td></tr>}
@@ -643,7 +646,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
   const cuCols = useMemo(() => [
     { key: 'name', label: 'Customer', type: 'text', value: (c) => c.name },
     { key: 'owner', label: 'Salesperson', type: 'text', value: (c) => c.owner },
-    { key: 'star', label: 'Star', type: 'text', value: (c) => (c.is_star ? 'Star' : 'No star') },
+    { key: 'star', label: 'Priority', type: 'text', value: (c) => FLAGS[c.priority || 1].name },
     { key: 'ignore', label: 'Ignore', type: 'text', value: (c) => (c.is_ignored ? 'Ignored' : 'Not ignored') },
     { key: 'email', label: 'Emails', type: 'text', value: (c) => c.email_to || '' },
   ], []);
@@ -654,7 +657,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
   }
 
   function downloadList() {
-    const head = ['Customer', 'Salesperson', 'Email', 'CC', 'Dear', 'Payment', 'Deliver from', 'Star', 'Ignore'];
+    const head = ['Customer', 'Salesperson', 'Email', 'CC', 'Dear', 'Payment', 'Deliver from', 'Star', 'Ignore'];   // Star = Red flag; same columns the import reads
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const body = data.customers.map((c) => [c.name, c.owner, c.email_to, c.email_cc, c.contact, c.pay, c.deliver, c.is_star ? 'Yes' : 'No', c.is_ignored ? 'Yes' : 'No'].map(esc).join(','));
     const blob = new Blob([[head.join(','), ...body].join('\r\n')], { type: 'text/csv' });
@@ -692,7 +695,7 @@ function AdminCustomers({ data, reload, onError, notify }) {
                     {data.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 </td>
-                <td className="px-3 py-2 text-center"><button className="text-amber-500" aria-label="Toggle star" onClick={() => patch(c, { is_star: !c.is_star }, c.is_star ? 'Star removed' : 'Star marked')}>{c.is_star ? '★' : '☆'}</button></td>
+                <td className="px-3 py-2 text-center"><FlagButton level={c.priority || 1} name={c.name} onClick={async () => { try { const level = nextLevel(c.priority); await salesApi(`/customers/${c.id}/star`, { method: 'POST', body: { level } }); notify(`${c.name}: ${FLAGS[level].name} flag`); reload(); } catch (e) { onError(e.message); } }} /></td>
                 <td className="px-3 py-2 text-center"><input type="checkbox" aria-label={`Ignore ${c.name}`} checked={!!c.is_ignored} onChange={(e) => patch(c, { is_ignored: e.target.checked }, e.target.checked ? 'Added to ignore list' : 'Removed from ignore list')} /></td>
                 <td className="max-w-[260px] truncate px-3 py-2 text-xs text-[#77839a]">{c.email_to || '—'}</td>
                 <td className="px-3 py-2"><button className="text-sm text-[#315bd6]" onClick={() => setEditing(c)}>Edit</button></td>
@@ -735,7 +738,7 @@ function AddCustomer({ people, onClose, onAdded, onError }) {
           <datalist id="sales-places-admin">{PLACES.map((p) => <option key={p} value={p} />)}</datalist>
         </label>
         <div className="flex items-center gap-4 pt-6 text-sm">
-          <label className="flex items-center gap-1"><input type="checkbox" checked={f.is_star} onChange={(e) => setF({ ...f, is_star: e.target.checked })} /> Star</label>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={f.is_star} onChange={(e) => setF({ ...f, is_star: e.target.checked })} /> Red flag (high priority)</label>
           <label className="flex items-center gap-1"><input type="checkbox" checked={f.is_ignored} onChange={(e) => setF({ ...f, is_ignored: e.target.checked })} /> Ignore</label>
         </div>
       </div>

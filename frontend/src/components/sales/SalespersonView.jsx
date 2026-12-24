@@ -10,14 +10,14 @@ import ProductInput from './ProductInput';
 import ReviewDay from './ReviewDay';
 import Meetings from './Meetings';
 import { Modal, DetailsDialog, InstructionsDialog, btnGhost, btnPrimary, inputCls } from './Dialogs';
-import { shortName, daysAgoText, shortDate } from './util';
+import { shortName, daysAgoText, shortDate, offeredItems, rupees, creditDays } from './util';
+import DuesDialog from './DuesDialog';
+import { FLAGS, Flag, FlagButton, PriorityHead, nextLevel } from '@/components/PriorityFlag';
 
 const FILTERS = [
   ['all', 'All'], ['overdue', 'Overdue'], ['no15', 'No offer 15+ days'], ['no30', 'No offer 30+ days'],
 ];
 
-const SORTS = [['time', 'Last offer'], ['stars', '★ Stars']];
-const STAR_LEVELS = { 3: 'Very important', 2: 'Less important', 1: 'Not important' };
 const UNASSIGNED_KEY = 'sales-show-unassigned';
 const VIEW_KEY = 'sales-list-view';
 const NO_COL_SORT = { key: null, dir: 'asc' };
@@ -29,35 +29,17 @@ function readView(key) {
   return {
     filter: FILTERS.some(([k]) => k === v.filter) ? v.filter : 'all',
     search: typeof v.search === 'string' ? v.search : '',
-    sortBy: SORTS.some(([k]) => k === v.sortBy) ? v.sortBy : 'time',
-    colSort: ['name', 'days_offer', 'status'].includes(v.colSort?.key) ? { key: v.colSort.key, dir: v.colSort.dir === 'desc' ? 'desc' : 'asc' } : NO_COL_SORT,
+    stars: [1, 2, 3].includes(v.stars) ? v.stars : 0,
+    colSort: ['name', 'priority', 'days_offer', 'status'].includes(v.colSort?.key) ? { key: v.colSort.key, dir: v.colSort.dir === 'desc' ? 'desc' : 'asc' } : NO_COL_SORT,
   };
 }
 
-/* One, two or three stars, three stacked as a pyramid; each level has its own shade. */
-const STAR_PATH = 'M0,-6 L1.76,-2.43 L5.71,-1.85 L2.85,0.93 L3.53,4.85 L0,3 L-3.53,4.85 L-2.85,0.93 L-5.71,-1.85 L-1.76,-2.43 Z';
-const STAR_ICONS = {
-  1: { color: '#fcc419', at: [[14, 12]] },
-  2: { color: '#fd8c00', at: [[7.5, 12], [20.5, 12]] },
-  3: { color: '#e8590c', at: [[14, 6.5], [7.5, 17], [20.5, 17]] },
-};
-
-function StarCluster({ level }) {
-  const { color, at } = STAR_ICONS[level];
-  return (
-    <svg width="32" height="27" viewBox="0 0 28 24" aria-hidden="true" fill={color} stroke={color} strokeWidth="1.2" strokeLinejoin="round">
-      {at.map(([x, y]) => <path key={`${x}-${y}`} d={STAR_PATH} transform={`translate(${x} ${y})`} />)}
-    </svg>
-  );
-}
-
-/* Never offered first, then the oldest offer, with the most recently offered last. "Stars" groups 3, 2, 1 and keeps that time order
-   inside each group. Ignored customers always go to the bottom. */
-function sortForVisit(list, byStars = false) {
+/* Never offered first, then the oldest offer, with the most recently offered last. Ignored customers always go to the bottom.
+   A sort picked in a column header is applied on top and keeps this order among equals. */
+function sortForVisit(list) {
   const age = (c) => (c.days_offer == null ? Infinity : c.days_offer);
   return [...list].sort((a, b) => {
     if (a.is_ignored !== b.is_ignored) return a.is_ignored ? 1 : -1;
-    if (byStars && a.priority !== b.priority) return b.priority - a.priority;
     if (age(a) !== age(b)) return age(a) > age(b) ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
@@ -72,21 +54,21 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [saved] = useState(() => readView(viewKey));
   const [filter, setFilter] = useState(saved.filter);
   const [search, setSearch] = useState(saved.search);
+  const [stars, setStars] = useState(saved.stars);        // 0 = every priority, else only that many stars
   const [productQ, setProductQ] = useState('');
   const [colSort, setColSort] = useState(saved.colSort);
-  const [sortBy, setSortBy] = useState(saved.sortBy);
   useEffect(() => {
-    try { localStorage.setItem(viewKey, JSON.stringify({ filter, search, sortBy, colSort })); } catch { /* the choice lasts for this visit */ }
-  }, [viewKey, filter, search, sortBy, colSort]);
+    try { localStorage.setItem(viewKey, JSON.stringify({ filter, stars, search, colSort })); } catch { /* the choice lasts for this visit */ }
+  }, [viewKey, filter, stars, search, colSort]);
   const [showUnassigned, setShowUnassigned] = useState(() => { try { return localStorage.getItem(UNASSIGNED_KEY) !== '0'; } catch { return true; } });
   const [editing, setEditing] = useState(null);           // customer id with the sold editor open
   const [drafts, setDrafts] = useState(() => data.draft || {});
   const [busyId, setBusyId] = useState('');
   const [mailFor, setMailFor] = useState(null);
+  const [duesFor, setDuesFor] = useState(null);        // what the customer owes, shown before the offer window
   const [detailsFor, setDetailsFor] = useState(null);
   const [showMyFormats, setShowMyFormats] = useState(false);
   const [showReview, setShowReview] = useState(false);
-  const [withdrawFor, setWithdrawFor] = useState(null);
   const [showMeeting, setShowMeeting] = useState(false);
   const formats = useMemo(() => mergeFormats(data.format_rows || []), [data.format_rows]);
   const [showTarget, setShowTarget] = useState(true); // initial target popup; Enter or Start work dismisses it
@@ -124,11 +106,11 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       const typing = ['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable;
       if (!typing && e.key === '/') { e.preventDefault(); searchRef.current?.focus(); }
       if (!typing && (e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undoRef.current?.(); }
-      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S') && !mailFor && !detailsFor) {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S') && !mailFor && !duesFor && !detailsFor) {
         e.preventDefault(); setShowReview(true);
       }
       // After searching, Tab moves through matching customers before entering that customer's actions.
-      if (e.target === searchRef.current && e.key === 'Tab' && !mailFor && !detailsFor && !editing) {
+      if (e.target === searchRef.current && e.key === 'Tab' && !mailFor && !duesFor && !detailsFor && !editing) {
         const list = sortedDisplayRef.current;
         if (list.length) {
           e.preventDefault();
@@ -141,7 +123,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       }
       if (e.key === 'Enter' && e.target.closest?.('[data-stars]')) return;   // Enter on a star only sets the star
       // ↑/↓ or Tab/Shift+Tab: navigate customer rows; when a customer is focused, Tab cycles Email→Sold→Edit
-      if (!typing && !mailFor && !detailsFor && !editing) {
+      if (!typing && !mailFor && !duesFor && !detailsFor && !editing) {
         const list = sortedDisplayRef.current;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           if (!list.length) return;
@@ -189,16 +171,16 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         if (e.key === 'Enter') {
           const active = document.activeElement?.id;
           if (active === `cust-${focusedCust}`) { e.preventDefault(); setCustomerLocked(true); document.getElementById(`email-btn-${focusedCust}`)?.focus(); }
-          else if (active === `email-btn-${focusedCust}`) { e.preventDefault(); setMailFor(focusedCust); }
+          else if (active === `email-btn-${focusedCust}`) { e.preventDefault(); setDuesFor(focusedCust); }
           else if (active === `sold-btn-${focusedCust}`) { e.preventDefault(); const c = list.find((x) => x.id === focusedCust); if (c) openSoldRef.current?.(c); }
           else if (active === `edit-btn-${focusedCust}`) { e.preventDefault(); setDetailsFor(focusedCust); }
-          else if (focusedCust) { e.preventDefault(); setMailFor(focusedCust); }
+          else if (focusedCust) { e.preventDefault(); setDuesFor(focusedCust); }
         }
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mailFor, detailsFor, editing, focusedCust]); // openSold read via inline call, stable because it only uses state setters
+  }, [mailFor, duesFor, detailsFor, editing, focusedCust]); // openSold read via inline call, stable because it only uses state setters
 
   const customers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -213,14 +195,22 @@ export default function SalespersonView({ data, reload, onError, notify }) {
     if (filter === 'overdue') list = list.filter((c) => c.overdue_offer && !c.offered_today);
     if (filter === 'no15') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 15));
     if (filter === 'no30') list = list.filter((c) => !c.is_ignored && (c.days_offer === null || c.days_offer >= 30));
+    if (stars) list = list.filter((c) => c.priority === stars);
     // An unassigned customer already offered today stays listed, so the row does not vanish from under the salesperson.
     if (!showUnassigned) list = list.filter((c) => !c.unassigned || offerOf[c.id]);
-    return sortForVisit(list, sortBy === 'stars');
-  }, [data.customers, data.products, search, filter, sortBy, showUnassigned, offerOf]);
+    return sortForVisit(list);
+  }, [data.customers, data.products, search, filter, stars, showUnassigned, offerOf]);
 
-  const offeredCount = data.customers.filter((c) => c.offered_today).length;
+  const starCounts = useMemo(() => {                    // customers behind each priority button
+    const shown = data.customers.filter((c) => showUnassigned || !c.unassigned || offerOf[c.id]);
+    return shown.reduce((n, c) => ({ ...n, [c.priority]: n[c.priority] + 1 }), { 0: shown.length, 1: 0, 2: 0, 3: 0 });
+  }, [data.customers, showUnassigned, offerOf]);
+
+  const myOffers = todayOffers.filter((o) => String(o.salesperson_id) === String(data.me.id));
+  // Each chemical offered to a customer is one offer: five chemicals to one customer are five.
+  const offeredCount = myOffers.reduce((t, o) => t + (o.offer_count || 1), 0);
   const confirmed = !!data.day_confirmed;
-  const soldCount = todayOffers.filter((o) => o.sold).length;
+  const soldCount = myOffers.reduce((t, o) => t + (o.sold_count || 0), 0);
   const todayValue = todayOffers.reduce((t, o) => t + (o.value_crore || 0), 0);
   const overdueCount = data.customers.filter((c) => c.overdue_offer && !c.offered_today).length;
 
@@ -272,14 +262,14 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   const [picked, setPicked] = useState({});
   const starSaves = useRef({});
   function cycleStars(c) {
-    const level = ((picked[c.id] ?? c.priority) % 3) + 1;
+    const level = nextLevel(picked[c.id] ?? c.priority);
     setPicked((p) => ({ ...p, [c.id]: level }));
     clearTimeout(starSaves.current[c.id]?.timer);
     const save = async () => {
       delete starSaves.current[c.id];
       try {
         await salesApi(`/customers/${c.id}/star`, { method: 'POST', body: { level } });
-        notify(`${shortName(c.name)}: ${STAR_LEVELS[level]}`);
+        notify(`${shortName(c.name)}: ${FLAGS[level].name} flag`);
         await reload();
       } catch (e) { onError(e.message); }
       if (!starSaves.current[c.id]) setPicked(({ [c.id]: _done, ...rest }) => rest);
@@ -321,6 +311,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   }
 
   const yPending = yday.rows.filter((r) => !r.sold && !r.sold_later && !isCrossed(r) && !offerOf[r.customer_id]?.sold);
+  const yPendingCount = yPending.reduce((t, r) => t + Math.max(1, offeredItems(r).filter((i) => !i.sold).length), 0);
+  const todayPanelCount = todayOffers.reduce((t, o) => t + (o.offer_count || 1), 0);
   const yRow = yEdit ? yday.rows.find((r) => r.customer_id === yEdit.id) : null;
 
   // Changes the entry on its own date, so yesterday's figures are corrected and today's stay as they are.
@@ -332,11 +324,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       notify(`Saved for ${shortDate(yday.date)}: ${shortName(row.customer)}`);
       await reload();
     } catch (e) { onError(e.message); } finally { setYBusy(''); }
-  }
-
-  function removePrevious(row) {
-    const what = row.sold ? 'the offer and the sold lines' : 'the offer';
-    if (window.confirm(`Remove ${what} for ${shortName(row.customer)} on ${shortDate(yday.date)}?`)) savePrevious(row, [], false);
   }
 
   function editOffer(customerId, name, entry, date = null) {
@@ -364,10 +351,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
   }
 
   const mailCustomer = mailFor ? data.customers.find((c) => c.id === mailFor) : null;
-  const withdrawCustomer = withdrawFor ? data.customers.find((c) => c.id === withdrawFor.id) : null;
-  // The offer being withdrawn: today's, or the one of the last offer day.
-  const withdrawEntry = !withdrawCustomer ? null : withdrawFor.date ? yday.rows.find((r) => r.customer_id === withdrawCustomer.id) : offerOf[withdrawCustomer.id];
-  const withdrawEvent = (withdrawEntry?.events || []).find((e) => String(e.id) === String(withdrawFor?.eventId)) || null;
+  const duesCustomer = duesFor ? data.customers.find((c) => c.id === duesFor) : null;
   const detailsCustomer = detailsFor ? data.customers.find((c) => c.id === detailsFor) : null;
 
   const sortedDisplayCustomers = (() => {
@@ -389,7 +373,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#e4e9f1] bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#e4e9f1] bg-white p-4" style={{ marginRight: rightPanelOpen ? '260px' : '20px' }}>
           <div>
             {confirmed && <div className="text-sm text-[#1f8a5b]">✓ Today's entry is saved</div>}
           </div>
@@ -418,34 +402,32 @@ export default function SalespersonView({ data, reload, onError, notify }) {
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/></svg>
             </button>}
           </div>
-          <div className="flex flex-wrap gap-1" role="group" aria-label="Filter">
-            {FILTERS.map(([k, l]) => (
-              <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-3 py-1.5 text-xs ${filter === k ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>
-            ))}
+          <div className="flex w-full flex-wrap items-end gap-x-5 gap-y-2.5 rounded-[14px] border border-[#e4e9f1] bg-white px-3 py-2.5">
+            <ToolGroup label="Show" name="Filter">
+              {FILTERS.map(([k, l]) => <Segment key={k} on={filter === k} onClick={() => setFilter(k)}>{l}</Segment>)}
+            </ToolGroup>
+            <button type="button" role="switch" aria-checked={showUnassigned} onClick={toggleUnassigned} className="ml-auto flex h-[34px] items-center gap-2 text-xs font-medium text-[#4c5a71]" title="Off: only your own customers">
+              <span className={`relative inline-block h-4 w-7 rounded-full transition-colors ${showUnassigned ? 'bg-[#315bd6]' : 'bg-[#c8d0de]'}`}>
+                <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${showUnassigned ? 'left-3.5' : 'left-0.5'}`} />
+              </span>
+              Show unassigned
+            </button>
           </div>
-          <div className="flex items-center gap-1" role="group" aria-label="Arrange by">
-            <span className="text-xs text-[#77839a]">Arrange by</span>
-            {SORTS.map(([k, l]) => {
-              const on = sortBy === k && !colSort.key;
-              return <button key={k} aria-pressed={on} onClick={() => { setSortBy(k); setColSort({ key: null, dir: 'asc' }); }} className={`rounded-full px-3 py-1.5 text-xs ${on ? 'bg-[#315bd6] text-white' : 'border border-[#e4e9f1] text-[#4c5a71]'}`}>{l}</button>;
-            })}
-          </div>
-          <button type="button" role="switch" aria-checked={showUnassigned} onClick={toggleUnassigned} className="flex items-center gap-1.5 text-xs text-[#4c5a71]" title="Off: only your own customers">
-            <span className={`relative inline-block h-4 w-7 rounded-full transition-colors ${showUnassigned ? 'bg-[#315bd6]' : 'bg-[#c8d0de]'}`}>
-              <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${showUnassigned ? 'left-3.5' : 'left-0.5'}`} />
-            </span>
-            Show unassigned
-          </button>
         <div className="overflow-x-auto rounded-[14px] border border-[#e4e9f1] bg-white w-full">
           <table className="w-full text-left text-sm">
             <thead className="bg-[#ECEBE7] text-[9px] font-extrabold uppercase tracking-[.06em] tracking-wide text-[#77839a]">
               <tr>
+                <th className="w-[92px] px-2 py-2 !text-left">
+                  <PriorityHead level={stars} onLevel={setStars} counts={starCounts} dir={colSort.key === 'priority' ? colSort.dir : null}
+                    onSort={(dir) => setColSort(dir ? { key: 'priority', dir } : NO_COL_SORT)} />
+                </th>
                 <th className="px-3 py-2 !text-left cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'name' ? { key: 'name', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'name', dir: 'asc' })}>
                   Customer {colSort.key === 'name' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
                 </th>
                 <th className="px-3 py-2 text-right cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'days_offer' ? { key: 'days_offer', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'days_offer', dir: 'asc' })}>
                   Last offer {colSort.key === 'days_offer' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
                 </th>
+                <th className="px-3 py-2 text-right" title="Credit limit (red) and exposure (purple), as on the Credit Limit tab">Credit</th>
                 <th className="px-3 py-2 text-center">Email</th>
                 <th className="px-3 py-2 text-center cursor-pointer select-none" onClick={() => setColSort(cs => cs.key === 'status' ? { key: 'status', dir: cs.dir === 'asc' ? 'desc' : 'asc' } : { key: 'status', dir: 'asc' })}>
                   Sold {colSort.key === 'status' ? (colSort.dir === 'asc' ? '↑' : '↓') : <span className="text-[#c0c8d8]">↕</span>}
@@ -464,9 +446,8 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     editing={editing === c.id} draftLines={drafts[c.id]?.lines}
                     onOffered={(on) => toggleOffered(c, on)}
                     onSold={() => openSold(c)}
-                    onEmail={() => { setFocusedCust(c.id); setMailFor(c.id); }}
+                    onEmail={() => { setFocusedCust(c.id); setDuesFor(c.id); }}
                     onDetails={() => setDetailsFor(c.id)}
-                    onWithdraw={(eventId) => setWithdrawFor({ id: c.id, eventId })}
                     level={picked[c.id] ?? c.priority} onStars={() => cycleStars(c)}
                     onDeal={(k) => setDeal(c, k)} formats={formats}
                     onEditorChange={(lines) => setDrafts((d) => ({ ...d, [c.id]: { lines } }))}
@@ -476,11 +457,11 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     savingEditor={busyId === c.id} />
                 );
               })}
-              {!customers.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-[#77839a]">No customers match.</td></tr>}
+              {!customers.length && <tr><td colSpan={7} className="px-4 py-10 text-center text-sm text-[#77839a]">No customers match.</td></tr>}
             </tbody>
           </table>
         </div>
-        <p className="text-xs text-[#77839a]">Row colour: blue = offered today, green = sold today, red = not active in the Customer Master, white = active. Stars (click to change): {[3, 2, 1].map((n) => <span key={n} className="mr-2 inline-flex items-center gap-0.5 align-middle"><StarCluster level={n} />{STAR_LEVELS[n].toLowerCase()}</span>)} Offer limit: {rules.offer_days} days (3-star {rules.offer_days_star}). Ctrl + Z undoes the last offer change.</p>
+        <p className="text-xs text-[#77839a]">Row colour: blue = offered today, green = sold today, red = not active in the Customer Master, white = active. Priority flag (click to change): {[3, 2, 1].map((n) => <span key={n} className="mr-2 inline-flex items-center gap-0.5 align-middle"><Flag level={n} size={12} />{FLAGS[n].hint.toLowerCase()}</span>)} Offer limit: {rules.offer_days} days (Red {rules.offer_days_star}). Ctrl + Z undoes the last offer change.</p>
 
         </div>
         {/* Collapsible right sidebar */}
@@ -495,7 +476,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
               </button>
             </div>
             <aside className="flex max-h-[45%] shrink-0 flex-col border-b border-[#e4e9f1]" aria-label="Offered today">
-              <PanelHead title="Offered today" count={todayOffers.length} tone="bg-[#315bd6]" />
+              <PanelHead title="Offered today" count={todayPanelCount} tone="bg-[#315bd6]" />
               {todayOffers.length ? (
                 <ul className="min-h-0 flex-1 overflow-auto px-2 pb-2">
                   {todayOffers.map((o) => {
@@ -503,15 +484,12 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     const key = `today:${o.customer_id}`;
                     const busy = busyId === o.customer_id;
                     return (
-                      <PanelRow key={o.id} name={o.customer} sold={o.sold} lines={o.sold ? o.lines : offeredItems(o)} open={openRow === key}
+                      <PanelRow key={o.id} name={o.customer} sold={o.sold} lines={offeredItems(o)} open={openRow === key}
                         onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(o.customer_id); }}>
                         {c && <PanelButton primary disabled={busy} onClick={() => openSold(c)} label={`${o.sold ? 'Edit sale' : 'Mark sold'} for ${o.customer} today`}>{o.sold ? 'Edit sale' : 'Mark sold'}</PanelButton>}
                         {c && !o.sold && <PanelButton disabled={busy} onClick={() => editOffer(c.id, o.customer, o)} label={`Edit today's offer to ${o.customer}`}>Edit</PanelButton>}
                         {c && o.sold && <PanelButton disabled={busy} label={`Not sold ${o.customer} today`}
                           onClick={() => { if (window.confirm(`Mark ${shortName(o.customer)} as not sold today?`)) saveEntry(c, []); }}>Not sold</PanelButton>}
-                        {c && <PanelButton danger disabled={busy} label={`Withdraw today's offer to ${o.customer}`}
-                          onClick={() => (o.sold ? toggleOffered(c, false) : o.events?.length ? setWithdrawFor({ id: c.id, eventId: null })
-                            : window.confirm(`Withdraw today's offer to ${shortName(o.customer)}?`) && toggleOffered(c, false))}>Withdraw</PanelButton>}
                       </PanelRow>
                     );
                   })}
@@ -519,7 +497,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
               ) : <p className="px-3 pb-3 text-[12px] text-[#77839a]">No offers yet today.</p>}
             </aside>
             <aside className="flex min-h-0 flex-1 flex-col" aria-label="Offered yesterday">
-              <PanelHead title={`Offered ${yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}`} count={yPending.length} tone="bg-[#e8a33d]" hint="Not sold yet" />
+              <PanelHead title={`Offered ${yday.date ? `on ${shortDate(yday.date)}` : 'yesterday'}`} count={yPendingCount} tone="bg-[#e8a33d]" hint="Not sold yet" />
               {yday.rows.length ? (
                 <ul className="min-h-0 flex-1 overflow-auto px-2 pb-20">
                   {yday.rows.map((r) => {
@@ -527,7 +505,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                     const busy = yBusy === r.customer_id;
                     const crossed = !r.sold && isCrossed(r);
                     return (
-                      <PanelRow key={r.customer_id} name={r.customer} sold={r.sold} lines={r.sold ? r.lines : offeredItems(r)} crossed={crossed} open={openRow === key}
+                      <PanelRow key={r.customer_id} name={r.customer} sold={r.sold} lines={offeredItems(r)} crossed={crossed} open={openRow === key}
                         soldSince={!r.sold && (r.sold_later || !!offerOf[r.customer_id]?.sold)}
                         onToggle={() => { const open = openRow !== key; setOpenRow(open ? key : ''); if (open) jumpTo(r.customer_id); }}>
                         <PanelButton primary disabled={busy} onClick={() => setYEdit({ id: r.customer_id, lines: r.sold ? r.lines.map(toEditable) : soldFromOffer(r) })}
@@ -536,8 +514,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
                         {r.sold && <PanelButton disabled={busy} label={`Not sold ${r.customer}`}
                           onClick={() => { if (window.confirm(`Mark ${shortName(r.customer)} as not sold on ${shortDate(yday.date)}?`)) savePrevious(r, []); }}>Not sold</PanelButton>}
                         {!r.sold && <PanelButton onClick={() => toggleCross(r)} label={`${crossed ? 'Bring back' : 'Cross out'} ${r.customer}`}>{crossed ? 'Bring back' : 'Cross out'}</PanelButton>}
-                        <PanelButton danger disabled={busy} label={`Withdraw offer ${r.customer}`}
-                          onClick={() => (r.sold || !r.events?.length || !data.customers.some((x) => x.id === r.customer_id) ? removePrevious(r) : setWithdrawFor({ id: r.customer_id, eventId: null, date: yday.date }))}>Withdraw</PanelButton>
                       </PanelRow>
                     );
                   })}
@@ -554,7 +530,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         onConfirmed={() => { setShowReview(false); notify('Today is saved. Thank you.'); reload(); }} />}
       {editCustomer && (
         <Modal title={`Sold · ${shortName(editCustomer.name)}`} onClose={() => setEditing(null)} width="max-w-[760px]">
-          <EntryEditor customerName={editCustomer.name} lines={drafts[editCustomer.id]?.lines || [emptyLine()]} note="" products={data.products} busy={busyId === editCustomer.id}
+          <EntryEditor creditDays={creditDays(editCustomer)} customerName={editCustomer.name} lines={drafts[editCustomer.id]?.lines || [emptyLine()]} note="" products={data.products} busy={busyId === editCustomer.id}
             onChange={({ lines }) => setDrafts((d) => ({ ...d, [editCustomer.id]: { lines } }))}
             onSave={() => saveEntry(editCustomer, drafts[editCustomer.id]?.lines || [emptyLine()])}
             onCancel={() => cancelEditor(editCustomer)} />
@@ -562,7 +538,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       )}
       {yRow && (
         <Modal title={`Sold on ${shortDate(yday.date)} · ${shortName(yRow.customer)}`} onClose={() => setYEdit(null)} width="max-w-[760px]">
-          <EntryEditor customerName={yRow.customer} lines={yEdit.lines} note="" products={data.products} busy={yBusy === yRow.customer_id}
+          <EntryEditor creditDays={creditDays(data.customers.find((c) => c.id === yRow.customer_id))} customerName={yRow.customer} lines={yEdit.lines} note="" products={data.products} busy={yBusy === yRow.customer_id}
             onChange={({ lines }) => setYEdit({ id: yRow.customer_id, lines })}
             onSave={() => savePrevious(yRow, yEdit.lines)}
             onCancel={() => setYEdit(null)} />
@@ -574,6 +550,10 @@ export default function SalespersonView({ data, reload, onError, notify }) {
             onSave={saveOffer} onCancel={() => setOfferEdit(null)} />
         </Modal>
       )}
+      {duesCustomer && (
+        <DuesDialog key={duesCustomer.id} customer={duesCustomer} onClose={() => setDuesFor(null)}
+          onContinue={() => { setDuesFor(null); setMailFor(duesCustomer.id); }} />
+      )}
       {mailCustomer && (
         <EmailOffer customer={mailCustomer} offer={offerOf[mailCustomer.id]} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
           onClose={() => setMailFor(null)} onError={onError}
@@ -581,11 +561,6 @@ export default function SalespersonView({ data, reload, onError, notify }) {
           onMarked={() => { setMailFor(null); notify(`Offered: ${shortName(mailCustomer.name)}`); reload(); }} />
       )}
       {showTarget && <MyBoard data={data} offeredCount={offeredCount} soldCount={soldCount} todayValue={todayValue} onClose={() => { setShowTarget(false); setTimeout(() => searchRef.current?.focus(), 50); }} />}
-      {withdrawCustomer && (
-        <EmailOffer withdraw customer={withdrawCustomer} eventId={withdrawEvent?.id ?? null} eventItems={withdrawEvent?.items || offeredItems(withdrawEntry)} offer={withdrawEntry} entryDate={withdrawFor.date || null} tpl={data.template} user={data.me} products={data.products} formats={formats} columns={COLUMN_LABELS}
-          onClose={() => setWithdrawFor(null)} onError={onError} onCustomerChanged={() => reload()}
-          onMarked={() => { setWithdrawFor(null); notify(`Offer withdrawn: ${shortName(withdrawCustomer.name)}`); reload(); }} />
-      )}
       {showMeeting && <Modal title="Meetings" onClose={() => setShowMeeting(false)} width="max-w-5xl"><Meetings data={data} onError={onError} notify={notify} reload={reload} /></Modal>}
       {detailsCustomer && (
         <DetailsDialog customer={detailsCustomer} onClose={() => setDetailsFor(null)} onError={onError}
@@ -593,6 +568,22 @@ export default function SalespersonView({ data, reload, onError, notify }) {
       )}
     </div>
     </div>
+  );
+}
+
+function ToolGroup({ label, name, children }) {
+  return (
+    <div role="group" aria-label={name}>
+      <div className="mb-1 text-[9.5px] font-bold uppercase tracking-widest text-[#8a96aa]">{label}</div>
+      <div className="flex flex-wrap gap-0.5 rounded-[10px] border border-[#e4e9f1] bg-[#f4f6fa] p-0.5">{children}</div>
+    </div>
+  );
+}
+
+function Segment({ on, children, ...rest }) {
+  return (
+    <button type="button" aria-pressed={on} {...rest}
+      className={`flex h-[28px] items-center whitespace-nowrap rounded-[8px] px-3 text-xs font-medium transition-colors ${on ? 'bg-[#315bd6] text-white shadow-sm' : 'text-[#4c5a71] hover:bg-white'}`}>{children}</button>
   );
 }
 
@@ -605,20 +596,31 @@ function PanelHead({ title, count, tone, hint }) {
   );
 }
 
-/* A customer in the Offers Panel: just the name until it is expanded, then the sale and its actions. */
+/* A customer in the Offers Panel: the name until it is expanded, then each chemical and the actions. Several chemicals to one
+   customer are several offers, so the name carries the number and each one has its own line. */
 function PanelRow({ name, sold, soldSince, crossed, lines, open, onToggle, children }) {
+  const items = (lines || []).filter((l) => l.product || l.qty || l.rate);
+  const many = items.length > 1;
+  const soldItems = items.filter((l) => l.sold).length;
   return (
-    <li className={`rounded-lg ${open ? 'my-1 border border-[#d9e2f5] bg-[#f6f9ff]' : 'border border-transparent hover:bg-[#f4f6fa]'}`}>
+    <li className={`rounded-lg ${open ? 'my-1 border border-[#d9e2f5] bg-[#f6f9ff]' : many ? 'my-0.5 border border-[#f3d48a] bg-[#fff8e6]' : 'border border-transparent hover:bg-[#f4f6fa]'}`}>
       <button type="button" aria-expanded={open} onClick={onToggle} title={name} className="flex w-full items-center gap-1.5 px-1.5 py-1.5 text-left">
         <svg className={`h-3 w-3 shrink-0 text-[#9aa5b5] transition-transform ${open ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" /></svg>
         <span className={`min-w-0 flex-1 text-[12px] leading-4 ${open ? 'font-semibold' : 'truncate'} ${crossed ? 'text-[#a0aabb] line-through' : 'text-[#1b2943]'}`}>{name}</span>
-        {sold && <span className="shrink-0 rounded-full bg-[#e3f5ec] px-1.5 text-[10px] font-semibold leading-4 text-[#1f8a5b]">Sold</span>}
+        {many && <span className="shrink-0 rounded-full bg-[#f59f00] px-1.5 text-[10px] font-bold leading-4 text-white">{items.length} offers</span>}
+        {sold && <span className="shrink-0 rounded-full bg-[#e3f5ec] px-1.5 text-[10px] font-semibold leading-4 text-[#1f8a5b]">{many && soldItems < items.length ? `${soldItems} sold` : 'Sold'}</span>}
         {soldSince && <span className="shrink-0 text-[10px] text-[#1f8a5b]">sold since</span>}
       </button>
       {open && (
-        <div className="px-2 pb-2 pl-6">
-          {(lines || []).filter((l) => l.product || l.qty || l.rate).map((l, i) => (
-            <div key={i} className="mb-1 text-[11px] leading-4 text-[#4c5a71]">{[l.product || 'Product not filled', l.qty ? `${l.qty} MT` : '', l.rate ? `₹${l.rate}/kg` : ''].filter(Boolean).join(' · ')}</div>
+        <div className="px-2 pb-2 pl-4">
+          {items.map((l, i) => (
+            <div key={i} className={`mb-1 rounded-md border-l-[3px] px-1.5 py-1 text-[11px] leading-4 text-[#4c5a71] ${l.sold ? 'border-[#1f8a5b] bg-[#e3f5ec]' : 'border-[#315bd6] bg-[#e8efff]'}`}>
+              <div className="flex items-center gap-1">
+                <b className="min-w-0 flex-1 text-[#1b2943]">{many ? `${i + 1}. ` : ''}{l.product || 'Product not filled'}</b>
+                <span className={`shrink-0 text-[9px] font-bold uppercase ${l.sold ? 'text-[#1f8a5b]' : 'text-[#315bd6]'}`}>{l.sold ? 'Sold' : 'Offered'}</span>
+              </div>
+              {(l.qty || l.rate) && <div>{[l.qty ? `${l.qty} MT` : '', l.rate ? `₹${l.rate}/kg` : ''].filter(Boolean).join(' · ')}</div>}
+            </div>
           ))}
           <div className="flex flex-wrap gap-1.5 pt-0.5">{children}</div>
         </div>
@@ -627,16 +629,9 @@ function PanelRow({ name, sold, soldSince, crossed, lines, open, onToggle, child
   );
 }
 
-function PanelButton({ primary, danger, label, children, ...rest }) {
-  const tone = primary ? 'bg-[#315bd6] text-white hover:bg-[#2748ad]' : danger ? 'ml-auto text-[#c0392b] hover:bg-[#fdecea]' : 'border border-[#d5d9e2] bg-white text-[#4c5a71] hover:bg-[#f1f2f5]';
+function PanelButton({ primary, label, children, ...rest }) {
+  const tone = primary ? 'bg-[#315bd6] text-white hover:bg-[#2748ad]' : 'border border-[#d5d9e2] bg-white text-[#4c5a71] hover:bg-[#f1f2f5]';
   return <button type="button" aria-label={label} className={`rounded-md px-2 py-1 text-[11px] font-semibold disabled:opacity-50 ${tone}`} {...rest}>{children}</button>;
-}
-
-/* What was offered: the newest offer email still standing, else what is kept with the entry. */
-function offeredItems(entry) {
-  const events = entry?.events || [];
-  const latest = events.length ? events[events.length - 1].items : null;
-  return (latest?.length ? latest : entry?.quote?.items) || [];
 }
 
 /* Mark sold starts from what was offered. A range or other text in quantity or rate is left for the salesperson to fill. */
@@ -683,27 +678,29 @@ function cleanLine(l) {
   return { product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '', pay: l.pay || '', freight: l.freight || '', notes: l.notes || '' };
 }
 
-function CustomerRow({ c, entry, busy, editing, draftLines, onOffered, onSold, onEmail, onDetails, onWithdraw, onDeal, level, onStars, formats, onEditorChange, onSave, onCancel, products, savingEditor, focused, onClick }) {
+function CustomerRow({ c, entry, busy, editing, draftLines, onOffered, onSold, onEmail, onDetails, onDeal, level, onStars, formats, onEditorChange, onSave, onCancel, products, savingEditor, focused, onClick }) {
   const sold = !!entry?.sold;
   return (
     <>
       <tr id={`cust-${c.id}`} tabIndex={-1} onClick={onClick} className={`align-middle cursor-pointer focus:outline-none ${focused ? 'ring-2 ring-inset ring-[#315bd6]' : ''} ${sold ? 'bg-[#dcf3e5]' : entry ? 'bg-[#dbe8ff]' : c.active === false ? 'bg-[#fdeaea]' : 'bg-white'}`}>
+        <td className="px-2 py-2 text-center">
+          <FlagButton level={level} name={c.name} onClick={onStars} data-stars />
+        </td>
         <td className="px-3 py-2">
           <div className="flex items-start gap-2.5">
-            <button type="button" data-stars onClick={(e) => { e.stopPropagation(); onStars(); }}
-              aria-label={`Priority of ${c.name}: ${STAR_LEVELS[level]}. Click to change`} title={`${STAR_LEVELS[level]} (click to change)`}
-              className="flex h-8 w-9 shrink-0 items-center justify-center rounded-md transition-transform hover:scale-110">
-              <StarCluster level={level} />
-            </button>
             <span className="sr-only">{sold ? 'Sold today' : entry ? 'Offered today' : 'Not offered today'}</span>
             <div className="min-w-0">
           <div className="font-medium text-[#1b2943] flex items-center gap-1.5">{c.name} {c.active === false && <span className="ml-1 rounded-full border border-[#d5d9e2] bg-[#f3f4f7] px-1.5 py-0.5 align-middle text-[10px] font-normal text-[#77839a]" title="Not active in the Customer Master">Not active</span>}
-              {(entry?.events || []).length > 1 && <span className="rounded-full bg-[#dbe7ff] px-1.5 py-0.5 text-[10px] font-semibold text-[#2563eb]" title="Offered more than once today">{entry.events.length} offers</span>}</div>
+              {(entry?.offer_count || 0) > 1 && <span className="shrink-0 whitespace-nowrap rounded-full bg-[#f59f00] px-1.5 py-0.5 text-[10px] font-bold text-white" title={offeredItems(entry).map((i) => i.product).filter(Boolean).join(', ')}>{entry.offer_count} offers</span>}</div>
           {(c.bought || []).length > 0 && <div className="text-[9px] italic leading-3 text-[#8a96aa]">{c.bought.slice(0, 3).join(' · ')}</div>}
             </div>
           </div>
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{daysAgoText(c.days_offer)}{c.last_offer && c.days_offer !== null && c.days_offer > 0 && <div className="text-xs text-[#9aa5b5]">{shortDate(c.last_offer)}</div>}</td>
+        <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-[12px] font-semibold leading-4">
+          <div className="text-[#c0392b]" title="Credit limit">{rupees(c.credit_limit)}</div>
+          <div className="text-[#7c3aed]" title="Expo (open outstanding)">{rupees(c.exposure)}</div>
+        </td>
         <td className="px-3 py-2 text-center">
           <button id={`email-btn-${c.id}`} className={`rounded-[9px] border px-2 py-1 text-sm ${!c.email_to ? 'opacity-60' : ''}`} onClick={onEmail} aria-label={`Email offer to ${c.name}`} title="Email offer (Enter)">✉</button>
           {entry && (
@@ -717,13 +714,9 @@ function CustomerRow({ c, entry, busy, editing, draftLines, onOffered, onSold, o
                 const what = (ev.items || []).map((i) => i.product).filter(Boolean).slice(0, 2).join(', ');
                 const fmt = formats.find((f) => f.key === ev.deal_type)?.name;
                 return (
-                  <div key={ev.id} className="flex max-w-[190px] items-center gap-1.5 text-[10.5px] leading-3 text-[#4c5a71]">
-                    <span className="truncate" title={ev.subject || ''}>{ev.sent_at}{fmt ? ` · ${fmt}` : ''}{what ? ` · ${what}` : ''}</span>
-                    <button disabled={busy} onClick={() => onWithdraw(ev.id)} className="shrink-0 text-[#c0392b] underline" aria-label={`Withdraw the ${ev.sent_at} offer to ${c.name}`}>Withdraw</button>
-                  </div>
+                  <div key={ev.id} className="max-w-[190px] truncate text-[10.5px] leading-3 text-[#4c5a71]" title={ev.subject || ''}>{ev.sent_at}{fmt ? ` · ${fmt}` : ''}{what ? ` · ${what}` : ''}</div>
                 );
               })}
-              {!(entry.events || []).length && !entry.sold && <button disabled={busy} onClick={() => onWithdraw(null)} className="text-[11px] text-[#c0392b] underline">Withdraw offer</button>}
             </div>
           )}
         </td>

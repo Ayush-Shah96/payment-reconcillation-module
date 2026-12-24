@@ -47,11 +47,11 @@ export function sortRows(rows, columns, sort) {
   const column = sort && columns.find(c => c.key === sort.key);
   if (!column) return rows;
   const dir = sort.dir === 'asc' ? 1 : -1;
-  const pick = row => { const v = column.value(row); return Array.isArray(v) ? v[0] : v; };
+  const pick = row => { const v = (column.sortValue || column.value)(row); return Array.isArray(v) ? v[0] : v; };
   return [...rows].sort((a, b) => {
     const x = pick(a), y = pick(b);
     if (isEmpty(x) || isEmpty(y)) return isEmpty(x) - isEmpty(y);          // blanks stay at the bottom either way
-    return dir * (column.type === 'number' ? Number(x) - Number(y) : collator.compare(String(x), String(y)));
+    return dir * (column.type === 'number' || column.sortValue ? Number(x) - Number(y) : collator.compare(String(x), String(y)));
   });
 }
 

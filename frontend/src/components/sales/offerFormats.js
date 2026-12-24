@@ -33,7 +33,7 @@ export const TOKEN_HELP = [
   ['{{SPECIFIC_GRAVITY}}', 'Density of the products (kg per litre)'], ['{{ANY_QTY}}', 'Has a value when any product has a quantity (use with IF)'], ['{{MULTI}}', 'Has a value when there is more than one product (use with IF, for the lines between products)'], ['{{ITEM_NOTE}}', 'Note on the product'],
   ['{{INPUT:Label=default}}', 'A box for the salesperson'],
   ['{{REASON}}', 'Withdrawal reason'], ['{{OFFERED_AT}}', 'When the offer was sent'],
-  ['{{SALESPERSON}}', 'Salesperson name'], ['{{DATE}}', 'Today'], ['{{SIGNATURE}}', 'Signature'],
+  ['{{SALESPERSON}}', 'Salesperson name'], ['{{DATE}}', 'Today'],
   ['[b]..[/b]', 'Bold'], ['[u]..[/u]', 'Underline'], ['[red]..[/red]', 'Red'], ['[hl]..[/hl]', 'Yellow highlight'],
 ];
 
@@ -155,9 +155,30 @@ export function withQuantityLine(format) {
   return { ...format, body: body.replace(/\{\{IF:ITEM_QTY\}\}(Quantity\s*:\s*\{\{ITEM_QTY_TBD\}\}\n?)\{\{\/IF\}\}/g, '$1') };
 }
 
+/* The BT order can name where the material is delivered to, also in a copy saved by an administrator. The line is left out
+   when nothing is typed. */
+export function withDeliveredTo(format) {
+  const body = String(format?.body || '');
+  if (format?.key !== 'bt' || /\{\{LOCATION_TO(_UPPER)?\}\}/.test(body)) return format;
+  const line = 'Delivered to : {{LOCATION_TO}}';
+  for (const re of [/^.*\{\{DELIVERY\}\}.*$/m, /^.*\{\{PAYMENT_TERMS\}\}.*$/m]) {
+    if (re.test(body)) return { ...format, body: body.replace(re, (m) => (re.source.includes('DELIVERY') ? `${m}\n${line}` : `${line}\n${m}`)) };
+  }
+  return { ...format, body: `${body}\n${line}` };
+}
+
+/* Outlook adds each person's signature, so an offer never carries its own sign-off: the signature token and a closing
+   "Regards" block (also one saved inside an edited format) are removed. */
+export function withoutSignoff(text) {
+  return String(text || '')
+    .replace(/\{\{SIGNATURE\}\}|\{signature\}/g, '')
+    .replace(/\n[ \t]*(?:\[\/?(?:b|u|red|hl)\])*(?:(?:warm|best|kind)\s+regards|thanks\s*(?:&|and)\s*regards|regards)\s*(?:\[\/?(?:b|u|red|hl)\])*[,.!]?[ \t]*(?=\n|$)[\s\S]*$/i, '')
+    .replace(/\s+$/, '');
+}
+
 export function renderFormat(saved, c) { // eslint-disable-line no-param-reassign
-  const format = withQuantityLine(withFreightLine(saved));
-  const { customer, items, form, user, signature, offeredAt, columns } = c;
+  const format = withDeliveredTo(withQuantityLine(withFreightLine(saved)));
+  const { customer, items, form, user, offeredAt, columns } = c;
   const list = items.length ? items : [{ product: '', qty: '', rate: '' }];
   const vPhrase = validityPhrase(c.validity, c.todayIso);
   c = { ...c, payText: c.payText || format.payment || '' };
@@ -195,7 +216,7 @@ export function renderFormat(saved, c) { // eslint-disable-line no-param-reassig
     OFFERED_AT: offeredAt || 'earlier today',
     SALESPERSON: user.name,
     DATE: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-    SIGNATURE: signature,
+    SIGNATURE: '',
   };
   const simple = (s, map) => String(s || '').replace(/\{\{\s*([A-Z_]+)\s*\}\}/g, (m, k) => (k in map ? map[k] : m));
   const inVal = (label, def) => (extra[label] !== undefined && extra[label] !== '' ? extra[label] : (def || ''));
@@ -246,7 +267,7 @@ export function renderFormat(saved, c) { // eslint-disable-line no-param-reassig
     return tidy(simple(inputs(t), global)).replace(/\n{3,}/g, '\n\n');
   };
   const subjectMarked = fill(format.subject, true);
-  return { subject: plain(subjectMarked).replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ').trim(), subjectMarked, body: fill(format.body) };
+  return { subject: plain(subjectMarked).replace(/\n+/g, ' ').replace(/\s{2,}/g, ' ').trim(), subjectMarked, body: fill(withoutSignoff(format.body)) };
 }
 
 export function blankFields(markedText) {

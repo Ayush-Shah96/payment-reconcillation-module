@@ -1,7 +1,7 @@
 /* Offer email: fills the salesperson's template, marks every typed value (shown bold italic),
    and produces the Outlook draft (.eml) or the phone links. Mirrors the C9 offer rules. */
 import { validityText, freightFrom, payFrom, lineValue } from './util';
-import { renderFormat, blankFields as fmtBlanks, markedToHtml, plain as fmtPlain } from './offerFormats';
+import { renderFormat, withoutSignoff, blankFields as fmtBlanks, markedToHtml, plain as fmtPlain } from './offerFormats';
 export { markedToHtml };
 
 export const OPEN = '\u0001';
@@ -31,7 +31,6 @@ export function buildEmail({ tpl, customer, form, user, validity, todayIso, prod
   const freight = freightFrom(form.freight);
   const payment = payFrom(form.pay);
   const v = validityText(validity, todayIso);
-  const signature = (customer.signature || tpl.signature || '').replace(/\{name\}/g, user.name);
 
   const map = {
     customer: customer.name,
@@ -47,9 +46,7 @@ export function buildEmail({ tpl, customer, form, user, validity, todayIso, prod
     notes: form.notes ? `\n${form.notes}\n` : '',
     name: user.name,
     date: new Date(`${todayIso}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-    signature,
   };
-  // The signature is filled in already; keep its text as is.
   const fill = (str) => {
     let s = String(str || '').replace(/Valid till:\s*\{valid\}/g, 'Validity: {valid}');
     if (many && /\{(product|qty|rate)\}/.test(s) && !/\{products\}/.test(s)) {
@@ -68,11 +65,11 @@ export function buildEmail({ tpl, customer, form, user, validity, todayIso, prod
     return s.replace(/\{(\w+)\}/g, (m, k) => (k in map ? map[k] : m)).replace(/\n{3,}/g, '\n\n');
   };
   let subjectMarked = fill(tpl.subject);
-  let bodyMarked = fill(tpl.body);
+  let bodyMarked = fill(withoutSignoff(tpl.body));
   if (form.format) {
     const out = renderFormat(form.format, {
       customer, items: list.filter((x) => x.product || x.qty || x.rate || x.tanker || x.location || x.from), form, user, columns: form.columns,
-      validity, todayIso, payText: payment || form.format.payment || '', signature, offeredAt: form.offeredAt,
+      validity, todayIso, payText: payment || form.format.payment || '', offeredAt: form.offeredAt,
     });
     subjectMarked = out.subjectMarked;
     bodyMarked = out.body;

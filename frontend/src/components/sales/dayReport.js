@@ -1,6 +1,7 @@
 /* "Review day": the day's updates as a table, and the draft email to the team lead. */
 import { buildEml, downloadEml, markedToHtml } from './email';
-import { shortName, fmtDate, lineValue, freightFrom } from './util';
+import { withoutSignoff } from './offerFormats';
+import { shortName, fmtDate, lineValue, freightFrom, offeredItems } from './util';
 
 export const COLUMNS = [
   { key: 'date', label: 'Date' },
@@ -17,7 +18,7 @@ export const COLUMNS = [
 
 export const DEFAULT_REPORT_TEMPLATE = {
   subject: 'Day report: {name} – {date}',
-  body: 'Dear {lead},\n\nPlease find my sales update for {date}.\n\nOffered: {offered}\nSold: {sold}\nTotal quantity sold: {mt} MT\nTotal value: Rs {value} Cr\n\n{table}\n\n{offers}\n\nRegards,\n{name}',
+  body: 'Dear {lead},\n\nPlease find my sales update for {date}.\n\nOffered: {offered}\nSold: {sold}\nTotal quantity sold: {mt} MT\nTotal value: Rs {value} Cr\n\n{table}\n\n{offers}',
 };
 
 const blank = (v) => v === null || v === undefined || v === '';
@@ -27,39 +28,38 @@ export const freightNum = (f) => { const n = Number(String(f ?? '').replace(/,/g
 /** Total price value of a sold line in ₹ crore: (₹/kg + base freight) x quantity. */
 export const lineTotal = (qty, rate, freight) => lineValue(qty, (Number(rate) || 0) + freightNum(freight));
 
-/* One row per sold line, then one per customer who was only offered. Sold boxes left empty are marked missing. */
+/* One row per sold line, then one per chemical that was offered and not sold. Sold boxes left empty are marked missing. */
 export function reportRows(offers) {
-  const ordered = [...offers.filter((o) => o.sold), ...offers.filter((o) => !o.sold)];
-  return ordered.flatMap((o) => {
-    const sourceLines = o.lines?.length ? o.lines : (!o.sold
-      ? (o.quote?.items || []).map((x) => ({ product: x.product || '', qty: x.qty ?? '', rate: x.rate ?? '', deliver: x.deliver || x.from || '', freight: x.freight || '' }))
-      : []);
-    return (sourceLines.length ? sourceLines : [null]).map((l, i) => {
-      const base = {
-        id: `${o.id}-${i}`, date: fmtDate(o.entry_date), customer: shortName(o.customer),
-        offerId: o.id, customerId: o.customer_id, lineIndex: i,
-        status: o.sold ? 'Sold' : 'Offered', missing: [],
-      };
-      if (!l) return { ...base, product: '', qty: '', rate: '', deliver: '', freight: '', total: '', value: '' };
-      const missing = ['product', 'qty', 'rate'].filter((k) => blank(l[k]));
-      return {
-        ...base,
-        product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || '',
-        freight: l.freight ?? '', freightShown: freightFrom(l.freight),
-        total: blank(l.rate) ? '' : String(Number(((Number(l.rate) || 0) + freightNum(l.freight)).toFixed(2))),
-        value: missing.includes('qty') || missing.includes('rate') ? '' : lineTotal(l.qty, l.rate, l.freight).toFixed(3),
-        missing,
-      };
-    });
+  const base = (o, key, status) => ({
+    id: `${o.id}-${key}`, date: fmtDate(o.entry_date), customer: shortName(o.customer),
+    offerId: o.id, customerId: o.customer_id, status, missing: [],
   });
+  const filled = (l) => ({
+    product: l.product || '', qty: l.qty ?? '', rate: l.rate ?? '', deliver: l.deliver || l.from || '',
+    freight: l.freight ?? '', freightShown: freightFrom(l.freight),
+    total: blank(l.rate) ? '' : String(Number(((Number(l.rate) || 0) + freightNum(l.freight)).toFixed(2))),
+  });
+  const sold = offers.flatMap((o) => (o.lines || []).map((l, i) => {
+    const missing = ['product', 'qty', 'rate'].filter((k) => blank(l[k]));
+    return {
+      ...base(o, `s${i}`, 'Sold'), ...filled(l), lineIndex: i, missing,
+      value: missing.includes('qty') || missing.includes('rate') ? '' : lineTotal(l.qty, l.rate, l.freight).toFixed(3),
+    };
+  }));
+  const offered = offers.flatMap((o) => {
+    const open = offeredItems(o).map((x, itemIndex) => ({ x, itemIndex })).filter(({ x }) => !x.sold);
+    if (!open.length) return o.sold ? [] : [{ ...base(o, 'o', 'Offered'), product: '', qty: '', rate: '', deliver: '', freight: '', total: '', value: '' }];
+    return open.map(({ x, itemIndex }) => ({ ...base(o, `o${itemIndex}`, 'Offered'), ...filled(x), itemIndex, value: blank(x.qty) || blank(x.rate) ? '' : lineTotal(x.qty, x.rate, x.freight).toFixed(3) }));
+  });
+  return [...sold, ...offered];
 }
 
+/* Each chemical offered to a customer counts as one offer. */
 export function reportTotals(offers) {
-  const sold = offers.filter((o) => o.sold);
-  const lines = sold.flatMap((o) => o.lines);
+  const lines = offers.filter((o) => o.sold).flatMap((o) => o.lines);
   return {
-    offered: offers.length,
-    sold: sold.length,
+    offered: offers.reduce((t, o) => t + (o.offer_count || 1), 0),
+    sold: offers.reduce((t, o) => t + (o.sold_count || 0), 0),
     mt: Number(lines.reduce((s, l) => s + (Number(l.qty) || 0), 0).toFixed(2)),
     value: lines.reduce((s, l) => s + lineTotal(l.qty, l.rate, l.freight), 0).toFixed(3),
   };
@@ -68,13 +68,14 @@ export function reportTotals(offers) {
 const cell = (row, key) => (row[key] === '' ? '—' : String(row[key]));
 const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/* Customers who were offered today but did not buy (yet): their own section, below the sales. */
+/* Chemicals offered today and not (yet) bought, one row each: their own section, below the sales. */
 export function offersSentRows(offers) {
-  return offers.filter((o) => !o.sold).map((o) => ({
-    customer: shortName(o.customer),
-    format: o.quote?.deal_type || '',
-    products: (o.quote?.items || []).map((i) => [i.product, i.qty && `${i.qty} MT`, i.rate && `Rs ${i.rate}/kg`].filter(Boolean).join(' ')).filter(Boolean).join('; '),
-  }));
+  return offers.flatMap((o) => {
+    const row = { customer: shortName(o.customer), format: o.quote?.deal_type || '' };
+    const open = offeredItems(o).filter((i) => !i.sold);
+    if (!open.length) return o.sold ? [] : [{ ...row, products: '' }];
+    return open.map((i) => ({ ...row, products: [i.product, i.qty && `${i.qty} MT`, i.rate && `Rs ${i.rate}/kg`].filter(Boolean).join(' ') }));
+  });
 }
 
 /* Plain text version, for phones and for mail programs that do not show HTML. */
@@ -116,7 +117,7 @@ export function buildDayReport({ template, lead, name, offers, todayIso }) {
   const sent = offersSentRows(offers);
   const map = { ...reportTotals(offers), lead: String(lead || '').trim() || 'Sir/Madam', name, date: fmtDate(todayIso) };
   const fill = (s) => String(s || '').replace(/\{(\w+)\}/g, (m, k) => (k in map ? String(map[k]) : m));
-  let body = String(template.body || '');
+  let body = withoutSignoff(template.body);
   if (!body.includes('{offers}')) body = body.includes('{table}') ? body.replace('{table}', '{table}\n\n{offers}') : `${body}\n\n{offers}`;
   const split = (b) => b.split(/(\{table\}|\{offers\})/);
   const pieces = split(body);

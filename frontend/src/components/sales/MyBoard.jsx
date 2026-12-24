@@ -175,7 +175,7 @@ export default function MyBoard({ data, offeredCount, soldCount, todayValue, onC
         {mt && (
           <Card title="Target set for you"><Progress label={mt.period_label} done={mt.done} goal={mt.amount} text={`${mt.done} of ${mt.amount} ${mt.metric === 'qty' ? 'MT' : '₹ Cr'} · ${mt.pct}%`} /></Card>
         )}
-        {sc?.stars && <p className="text-xs text-[#77839a]">★ Star customers offered in the last {sc.stars.limit_days} days: {sc.stars.done} of {sc.stars.total}</p>}
+        {sc?.stars && <p className="text-xs text-[#77839a]">Red-flag customers offered in the last {sc.stars.limit_days} days: {sc.stars.done} of {sc.stars.total}</p>}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-semibold">Past track record</h3>

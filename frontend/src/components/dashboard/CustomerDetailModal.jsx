@@ -1,6 +1,7 @@
 'use client';
+import { amount as formatCurrency } from '@/lib/money';
 import { useState, useEffect } from 'react';
-import { formatCurrency, formatDate, agingBadgeColor, getCustomerEmails, getCustomerCcEmails } from '@/lib/utils';
+import { formatDate, agingBadgeColor, getCustomerEmails, getCustomerCcEmails } from '@/lib/utils';
 import { useCompanyName } from '@/hooks/useCompanyName';
 import { useToast } from '@/lib/toast';
 import { confirmMarkPaid } from '@/lib/confirmMarkPaid';
