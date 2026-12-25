@@ -25,7 +25,7 @@ DEPARTMENT_KEY = "user_departments"
 ROLE_DEPARTMENT = {
     "SALESMAN": "Sales", "SALES_REP": "Sales",
     "COLLECTION_HEAD": "Collections", "COLLECTION_AGENT": "Collections",
-    "OPS_HEAD": "Operations", "ADMIN": "Admin", "SUPER_ADMIN": "Admin", "SUPERADMIN": "Admin", "USER": "General",
+    "OPS_HEAD": "Operations", "ACCOUNTANT": "Accounts", "ADMIN": "Admin", "SUPER_ADMIN": "Admin", "SUPERADMIN": "Admin", "USER": "General",
 }
 _LEGAL = {"limited", "ltd", "private", "pvt", "p", "llp", "company", "co", "india", "the", "and", "corporation", "corp", "inc"}
 

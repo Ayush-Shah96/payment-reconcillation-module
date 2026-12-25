@@ -2501,3 +2501,12 @@ th.is-num .col-head { justify-content: flex-end; }
 .day-table.is-themed > thead th { background: #1d4ed8; border-bottom-color: #1e40af; color: #fff; }
 .day-table.is-themed > thead th button, .day-table.is-themed > thead th svg { color: #fff; }
 .day-table.is-themed > tfoot td { background: #eff6ff; }
+
+
+/* Refined Settings workspace */
+.settings-tabs-bar { background: rgba(255,255,255,.96); box-shadow: 0 1px 0 rgba(15,23,42,.025); }
+.settings-tabs-bar [role="tab"] { min-height: 48px; letter-spacing: .01em; }
+.settings-main { background: #f5f7fb; }
+.settings-card { color: #1e293b; }
+.settings-card > section, .settings-card > .rounded-xl { border-color: #e2e8f0; }
+.settings-card button:focus-visible, .settings-card input:focus-visible, .settings-card select:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }

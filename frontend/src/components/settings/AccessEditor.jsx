@@ -29,17 +29,17 @@ export default function AccessEditor({ items, value, onChange, disabled = false 
       </div>}
       <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {shownItems(items).map((item) => (
-          <div key={item.key} className="rounded-lg border border-[#e0ddd4] bg-white">
-            <label className={`flex cursor-pointer items-center gap-2.5 px-3 py-2 text-[12.5px] font-semibold text-gray-900 ${item.subtabs?.length ? 'border-b border-[#f0efe9]' : ''}`}>
+          <div key={item.key} className="group overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition hover:border-blue-200 hover:shadow-sm">
+            <label className={`flex cursor-pointer items-center gap-2.5 px-3.5 py-3 text-[12.5px] font-semibold text-slate-800 ${item.subtabs?.length ? 'border-b border-slate-100 bg-slate-50/70' : ''}`}>
               <input type="checkbox" className="h-4 w-4 accent-[#1b4f99]" disabled={disabled} checked={on(item.key)} onChange={(e) => toggleSection(item, e.target.checked)} />
               {item.label}
             </label>
-            {item.subtabs?.length > 0 && <div className="px-3 py-1.5">
+            {item.subtabs?.length > 0 && <div className="space-y-0.5 px-3.5 py-2.5">
               {item.subtabs.map((s) => (
-                <label key={s.key} className={`flex cursor-pointer items-center gap-2.5 py-1 pl-4 text-[11.5px] ${on(item.key) ? 'text-gray-700' : 'text-gray-400'}`}>
+                <label key={s.key} className={`flex cursor-pointer items-center gap-2.5 rounded-md py-1.5 pl-3 text-[11.5px] hover:bg-slate-50 ${on(item.key) ? 'text-slate-600 hover:text-slate-900' : 'text-slate-400'}`}>
                   <input type="checkbox" className="h-3.5 w-3.5 accent-[#1b4f99]" disabled={disabled} checked={on(item.key) && on(s.key)} onChange={(e) => toggleView(item, s.key, e.target.checked)} />
                   <span className="flex-1">{s.label}</span>
-                  {s.adminOnly && <span className="rounded bg-[#f0efe9] px-1 text-[9px] font-semibold uppercase text-gray-500" title="Only administrators ever see this view">Admin</span>}
+                  {s.adminOnly && <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-500" title="Only administrators ever see this view">Admin</span>}
                 </label>
               ))}
             </div>}

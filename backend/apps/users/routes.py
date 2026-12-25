@@ -45,8 +45,16 @@ def list_users_for_app_access(db: Session = Depends(get_db), user=Depends(_requi
         params = {"uid": user["id"]}
     else:
         raise HTTPException(403, "Administrator access required")
-    return _rows(db, f'''SELECT id,name,username,email,role::text AS role
+    users = _rows(db, f'''SELECT id,name,username,email,role::text AS role
         FROM public."User" WHERE {clause} ORDER BY name''', params)
+    # App Access groups users by their actual department. The previous endpoint
+    # omitted this field, so the UI treated everyone as "General" and showed
+    # zero members for departments such as Accounts or Sales.
+    from apps.settings.mapping import user_departments, department_for
+    explicit = user_departments(db)
+    for item in users:
+        item["department"] = department_for(item.get("role"), explicit.get(str(item["id"])))
+    return users
 
 
 @router.get("/users/me/tab-access")

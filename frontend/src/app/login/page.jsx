@@ -65,22 +65,27 @@ export default function LoginPage() {
         }
     }
 
-    return (<div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 to-slate-700">
-      <div className="w-full max-w-md">
-        <div className="bg-white rounded-2xl shadow-2xl p-8">
+    return (<div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#07152f] px-4 py-10">
+      <div className="pointer-events-none absolute -left-28 -top-28 h-96 w-96 rounded-full bg-blue-500/20 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-40 -right-20 h-[30rem] w-[30rem] rounded-full bg-cyan-400/10 blur-3xl" />
+      <div className="relative w-full max-w-[430px]">
+        <div className="overflow-hidden rounded-3xl border border-white/60 bg-white shadow-[0_30px_90px_rgba(0,0,0,0.35)]">
+          <div className="h-1.5 bg-gradient-to-r from-blue-700 via-blue-500 to-cyan-400" />
+          <div className="p-8 sm:p-10">
           <div className="text-center mb-8">
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-blue-600 mb-4">
+            <div className="mx-auto mb-5 inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-[#153f7b] to-[#2875c7] shadow-lg shadow-blue-900/20">
               <svg className="w-9 h-9 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
               </svg>
             </div>
-            <h1 className="text-2xl font-bold text-gray-900">{companyName}</h1>
-            <p className="text-sm text-gray-500 mt-1">Collections Management System</p>
+            <h1 className="text-[26px] font-bold tracking-tight text-slate-900">{companyName}</h1>
+            <p className="mt-1 text-[13px] text-slate-500">Collections Management System</p>
+            <p className="mt-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-blue-700">Secure workspace access</p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-5" autoComplete="on">
+          <form onSubmit={handleSubmit} className="space-y-4" autoComplete="on">
             <div>
-              <label htmlFor="login-identifier" className="block text-sm font-medium text-gray-700 mb-1">Email or Username</label>
+              <label htmlFor="login-identifier" className="mb-1.5 block text-[12px] font-semibold text-slate-700">Email or Username</label>
               <input
                 id="login-identifier"
                 name="username"
@@ -92,12 +97,12 @@ export default function LoginPage() {
                 spellCheck={false}
                 enterKeyHint="next"
                 required
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-[13px] text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-100"
                 placeholder="you@company.com or username"
               />
             </div>
             <div>
-              <label htmlFor="login-password" className="block text-sm font-medium text-gray-700 mb-1">Password</label>
+              <label htmlFor="login-password" className="mb-1.5 block text-[12px] font-semibold text-slate-700">Password</label>
               <input
                 id="login-password"
                 name="password"
@@ -109,20 +114,22 @@ export default function LoginPage() {
                 spellCheck={false}
                 enterKeyHint="go"
                 required
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-[13px] text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-100"
                 placeholder="••••••••"
               />
             </div>
 
-            {error && (<div role="alert" className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2.5 rounded-lg">{error}</div>)}
+            {error && (<div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[12px] text-red-700">{error}</div>)}
 
-            <button type="submit" disabled={loading} className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold py-2.5 px-4 rounded-lg transition-colors text-sm">
+            <button type="submit" disabled={loading} className="w-full rounded-xl bg-[#174f96] px-4 py-3 text-[13px] font-semibold text-white shadow-md shadow-blue-900/15 transition hover:bg-[#123e78] focus:outline-none focus:ring-4 focus:ring-blue-200 disabled:cursor-not-allowed disabled:opacity-60">
               {loading ? 'Signing in…' : 'Sign In'}
             </button>
           </form>
 
-          <p className="text-center text-xs text-gray-400 mt-6">{companyName} · Collections Management System</p>
+          <p className="mt-6 text-center text-[11px] text-slate-400">{companyName} · Collections Management System</p>
+          </div>
         </div>
+        <p className="mt-5 text-center text-[10px] tracking-wide text-white/45">AUTHORISED USERS ONLY</p>
       </div>
     </div>);
 }

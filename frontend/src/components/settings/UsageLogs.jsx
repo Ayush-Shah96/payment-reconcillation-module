@@ -67,25 +67,25 @@ export default function UsageLogs() {
   const th = 'px-2 py-3 text-center whitespace-nowrap';
 
   return <div className="space-y-3">
-    <div className="flex flex-wrap items-center gap-3 text-[12px] text-gray-600 border-b border-[#e0ddd4] pb-2 mb-1">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-[12px] text-slate-600 shadow-sm">
       <span>Last {DAYS} days</span>
       <span className="text-gray-300">|</span>
-      <span><b>{people.length - noActivity}</b> / {people.length} active</span>
+      <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-emerald-700"><b>{people.length - noActivity}</b> / {people.length} active</span>
       <span className="text-gray-300">|</span>
-      <span><b>{noActivity}</b> no activity</span>
+      <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-600"><b>{noActivity}</b> no activity</span>
       <span className="text-gray-300">|</span>
-      <span><b>{departments.length}</b> dept{departments.length !== 1 ? 's' : ''}: {departments.join(', ')}</span>
+      <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-blue-700"><b>{departments.length}</b> departments</span>
     </div>
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
       <select className={sel} value={dept} onChange={(e) => setDept(e.target.value)} aria-label="Department"><option value="">All departments</option>{departments.map((d) => <option key={d}>{d}</option>)}</select>
       <label className="flex items-center gap-1.5 text-[12px] text-gray-600"><input type="checkbox" checked={hideIdle} onChange={(e) => setHideIdle(e.target.checked)} />Hide people with no activity</label>
 
     </div>
     {error && <p role="alert" className="rounded bg-red-50 p-2 text-[12px] text-red-700">{error}</p>}
     <p className="text-[11px] text-gray-500">Each day shows time spent in the app as hours and minutes (<b>1h 22m</b>, <b>45m</b>). Avg per day covers only the days with activity. Time counts only while the person is in a Collections tab: it stops when they switch to another program or minimise Chrome, and several tabs never count twice. Two logins mapped as one person in Settings → Mapping are shown together.</p>
-    <div className="max-h-[65vh] overflow-auto rounded-xl border border-[#e0ddd4]">
+    <div className="max-h-[65vh] overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
       <table className="w-full min-w-[900px] text-[11px]">
-        <thead className="sticky top-0 z-10 bg-[#f0efe9]"><tr>
+        <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600"><tr>
           <th className="min-w-[200px] px-3 py-3 text-left">User</th><th className="px-2 py-3 text-left">Department</th>
           {dates.map((d) => <th key={d} className={th}>{new Date(`${d}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}</th>)}
           <th className={th}>Avg per day</th><th className="px-3 py-3 text-left">Most used app</th>
@@ -95,11 +95,11 @@ export default function UsageLogs() {
             const t = list.reduce((a, p) => a + p.total, 0); const act = list.filter((p) => p.total > 0).length;
             const activeDays = list.reduce((a, p) => a + p.active, 0);
             return [
-              <tr key={`h-${name}`} className="bg-[#f7f6f2] font-semibold text-gray-800">
+              <tr key={`h-${name}`} className="bg-slate-50 font-semibold text-slate-800">
                 <td className="px-3 py-2" colSpan={2}>{name} <span className="font-normal text-gray-500">· {list.length} {list.length === 1 ? 'person' : 'people'}, {act} active</span></td>
                 {dates.map((d, i) => <td key={d} className="px-2 py-2 text-center tabular-nums">{fmtTime(list.reduce((a, p) => a + p.secs[i], 0))}</td>)}
                 <td className="px-2 py-2 text-center tabular-nums">{activeDays ? fmtTime(t / activeDays) : '—'}</td><td /></tr>,
-              ...list.map((p) => <tr key={p.uid} className={`border-t border-gray-100 hover:bg-gray-50 ${!p.total ? 'text-gray-400' : ''}`}>
+              ...list.map((p) => <tr key={p.uid} className={`border-t border-slate-100 transition-colors hover:bg-blue-50/40 ${!p.total ? 'text-slate-400' : ''}`}>
                 <td className="px-3 py-2"><div className="font-medium text-gray-800">{p.name}</div><div className="text-[10px] text-gray-400">{p.email || p.role}{p.merged.length ? ` · includes ${p.merged.join(', ')}` : ''}</div></td>
                 <td className="px-2 py-2"><select className="max-w-[130px] rounded border border-transparent bg-transparent py-0.5 text-[11px] hover:border-[#c5c2ae]" value={p.dept} onChange={(e) => setDepartment(p.uid, e.target.value)} aria-label={`Department of ${p.name}`}>
                   {[...new Set([...departments, p.dept])].sort().map((d) => <option key={d}>{d}</option>)}<option value="__new">+ New department…</option></select></td>

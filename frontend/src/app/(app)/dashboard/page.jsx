@@ -1,6 +1,6 @@
 'use client';
 import { amount as formatCurrency } from '@/lib/money';
-import { Flag, FlagButton, PriorityHead, nextLevel } from '@/components/PriorityFlag';
+import { FlagButton, PriorityHead, nextLevel } from '@/components/PriorityFlag';
 import { Fragment, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSession } from 'next-auth/react';
 import { useDebounce } from '@/lib/useDebounce';
@@ -1137,75 +1137,16 @@ function StatCard({ label, value, sub, borderClass, valueClass, onClick, active 
 function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expandedIds, toggleExpand, sortKey, sortDir, handleSort, SortIcon, agingFilter, setEmailModal, openWhatsApp, setCommitmentModal, setNoteModal, setDetailModal, handleMarkPaid, isAdminViewer, infoOf, priorities, cyclePriority, priorityHead }) {
     const [visibleStart, setVisibleStart] = useState(0);
     const [visibleCount, setVisibleCount] = useState(50);
-    const [companySearch, setCompanySearch] = useState('');
-    const [showCompanyMatches, setShowCompanyMatches] = useState(false);
-    const [pendingScrollId, setPendingScrollId] = useState(null);
-    const scrollContainerRef = useRef(null);
     useEffect(() => { setVisibleStart(0); setVisibleCount(50); }, [resetKey]);
     const pageCustomers = customers.slice(visibleStart, visibleStart + visibleCount);
-    const matchingCompanies = useMemo(() => {
-        const query = companySearch.trim().toLowerCase();
-        if (!query) return [];
-        return customers
-            .filter((customer) => String(customer.name || '').toLowerCase().includes(query))
-            .sort((a, b) => Number(String(b.name || '').toLowerCase().startsWith(query)) - Number(String(a.name || '').toLowerCase().startsWith(query)))
-            .slice(0, 8);
-    }, [customers, companySearch]);
-    function jumpToCompany(customer) {
-        const index = customers.findIndex((item) => String(item.id) === String(customer.id));
-        if (index < 0) return;
-        setVisibleStart(Math.floor(index / 50) * 50);
-        setVisibleCount(50);
-        setPendingScrollId(String(customer.id));
-        setCompanySearch(customer.name || '');
-        setShowCompanyMatches(false);
-    }
-    useEffect(() => {
-        if (pendingScrollId == null) return;
-        const rows = scrollContainerRef.current?.querySelectorAll('tr[data-customer-id]') || [];
-        const row = Array.from(rows).find((item) => item.dataset.customerId === String(pendingScrollId));
-        if (!row) return;
-        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        row.classList.add('ring-2', 'ring-inset', 'ring-blue-300');
-        const highlightTimer = window.setTimeout(() => row.classList.remove('ring-2', 'ring-inset', 'ring-blue-300'), 1800);
-        setPendingScrollId(null);
-        return () => window.clearTimeout(highlightTimer);
-    }, [pendingScrollId, pageCustomers.length]);
     const hasPrevious = visibleStart > 0;
     const hasMore = visibleStart + visibleCount < customers.length;
-    const columns = isAdminViewer ? 9 : 8;
-    return (<div ref={scrollContainerRef} className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
-      <div className="px-3 py-2 border-b border-[#e0ddd4] bg-white flex flex-wrap items-center gap-2">
-        <div className="relative w-full max-w-md">
-          <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2" strokeWidth="2.5"/></svg>
-          <input
-            type="search"
-            value={companySearch}
-            onChange={(event) => { setCompanySearch(event.target.value); setShowCompanyMatches(true); }}
-            onFocus={() => setShowCompanyMatches(true)}
-            onBlur={() => window.setTimeout(() => setShowCompanyMatches(false), 120)}
-            onKeyDown={(event) => {
-                if (event.key === 'Enter' && matchingCompanies.length) { event.preventDefault(); jumpToCompany(matchingCompanies[0]); }
-                if (event.key === 'Escape') setShowCompanyMatches(false);
-            }}
-            placeholder="Find a company by keyword, then press Enter to jump"
-            aria-label="Find company by keyword"
-            className="w-full pl-8 pr-3 py-1.5 border border-[#c5c2ae] rounded-full text-[12px] focus:outline-none focus:border-[#1b4f99] focus:ring-2 focus:ring-blue-100"
-          />
-          {showCompanyMatches && companySearch.trim() && <div className="absolute left-0 right-0 top-full mt-1 z-30 max-h-64 overflow-y-auto rounded-lg border border-[#e0ddd4] bg-white shadow-xl">
-            {matchingCompanies.length ? matchingCompanies.map((company) => <button key={company.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => jumpToCompany(company)} className="block w-full px-3 py-2 text-left text-[12px] text-gray-700 hover:bg-blue-50">
-              <span className="font-semibold">{company.name}</span>
-              <span className="ml-2 text-[10px] text-gray-400"><Flag level={priorities[String(company.id)] || 1} size={11}/></span>
-            </button>) : <p className="px-3 py-2 text-[11px] text-gray-400">No matching company names</p>}
-          </div>}
-        </div>
-        <span className="text-[10.5px] text-gray-400">{customers.length ? `Showing ${visibleStart + 1}–${visibleStart + pageCustomers.length} of ${customers.length}` : 'No companies'}</span>
-      </div>
+    const columns = isAdminViewer ? 8 : 7;
+    return (<div className="flex flex-col h-full overflow-x-auto overflow-y-auto flex-1 min-h-0">
       <table className="w-full text-[13px] min-w-[980px]">
         <thead className="sticky top-0 z-10">
           <tr className="bg-[#f0efe9] border-b border-[#e0ddd4]">
-            <th className="w-6 px-2 py-2.5"/>
-            <th className="w-24 px-1 py-2.5 text-center font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">{priorityHead}</th>
+            <th className="w-16 px-1 py-2.5 text-center font-semibold text-gray-500 text-[10px] uppercase tracking-[0.07em]">{priorityHead}</th>
             <SortTh col="name" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Customer</SortTh>
             {isAdminViewer && <SortTh col="salesman" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Salesman</SortTh>}
             <SortTh col="terms" current={sortKey} dir={sortDir} onSort={handleSort} align="left">Credit terms</SortTh>
@@ -1234,22 +1175,14 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
             const hasPendingCommitment = c.commitments?.some((cm) => cm.status === 'PENDING' || cm.status === 'PARTIAL');
             const level = priorities[String(c.id)] || 1;
             return (<Fragment key={c.id}>
-                  <tr data-customer-id={String(c.id)} className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : c.note ? 'bg-green-50' : ''}`}>
-                    <td className="px-2 py-2.5 text-gray-400" onClick={() => toggleExpand(c.id)}>
-                      <svg className={`w-3.5 h-3.5 transition-transform ${expanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7"/>
-                      </svg>
-                    </td>
-                    <td className="px-2 py-2.5 text-center" onClick={(event) => event.stopPropagation()}>
+                  <tr data-customer-id={String(c.id)} className={`hover:bg-[#fafaf7] cursor-pointer transition-colors ${expanded ? 'bg-[#f3f2ed]' : ''}`}>
+                    <td className="px-1 py-2.5 text-center" onClick={(event) => event.stopPropagation()}>
                       <FlagButton level={level} name={c.name} onClick={() => cyclePriority(c)}/>
                     </td>
                     <td className="px-3 py-2.5" onClick={() => toggleExpand(c.id)}>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-gray-900">{c.name}</span>
                       </div>
-                      {c.note && (<div className="mt-0.5">
-                          <span className="text-[10.5px] text-green-800 bg-green-100 px-1.5 py-0.5 rounded border border-green-200">{c.note}</span>
-                        </div>)}
                     </td>
                     {isAdminViewer && <td className="px-3 py-2.5 text-[12px] text-gray-600" onClick={() => toggleExpand(c.id)}>{infoOf(c).salesman || <span className="text-gray-300">—</span>}</td>}
                     <td className="px-3 py-2.5 text-[12px] whitespace-nowrap text-gray-700" onClick={() => toggleExpand(c.id)}>{infoOf(c).terms || <span className="text-gray-300">—</span>}</td>
@@ -1270,7 +1203,7 @@ function CustomerTable({ resetKey, customers, loading, invoiceDataLoading, expan
                         <ActionBtn title="Send Email" onClick={() => setEmailModal({ customer: c })} icon={<svg className="w-3.5 h-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-blue-50 hover:text-blue-600"/>
                         <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(c)} icon={<svg className="w-3.5 h-3.5 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
                         <ActionBtn title="Record Commitment" onClick={() => setCommitmentModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-purple-50 hover:text-purple-600"/>
-                        <ActionBtn title={c.note ? "Edit Note" : "Add Note"} active={!!c.note} onClick={() => setNoteModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
+                        <ActionBtn title={c.note ? "Edit Note" : "Add Note"} active={!!c.note} onClick={() => setNoteModal({ customer: c })} icon={<svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-transparent hover:text-green-700"/>
                       </div>
                     </td>
                   </tr>
@@ -1367,7 +1300,7 @@ function InvoiceSubTable({ customer, agingFilter, handleMarkPaid, setEmailModal,
                     <div className="flex items-center justify-end gap-0.5">
                       <ActionBtn title="Email" onClick={() => setEmailModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>
                       <ActionBtn title="WhatsApp" onClick={() => openWhatsApp(customer, inv)} icon={<svg className="w-3 h-3 text-green-600" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-600"/>
-                      <ActionBtn title="Note" active={!!inv.note} onClick={() => setNoteModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-gray-100 hover:text-gray-700"/>
+                      <ActionBtn title="Note" active={!!inv.note} onClick={() => setNoteModal({ customer, invoice: inv })} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>} hoverClass="hover:bg-transparent hover:text-green-700"/>
                       {!inv.isPaid && (<ActionBtn title="Mark as Paid" onClick={() => { if (confirmMarkPaid({ invoiceNumber: inv.invoiceNumber }))
                 handleMarkPaid(inv.id, true); }} icon={<svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7"/></svg>} hoverClass="hover:bg-green-50 hover:text-green-700"/>)}
                     </div>
@@ -1482,7 +1415,7 @@ function InvoiceTable({ resetKey, invoices, loading, handleMarkPaid, setEmailMod
 }
 // ── Action Button ──────────────────────────────────────────────────────────────
 function ActionBtn({ title, onClick, icon, hoverClass, active }) {
-    return (<button title={title} aria-label={title} onClick={onClick} className={`p-1.5 rounded-md transition-colors ${active ? 'bg-green-100 text-green-700 ring-1 ring-green-300' : 'text-gray-400'} ${hoverClass}`}>
+    return (<button title={title} aria-label={title} onClick={onClick} className={`p-1.5 rounded-md transition-colors ${active ? 'text-green-600' : 'text-gray-400'} ${hoverClass}`}>
       {icon}
     </button>);
 }

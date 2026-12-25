@@ -33,3 +33,5 @@ tests/
 
 
 migrations/
+
+/frontend/public/

@@ -991,7 +991,7 @@ function AppAccessTab({ currentUserId }) {
   const isSelf = !!user && user.id === currentUserId;
   const shownUsers = users.filter((u) => `${nameOf(u)} ${u.role}`.toLowerCase().includes(query.trim().toLowerCase()));
   const deptOf = (u) => u.department || u.departmentName || 'General';
-  const departments = [...new Set(['Admin', 'Accounts', 'Sales', 'General', ...users.map(deptOf)])].sort();
+  const departments = [...new Set(['Accounts', 'Admin', 'Collections', 'General', 'Operations', 'Sales', ...users.map(deptOf)])].sort();
   const members = users.filter((u) => deptOf(u) === department && u.id !== currentUserId);
 
   async function choose(u) {
@@ -1015,7 +1015,7 @@ function AppAccessTab({ currentUserId }) {
   }
 
   const seg = (key) => `px-4 py-2 font-semibold transition-colors ${mode === key ? 'bg-[#1b4f99] text-white' : 'bg-white text-gray-600 hover:bg-[#f4f3ef]'}`;
-  const primary = 'rounded-lg bg-[#1b4f99] px-4 py-2 text-[12px] font-semibold text-white disabled:opacity-50';
+  const primary = 'rounded-lg bg-[#1b4f99] px-4 py-2 text-[12px] font-semibold text-white shadow-sm transition hover:bg-[#153f7b] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none';
   return <div className="space-y-3">
     <div className="flex items-center gap-2">
       <div className="flex overflow-hidden rounded-lg border border-[#c5c2ae] text-[12px]">
@@ -1060,11 +1060,11 @@ function AppAccessTab({ currentUserId }) {
           onChange={(e) => { setDepartment(e.target.value); setDeptValue(fullMap(items)); setNotice(''); }}>
           <option value="">Choose department…</option>{departments.map((d) => <option key={d} value={d}>{d}</option>)}
         </select>
-        {department && <span className="text-[11px] text-gray-500">{members.length} users</span>}
+        {department && <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${members.length ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}`}>{members.length} {members.length === 1 ? 'user' : 'users'} in this department</span>}
         <div className="flex-1" />
         {department && <button type="button" onClick={applyDepartment} disabled={!members.length || saving} className={primary}>{saving ? 'Applying…' : 'Apply to department'}</button>}
       </div>
-      {department && <AccessEditor items={items} value={deptValue} onChange={setDeptValue} />}
+      {department && <><div className="rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2 text-[11.5px] text-blue-800">This will replace the current tab permissions for every eligible user in <b>{department}</b>. Review the selection below before applying.</div>{members.length === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-800">No eligible users are currently assigned to this department. Check the Users list or department mapping.</div>}<AccessEditor items={items} value={deptValue} onChange={setDeptValue} /></>}
     </div>}
   </div>;
 }
