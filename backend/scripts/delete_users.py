@@ -34,8 +34,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
 from sqlalchemy import create_engine, text  # noqa: E402
-from config.settings import settings  # noqa: E402
-from config.tab_access import TAB_ACCESS_SETTING_PREFIX  # noqa: E402
+from core.settings import settings  # noqa: E402
+from core.tab_access import TAB_ACCESS_SETTING_PREFIX  # noqa: E402
 
 LOG_FILE = Path(__file__).resolve().parent / "user_deletion_log.txt"
 SUPER_ROLES = ("SUPER_ADMIN", "SUPERADMIN")

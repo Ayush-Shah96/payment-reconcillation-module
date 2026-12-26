@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import text  # noqa: E402
 
-from infrastructure.database.session import SessionLocal  # noqa: E402
+from core.database import SessionLocal  # noqa: E402
 
 # Same bank, date, amount and running balance, from a LATER upload than the first copy. Credits are never touched here.
 FIND = '''SELECT id, bank, "lineDate", withdrawal, balance, particulars FROM (

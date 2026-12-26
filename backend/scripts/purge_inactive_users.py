@@ -22,7 +22,7 @@ from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from apps.users.routes import _purge_user  # noqa: E402
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 
 
 def main():

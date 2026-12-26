@@ -31,9 +31,9 @@ from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from apps.customers.salesman_alias import canonical, NONE_LABEL  # noqa: E402
-from apps.legacy_api.common import _id, _visible_salesman_names  # noqa: E402
+from core.common import _id, _visible_salesman_names  # noqa: E402
 from apps.users import osmap  # noqa: E402
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 from scripts.audit_system_users import ACCOUNTANTS, ADMINS, IN_HOUSE, matches  # noqa: E402
 from scripts.find_unused_users import OWN_TABLES, foreign_keys  # noqa: E402
 

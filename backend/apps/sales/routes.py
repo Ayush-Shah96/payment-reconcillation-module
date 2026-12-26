@@ -16,8 +16,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from infrastructure.database.session import get_db
-from apps.legacy_api.common import _require_user, _audit
+from core.database import get_db
+from core.common import _require_user, _audit
 from apps.customers.priority import priority_map, set_priority
 from . import rules as R
 from . import formats as F
@@ -1225,7 +1225,7 @@ def customer_dues(cid: str, db: Session = Depends(get_db), user=Depends(_require
     r = role_for(db, user)
     may_touch_customer(db, r, user, cid)
     name = db.execute(text("SELECT name FROM sales_customer WHERE id=:c"), {"c": cid}).scalar()
-    from apps.payments.collection_view import open_invoices
+    from apps.reconciliation.collection_view import open_invoices
     ids = sorted(directory_ids(db).get(_name_key(name), set()))
     invoices = open_invoices(db, ids)
     invoices.sort(key=lambda i: (i["dueDate"] is None, i["dueDate"] or "", i["number"] or ""))

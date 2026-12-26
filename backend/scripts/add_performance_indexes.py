@@ -16,7 +16,7 @@ import sys
 
 from sqlalchemy import create_engine, text
 
-from config.settings import settings
+from core.settings import settings
 
 # (index name, table, column list as written inside the parentheses, optional WHERE)
 INDEXES = [

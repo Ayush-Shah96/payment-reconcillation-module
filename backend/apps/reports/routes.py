@@ -1,9 +1,9 @@
 """Collections-compatible reports API backed by the Corporate PostgreSQL layer."""
 from zoneinfo import ZoneInfo
-from config.settings import settings as app_settings
+from core.settings import settings as app_settings
 from fastapi import APIRouter
-from apps.legacy_api.common import *
-from apps.legacy_api.common import (
+from core.common import *
+from core.common import (
     _id, _dict, _rows, _one, _json, _iso, _num, _require_user, _admin,
     _audit, _setting, _customer_scope_sql,
 )

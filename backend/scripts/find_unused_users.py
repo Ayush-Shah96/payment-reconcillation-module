@@ -26,7 +26,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND_DIR))
 
 from sqlalchemy import create_engine, text  # noqa: E402
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 
 # Tables that only hold a user's own sign-in records or personal settings. They do not make a user "have data".
 OWN_TABLES = {"Session", "Account", "UserActionLog", "EmailTemplate", "ReportConfig", "_SalesmenVisibility",

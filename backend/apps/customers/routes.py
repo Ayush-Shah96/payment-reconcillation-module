@@ -1,7 +1,7 @@
 """Implemented customers API handlers using the original 23-table PostgreSQL schema."""
 from fastapi import APIRouter
-from apps.legacy_api.common import *
-from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
+from core.common import *
+from core.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Customers'])
 
 @router.get("/customers/directory")

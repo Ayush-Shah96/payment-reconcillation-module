@@ -9,7 +9,19 @@ from __future__ import annotations
 import re
 
 METHODS = ("BEST", "FIFO", "MANUAL")
-CHEQUE_NARRATION = re.compile(r"\bCHQ\b|CHEQUE|\bCLG\b|CLEARING", re.I)   # a bank credit that is a cheque deposit
+_ELECTRONIC = re.compile(r"\bNEFT\b|\bRTGS\b|\bIMPS\b|\bUPI\b", re.I)
+_CHEQUE_WORDS = re.compile(r"\bCHQ|CHEQUE|\bCLG\b|CLEARING|\bCTS\b|\bMICR\b|\bBY\s+INST\b|\bINST(?:RUMENT)?\s*NO\b", re.I)
+
+
+def is_cheque(particulars, utr=None) -> bool:
+    """A cheque deposit: the narration says so, or the only reference is a 6-digit cheque number. An electronic transfer
+    (NEFT / RTGS / IMPS / UPI) is never a cheque, whatever the payer is called."""
+    text = str(particulars or "")
+    if _ELECTRONIC.search(text):
+        return False
+    return bool(_CHEQUE_WORDS.search(text)) or bool(re.fullmatch(r"0*\d{6}", str(utr or "").strip()))
+
+
 CHEQUE_SHORT = 0.03        # a cheque may pay the invoices its register entry names up to 3% short (tax or discount taken off)
 TOLERANCE = 100            # paise: totals within one rupee of the receipt count as an exact match
 TDS_RATE = 0.001           # tax deducted at source: 0.1% of the invoice's TAXABLE value (the amount without GST)

@@ -1,7 +1,7 @@
 """Verify the 23 core PostgreSQL tables and report optional app extensions."""
 from sqlalchemy import create_engine, text
-from config.settings import settings
-from apps.legacy_api.common import EXPECTED_TABLES, OPTIONAL_TABLES
+from core.settings import settings
+from core.common import EXPECTED_TABLES, OPTIONAL_TABLES
 
 engine = create_engine(settings.database_url)
 with engine.connect() as connection:

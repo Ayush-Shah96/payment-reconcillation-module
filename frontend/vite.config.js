@@ -10,9 +10,9 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: [
         { find: '@', replacement: path.resolve(process.cwd(), 'src') },
-        { find: 'next/link', replacement: path.resolve(process.cwd(), 'src/compat/Link.jsx') },
-        { find: 'next/navigation', replacement: path.resolve(process.cwd(), 'src/compat/navigation.js') },
-        { find: 'next-auth/react', replacement: path.resolve(process.cwd(), 'src/compat/auth.jsx') }
+        { find: 'next/link', replacement: path.resolve(process.cwd(), 'src/lib/shared/Link.jsx') },
+        { find: 'next/navigation', replacement: path.resolve(process.cwd(), 'src/lib/shared/navigation.js') },
+        { find: 'next-auth/react', replacement: path.resolve(process.cwd(), 'src/lib/shared/auth.jsx') }
       ]
     },
     server: {

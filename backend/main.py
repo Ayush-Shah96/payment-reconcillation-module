@@ -4,32 +4,32 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from config.settings import settings, validate_production_settings
-from infrastructure.database.session import engine
-from infrastructure import response_cache
-from config.security import decode_token
-from config.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from core.settings import settings, validate_production_settings
+from core.database import engine
+from core import response_cache
+from core.security import decode_token
+from core.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
 from sqlalchemy import text
 from urllib.parse import parse_qs
 
-from apps.authentication.routes import router as authentication_router
-from apps.administration.routes import router as administration_router
+from apps.users.auth_routes import router as authentication_router
+from apps.users.admin_routes import router as administration_router
 from apps.customers.routes import router as customers_router
 from apps.customers.master import router as customer_master_router
-from apps.invoices.routes import router as invoices_router
-from apps.payments.routes import router as payments_router
-from apps.payments.collection_view import router as payment_collection_router
-from apps.commitments.routes import router as commitments_router
-from apps.reminders.routes import router as reminders_router
-from apps.snapshots.routes import router as snapshots_router
+from apps.customers.invoice_routes import router as invoices_router
+from apps.reconciliation.payment_routes import router as payments_router
+from apps.reconciliation.collection_view import router as payment_collection_router
+from apps.followups.commitment_routes import router as commitments_router
+from apps.followups.reminder_routes import router as reminders_router
+from apps.reports.snapshot_routes import router as snapshots_router
 from apps.reports.routes import router as reports_router
-from apps.templates.routes import router as templates_router
-from apps.automation.routes import router as automation_router
-from apps.actions.routes import router as actions_router
-from apps.staff.routes import router as staff_router
+from apps.followups.template_routes import router as templates_router
+from apps.followups.automation_routes import router as automation_router
+from apps.followups.action_routes import router as actions_router
+from apps.users.staff_routes import router as staff_router
 from apps.users.routes import router as users_router
-from apps.analytics.routes import router as analytics_router
-from apps.analytics.discount_run_routes import router as discount_run_router
+from apps.reports.analytics_routes import router as analytics_router
+from apps.reports.discount_run_routes import router as discount_run_router
 from apps.uploads.routes import router as uploads_router
 from apps.reconciliation.routes import router as reconciliation_router
 from apps.reconciliation.day_analysis import router as reconciliation_day_router
@@ -37,12 +37,12 @@ from apps.reconciliation.cheques import router as reconciliation_cheque_router
 from apps.reconciliation.bookledger import router as reconciliation_ledger_router
 from apps.sales.routes import router as sales_router
 from apps.reconciliation.store import ensure_table as ensure_reconciliation_schema
-from apps.settings.routes import router as settings_router
-from apps.settings.mapping import router as mapping_router
-from apps.workflow.routes import router as workflow_router
-from apps.workspace.routes import router as workspace_router
-from apps.health.routes import router as health_router
-from apps.legacy_api.common import EXPECTED_TABLES, OPTIONAL_TABLES
+from apps.users.settings_routes import router as settings_router
+from apps.users.mapping import router as mapping_router
+from apps.followups.workflow_routes import router as workflow_router
+from apps.followups.workspace_routes import router as workspace_router
+from core.health import router as health_router
+from core.common import EXPECTED_TABLES, OPTIONAL_TABLES
 
 validate_production_settings()
 
@@ -55,8 +55,8 @@ async def lifespan(app: FastAPI):
         ensure_reconciliation_schema(connection)
     # Forecast engine schema + one-time backfill of frozen Collected (idempotent, advisory-locked).
     from sqlalchemy import text as _text
-    from infrastructure.database.session import SessionLocal
-    from apps.analytics.outstanding_ledger import ensure_ledger, backfill_collected
+    from core.database import SessionLocal
+    from apps.reports.outstanding_ledger import ensure_ledger, backfill_collected
     try:
         with SessionLocal() as _db:
             _db.execute(_text("SELECT pg_advisory_xact_lock(724001)"))
@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
             _db.commit()
         with SessionLocal() as _db:
             try:
-                from config.tab_access import open_all_tabs_once
+                from core.tab_access import open_all_tabs_once
                 _db.execute(_text("SELECT pg_advisory_xact_lock(724003)"))
                 open_all_tabs_once(_db)
                 _db.commit()

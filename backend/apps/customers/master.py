@@ -23,10 +23,10 @@ from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from apps.analytics.payment_days import normalize_customer_name
+from apps.reports.payment_days import normalize_customer_name
 from apps.customers.priority import NAMES as FLAGS, levels_by_customer_id, parse_level, priority_map, set_priority
 from apps.customers.salesman_alias import LABELS, NONE_LABEL, canonical
-from apps.legacy_api.common import _audit, _id, _json, _one, _require_user, _rows, _upload_admin, get_db
+from core.common import _audit, _id, _json, _one, _require_user, _rows, _upload_admin, get_db
 
 router = APIRouter(tags=["Customers"])
 

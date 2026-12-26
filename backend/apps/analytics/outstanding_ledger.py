@@ -206,31 +206,12 @@ def record_day(db, as_on: date, lines: list[dict], snapshot_id: str | None, held
     nxt = _one(db, f'SELECT MIN("asOn") AS d FROM {LEDGER} WHERE "asOn" > :d', {"d": as_on})["d"]
     if nxt:  # a back-dated/re-uploaded day changes the comparison base of the following upload
         book_upload_collected(db, nxt)
-    # Bank-backed holds are released only by a later full OS upload that records an actual reduction.
-    # Mark Updated in Reconciliation is deliberately not proof and never releases a hold.
+    # Payments on hold are released only by what a full outstanding upload proves (apps/reconciliation/holds.py).
     released_holds = 0.0
-    has_holds = bool(_one(db, "SELECT to_regclass('recon.payment_hold') IS NOT NULL AS ok")["ok"])
-    if has_holds and not nxt and not partial_file:
-        reductions = _rows(db, f'''SELECT "customerId" AS cid, SUM(amount) AS amount FROM {ENTRIES}
-            WHERE kind='UPLOAD' AND "uploadDate"=:d GROUP BY "customerId"''', {"d": as_on})
-        for reduction in reductions:
-            left = Decimal(str(reduction["amount"] or 0))
-            if left <= Decimal("0.004"):
-                continue
-            holds = _rows(db, '''SELECT id,"activeAmount" AS active FROM recon.payment_hold
-                WHERE "customerKey"=:cid AND "activeAmount">0 ORDER BY "createdAt",id FOR UPDATE''', {"cid": str(reduction["cid"])})
-            for hold in holds:
-                if left <= Decimal("0.004"):
-                    break
-                active = Decimal(str(hold["active"]))
-                released = min(active, left)
-                remaining = active - released
-                db.execute(text('''UPDATE recon.payment_hold SET "activeAmount"=:remaining,
-                    "releasedAt"=CASE WHEN :remaining<=0.004 THEN now() ELSE NULL END,
-                    "releaseNote"=:note WHERE id=:id'''),
-                    {"remaining": remaining, "note": f"Released by OS upload {as_on.isoformat()}", "id": hold["id"]})
-                left -= released
-                released_holds += float(released)
+    if not partial_file:
+        from apps.reconciliation.holds import release_for_upload
+        for day in [as_on] + ([nxt] if nxt else []):
+            released_holds += release_for_upload(db, day)
     excel_rows = [r for r in rows if r["avgDaysSource"] == "excel"]
     default_rows = [r for r in rows if r["avgDaysSource"] == "default"]
     return {

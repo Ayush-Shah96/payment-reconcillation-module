@@ -88,15 +88,6 @@ def work_queue(db: Session = Depends(get_db), user=Depends(_require_user)):
                 [{"title": r["name"] or "Customer", "subtitle": f'{r["bank"]} · {_iso(r["d"])[:10] if r["d"] else ""}', "amount": _num(r["amount"]),
                   "href": f'/customers/{r["cid"]}' if r["cid"] else "/work/bank-receipts"} for r in rows])
 
-        if (is_accounts or is_admin) and _any(tabs, "reconciliation"):
-            where = f"{base} AND r.status='PENDING' AND r.\"salespersonStatus\"='ACCEPTED'"
-            total = _one(db, f'SELECT COUNT(*) AS n, COALESCE(SUM(r.amount),0) AS a {where}', sp)
-            rows = _rows(db, f'''SELECT r.id, r."customerName" AS name, r.amount, r.utr, r.salesman, r."customerKey" AS cid
-                {where} ORDER BY r."receiptDate" DESC LIMIT 5''', sp)
-            add("approved-invoices", "Approved invoices to update in outstanding", "Marked paid by salesmen. Update the outstanding, then Mark updated",
-                "/reconciliation", "action", total["n"], total["a"],
-                [{"title": r["name"] or "Customer", "subtitle": f'UTR {r["utr"] or "-"} · {r["salesman"] or ""}', "amount": _num(r["amount"]),
-                  "href": f'/customers/{r["cid"]}' if r["cid"] else "/reconciliation"} for r in rows])
 
         if is_admin and _any(tabs, "reconciliation"):
             where = f"{base} AND r.\"customerKey\" IS NULL AND r.status='PENDING'"

@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from apps.legacy_api.common import _upload_accounts, get_db
+from core.common import _upload_accounts, get_db
 from apps.reconciliation import banks as bankparse
 from apps.reconciliation.cache import bump_version
 from apps.reconciliation.parser import INVOICE_REF

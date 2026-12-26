@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import create_engine, text  # noqa: E402
 
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 
 WANTED = ("SUPER_ADMIN", "ADMIN", "SALESMAN", "ACCOUNTANT")
 

@@ -2,7 +2,7 @@
 from getpass import getpass
 from sqlalchemy import create_engine, text
 import bcrypt
-from config.settings import settings
+from core.settings import settings
 
 identifier = input("Existing user email or username: ").strip()
 if not identifier:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from apps.legacy_api.common import _rows
+from core.common import _rows
 
 NAMES = {3: "Red", 2: "Yellow", 1: "Green"}
 _WORDS = {"red": 3, "r": 3, "3": 3, "high": 3, "★★★": 3, "yellow": 2, "y": 2, "2": 2, "medium": 2, "★★": 2, "green": 1, "g": 1, "1": 1, "low": 1, "★": 1}

@@ -19,11 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from apps.analytics.outstanding_ledger import invoice_key, table_exists
-from apps.analytics.payment_days import normalize_customer_name
+from apps.reports.outstanding_ledger import invoice_key, table_exists
+from apps.reports.payment_days import normalize_customer_name
 from apps.customers import master as M
 from apps.customers.salesman_alias import NONE_LABEL, SALESMEN, canonical
-from apps.legacy_api.common import _json, _require_user, _rows, _setting, _upload_admin, get_db
+from core.common import _json, _require_user, _rows, _setting, _upload_admin, get_db
 
 router = APIRouter(tags=["Reports"])
 TEMPLATE = Path(__file__).with_name("os_template.xlsx")

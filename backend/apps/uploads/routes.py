@@ -20,13 +20,13 @@ from typing import Any
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile, Depends
 from sqlalchemy import text
 
-from apps.legacy_api.common import *
-from apps.legacy_api.common import (
+from core.common import *
+from core.common import (
     _upload_admin,
     _id, _rows, _one, _json, _num, _require_user, _admin, _audit,
     _customer, _invoice, _customer_visible, _invoice_visible,
 )
-from config.settings import settings as app_settings
+from core.settings import settings as app_settings
 from zoneinfo import ZoneInfo
 
 router = APIRouter(tags=["Uploads"])
@@ -260,7 +260,7 @@ def _slug(name: str) -> str:
 def _get_or_create_customer(db, name: str) -> dict[str, Any]:
     # A name the admin mapped to an existing customer (Settings -> Mapping) is that customer.
     try:
-        from apps.settings.mapping import company_aliases, name_key
+        from apps.users.mapping import company_aliases, name_key
         cache = db.info.setdefault("company_alias_cache", None) or db.info.setdefault("company_alias_cache", company_aliases(db))
         target = cache.get(name_key(name))
         if target:
@@ -743,7 +743,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     db.execute(text('UPDATE public."Snapshot" SET "rowCount"=:count WHERE id=:id'), {"count": imported, "id": snapshot_id})
     # One collection rule (apps/analytics/outstanding_ledger): compare this file with the previous upload, book what is
     # missing or reduced as collected, and let invoice status and Payment rows follow that booking. Same transaction.
-    from apps.analytics.outstanding_ledger import record_day, write_collected_payments
+    from apps.reports.outstanding_ledger import record_day, write_collected_payments
     forecast_run = record_day(db, as_on, ledger_lines, snapshot_id, held_rows)
     quarantined_keys = forecast_run.pop("quarantinedKeys")
     booked_days = forecast_run.pop("bookedDays")
@@ -795,7 +795,7 @@ def get_customer_average_payment_days(db: Session = Depends(get_db), user=Depend
     row = _one(db, 'SELECT value FROM public."AppSetting" WHERE key=:key LIMIT 1',
                {"key": "customer_average_payment_days"})
     payload = _json(row.get("value") if row else None, {}) or {}
-    from apps.analytics.payment_days import load_customer_delay_profiles
+    from apps.reports.payment_days import load_customer_delay_profiles
     _, mapping = load_customer_delay_profiles(db)
     if isinstance(payload, dict):
         rows, meta = payload.get("rows", []), payload.get("meta", {})
@@ -823,7 +823,7 @@ def _avg_payload(db):
 def _avg_save_and_apply(db, user, rows, meta, audit_text):
     """Store the list, then apply it to the latest outstanding upload in the same transaction.
     Earlier upload dates stay frozen; a failure rolls back both steps."""
-    from apps.analytics.payment_days import normalize_customer_name
+    from apps.reports.payment_days import normalize_customer_name
     counts: dict[str, int] = {}
     for r in rows:
         k = normalize_customer_name(r.get("customerName"))
@@ -842,8 +842,8 @@ def _avg_save_and_apply(db, user, rows, meta, audit_text):
     else:
         db.execute(text('INSERT INTO public."AppSetting" (id,key,value,"updatedAt") VALUES (:id,:key,:value,now())'), {"id": _id(), "key": AVG_SETTING, "value": value})
     _audit(db, user, "CUSTOMER_AVG_PAYMENT_DAYS_UPLOADED", audit_text)
-    from apps.analytics.outstanding_ledger import restamp_latest_avg_days, latest_upload_summary
-    from apps.analytics.payment_days import load_customer_delay_profiles
+    from apps.reports.outstanding_ledger import restamp_latest_avg_days, latest_upload_summary
+    from apps.reports.payment_days import load_customer_delay_profiles
     try:
         restamped = restamp_latest_avg_days(db)
         _, mapping = load_customer_delay_profiles(db)
@@ -867,7 +867,7 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
         raise HTTPException(400, "Upload an .xlsx, .xlsm, .xls or .csv file.")
     if not content:
         raise HTTPException(400, "The uploaded file is empty.")
-    from apps.analytics.payment_days import normalize_customer_name
+    from apps.reports.payment_days import normalize_customer_name
     from apps.uploads import avg_days as AD
     try:
         raw, early, early_sheet = AD.read_workbook(content, filename, _read_spreadsheet_raw)
@@ -900,7 +900,7 @@ def upload_customer_average_payment_days(file: UploadFile = File(...),
 def save_customer_average_payment_row(body: dict, db: Session = Depends(get_db), user=Depends(_require_user)):
     _not_salesperson(user)
     """Add or change one customer by hand. originalName is the name the row had before (for a rename)."""
-    from apps.analytics.payment_days import normalize_customer_name
+    from apps.reports.payment_days import normalize_customer_name
     from apps.uploads import avg_days as AD
     try:
         row = AD.clean_manual(body)
@@ -927,7 +927,7 @@ def save_customer_average_payment_row(body: dict, db: Session = Depends(get_db),
 @router.delete("/master-data/customer-average-payment-days/row")
 def delete_customer_average_payment_row(name: str, db: Session = Depends(get_db), user=Depends(_require_user)):
     _not_salesperson(user)
-    from apps.analytics.payment_days import normalize_customer_name
+    from apps.reports.payment_days import normalize_customer_name
     rows, meta = _avg_payload(db)
     key = normalize_customer_name(name)
     left = [r for r in rows if normalize_customer_name(r.get("customerName")) != key]

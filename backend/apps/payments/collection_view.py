@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from apps.reconciliation.matching import CHEQUE_NARRATION
+from apps.reconciliation.matching import is_cheque
 from apps.legacy_api.common import _require_user, _rows, _upload_admin, business_today, get_db
 from apps.reconciliation.banks import week_label
 from apps.reconciliation.consolidated import CRORE, bank_code
@@ -62,7 +62,7 @@ def collections(db, start: str = "", end: str = "") -> dict:
         day = _day(r["date"])
         rows.append({"id": r["id"], "bank": bank_code(r["bank"]), "date": day.isoformat(), "particulars": r["particulars"] or "",
                      "utr": r["utr"] or "", "amount": float(r["amount"] or 0), "month": f"{day:%b}'{day:%y}", "weekly": week_label(day),
-                     "type": "CHEQUE" if r["type"] == "REGULAR" and CHEQUE_NARRATION.search(r["particulars"] or "") else r["type"], "customer": r["customer"] or "", "customerId": r["customerId"] or None})
+                     "type": "CHEQUE" if r["type"] == "REGULAR" and is_cheque(r["particulars"], r["utr"]) else r["type"], "customer": r["customer"] or "", "customerId": r["customerId"] or None})
     return {"rows": rows, "start": s.isoformat(), "end": e.isoformat(), "lastDate": _day(latest["d"]).isoformat(),
             "lastUploaded": latest["u"].isoformat() if latest["u"] else None}
 

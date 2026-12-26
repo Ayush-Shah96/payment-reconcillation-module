@@ -13,7 +13,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from apps.legacy_api.common import _require_user, _rows, get_db
+from core.common import _require_user, _rows, get_db
 from apps.reconciliation import balances
 from apps.reconciliation.routes import _require_admin
 from apps.reconciliation.store import ALLOCATION, COLLECTED, LINE, TABLE, table_exists

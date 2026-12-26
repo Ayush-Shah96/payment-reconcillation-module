@@ -16,7 +16,7 @@ from pathlib import Path
 from datetime import date, datetime
 from decimal import Decimal
 
-from apps.reconciliation.namematch import loose_key, name_segments, narration_match, pick_one, strip_leading_code, structural_match
+from apps.reconciliation.namematch import loose_key, name_segments, narration_match, pick_one, strip_leading_code, structural_match, clean_sender
 
 CORPORATE_WORDS = {"PRIVATE", "PVT", "LIMITED", "LTD", "LLP", "CO", "COMPANY", "THE"}
 INVOICE_REF = re.compile(r"\b[A-Z]\d{5}\b")
@@ -59,6 +59,7 @@ def extract_company(particulars: str) -> tuple[str | None, str | None]:
         match = pattern.search(narration)
         if match:
             name = clean_name(match.group(group))
+            name = clean_name(clean_sender(name)) if name else name
             if name:
                 name = strip_leading_code(name) or name
             if name and re.match(r"(?:CHQ|CHEQUE|CLG|CLEARING|DEP)\b", name, re.I):
@@ -294,6 +295,7 @@ def match_customer(
     def found(customer, method, score):
         return {**customer, "_matchMethod": method, "_matchScore": score}
 
+    company = clean_sender(company) if company else company
     company = (strip_leading_code(company) or company) if company else company
     key = name_key(company) if company else ""
     sender = loose_key(company) if company else ""

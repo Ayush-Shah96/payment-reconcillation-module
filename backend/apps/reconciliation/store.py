@@ -267,6 +267,20 @@ _CREATE = [
     # Where a receipt's customer came from (CHEQUE = the cheque register) and the bank's own reference, besides the UTR.
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "customerSource" text',
     'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "bankRef" text',
+    # ON ACC: money (all of it, or what the chosen invoices leave) that Accounts posts to the customer without a bill.
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "onAccount" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "onAccountNote" text',
+    'ALTER TABLE recon.receipt ADD COLUMN IF NOT EXISTS "adminNote" text',
+    # Why each rupee of a hold was released (apps/reconciliation/holds.py).
+    """CREATE TABLE IF NOT EXISTS recon.hold_release (
+        id text PRIMARY KEY, "holdId" text REFERENCES recon.payment_hold(id) ON DELETE CASCADE, "receiptId" text,
+        "customerKey" text NOT NULL, "invoiceKey" text NOT NULL, "invoiceId" text, amount numeric(18,2) NOT NULL,
+        "uploadDate" date, kind text NOT NULL, "byName" text, note text, "createdAt" timestamp NOT NULL DEFAULT now())""",
+    'CREATE INDEX IF NOT EXISTS hold_release_hold_idx ON recon.hold_release ("holdId")',
+    'CREATE INDEX IF NOT EXISTS hold_release_reduction_idx ON recon.hold_release ("uploadDate", "customerKey", "invoiceKey")',
+    'CREATE INDEX IF NOT EXISTS hold_release_receipt_idx ON recon.hold_release ("receiptId", "invoiceId")',
+    # A note the salesman writes for Accounts against one invoice.
+    'ALTER TABLE recon.allocation ADD COLUMN IF NOT EXISTS note text',
     """CREATE TABLE IF NOT EXISTS recon.audit (
         id text PRIMARY KEY,
         "userId" text,
@@ -288,7 +302,24 @@ def ensure_table(db) -> None:
                {"namespace": _SCHEMA_LOCK_NAMESPACE, "lock_id": _SCHEMA_LOCK_ID})
     for statement in _CREATE:
         db.execute(text(statement))
+    _start_hold_ledger(db)
     repair_imported_text(db)
+
+
+def _start_hold_ledger(db) -> None:
+    """One-time: outstanding reductions from before this ledger are history, and what was already released stays released."""
+    if db.execute(text("SELECT 1 FROM recon.setting WHERE key='holdReleaseFrom'")).first():
+        return
+    since = None
+    if db.execute(text("""SELECT to_regclass('public."CollectionsCollectedEntry"')""")).scalar():
+        since = db.execute(text('SELECT MAX("uploadDate") FROM public."CollectionsCollectedEntry"')).scalar()
+    db.execute(text("INSERT INTO recon.setting (key,value,\"updatedAt\") VALUES ('holdReleaseFrom',:v,now()) ON CONFLICT (key) DO NOTHING"),
+               {"v": str(since or "2000-01-01")})
+    db.execute(text(f'''INSERT INTO recon.hold_release (id,"holdId","receiptId","customerKey","invoiceKey",amount,kind,"createdAt")
+        SELECT 'legacy-' || h.id, h.id, h."receiptId", h."customerKey", '', h.amount - h."activeAmount", 'LEGACY', now()
+        FROM recon.payment_hold h JOIN {TABLE} r ON r.id=h."receiptId"
+        WHERE r.excluded=false AND h."customerKey" IS NOT NULL AND h.amount - h."activeAmount" > 0.004
+        ON CONFLICT (id) DO NOTHING'''))
 
 
 _REAL_UTR = ("NONREF", "NA", "N/A", "NIL", "NULL", "")
@@ -380,7 +411,8 @@ def create_payment_hold(db, receipt_id: str, customer_id: str | None, amount) ->
     db.execute(text('''INSERT INTO recon.payment_hold (id,"receiptId","customerKey",amount,"activeAmount","createdAt")
         VALUES (:id,:rid,:ck,:amt,:amt,now())
         ON CONFLICT ("receiptId","customerKey") DO UPDATE SET amount=EXCLUDED.amount,
-          "activeAmount"=EXCLUDED.amount, "releasedAt"=NULL, "releaseNote"=NULL'''),
+          "activeAmount"=GREATEST(EXCLUDED.amount - COALESCE((SELECT SUM(x.amount) FROM recon.hold_release x WHERE x."holdId"=recon.payment_hold.id),0),0),
+          "releasedAt"=NULL, "releaseNote"=NULL'''),
         {"id": new_id(), "rid": receipt_id, "ck": str(customer_id), "amt": amount})
 
 def active_holds_by_customer(db, customer_ids=None) -> dict[str, float]:

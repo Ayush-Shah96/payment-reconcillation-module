@@ -15,7 +15,7 @@ from sqlalchemy import text
 from apps.reconciliation.matching import match_collected, suggest
 from apps.reconciliation.parser import INVOICE_REF
 from apps.reconciliation.store import ALLOCATION, COLLECTED, SETTING, TABLE, num, one_of, rows_of
-from config.settings import settings as app_settings
+from core.settings import settings as app_settings
 
 LEDGER = 'public."OutstandingLedger"'
 ENTRIES = 'public."CollectionsCollectedEntry"'

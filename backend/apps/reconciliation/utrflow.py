@@ -117,7 +117,6 @@ def learn_from_save(db, user, row: dict, invoices: list[dict], saved: list[dict]
         if not saved:
             return None
         final = {a["invoiceNumber"]: round(float(a["amount"]), 2) for a in saved}
-        learn_sender(db, user, row, row["ck"])
         refs = [x for x in (row.get("refs") or "").split(",") if x]
         sug = suggest(invoices, num(row["amount"]), refs=refs, profile=profile, pay_date=pay_date, cheque=cheque)
         same = {k.upper(): round(v, 2) for k, v in (sug["picks"] or {}).items()} == {k.upper(): v for k, v in final.items()}

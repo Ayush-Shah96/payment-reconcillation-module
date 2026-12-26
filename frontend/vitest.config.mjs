@@ -4,5 +4,5 @@ import path from 'node:path';
 export default defineConfig({
   plugins: [react()],
   resolve: { alias: [{ find: '@', replacement: path.resolve(process.cwd(), 'src') }] },
-  test: { environment: 'jsdom', globals: true, include: ['src/test/**/*.test.jsx', 'src/test/**/*.test.js'] },
+  test: { environment: 'jsdom', globals: true, include: ['tests/**/*.test.jsx', 'tests/**/*.test.js'] },
 });

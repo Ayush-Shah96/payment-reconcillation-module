@@ -3,10 +3,10 @@ from fastapi import APIRouter
 import json
 import re
 import bcrypt
-from config.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
-from infrastructure import response_cache
-from apps.legacy_api.common import *
-from apps.legacy_api.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
+from core.tab_access import FULL_ACCESS_ROLES, TAB_ACCESS_ITEMS, TAB_ACCESS_SETTING_PREFIX, normalize_tab_access
+from core import response_cache
+from core.common import *
+from core.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
 router = APIRouter(tags=['Users'])
 CREATABLE_ROLES = {"SUPER_ADMIN","ADMIN","USER","COLLECTION_HEAD","COLLECTION_AGENT","SALES_REP","SALESMAN","OPS_HEAD","ACCOUNTANT"}
 
@@ -50,7 +50,7 @@ def list_users_for_app_access(db: Session = Depends(get_db), user=Depends(_requi
     # App Access groups users by their actual department. The previous endpoint
     # omitted this field, so the UI treated everyone as "General" and showed
     # zero members for departments such as Accounts or Sales.
-    from apps.settings.mapping import user_departments, department_for
+    from apps.users.mapping import user_departments, department_for
     explicit = user_departments(db)
     for item in users:
         item["department"] = department_for(item.get("role"), explicit.get(str(item["id"])))

@@ -20,7 +20,7 @@ from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from apps.sales.sync import match_salesperson  # noqa: E402
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 
 
 def pretty(name):

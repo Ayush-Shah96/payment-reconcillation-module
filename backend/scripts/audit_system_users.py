@@ -24,8 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
-from apps.legacy_api.common import _visible_salesman_names  # noqa: E402
-from config.settings import settings  # noqa: E402
+from core.common import _visible_salesman_names  # noqa: E402
+from core.settings import settings  # noqa: E402
 from scripts.find_unused_users import OWN_TABLES, foreign_keys  # noqa: E402
 
 # ---- the target lists, as given ----

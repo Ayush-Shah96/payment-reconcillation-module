@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import create_engine, text  # noqa: E402
 
-from config.settings import settings  # noqa: E402
+from core.settings import settings  # noqa: E402
 
 CORE = ["recon.receipt", "recon.statement_line", "recon.allocation", "recon.collected", "recon.cheque",
         "recon.ledger_entry", "recon.suggestion_log", "recon.audit"]

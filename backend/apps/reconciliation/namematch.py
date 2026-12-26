@@ -26,6 +26,30 @@ def loose_key(value: str) -> str:
     return "".join(tokens(value))
 
 
+# A bank reference and slashes glued in front of the sender's name: "RATNR52026122100874160///////////// SARASWATI CHEMICAL".
+_GLUED_REF = re.compile(r"^(?:[\s/|:.-]*\b(?=[A-Z0-9]*\d{6})[A-Z0-9]{8,}\b)+[\s/|:.-]+", re.I)
+
+
+def clean_sender(name: str) -> str:
+    text = str(name or "").strip()
+    return _GLUED_REF.sub("", text).strip(" /|-") or text
+
+
+# The ways banks and the customer list write one and the same trade word.
+_SAME_WORD = {"CHEM": "CHEMICAL", "CHEMI": "CHEMICAL", "CHEMICALS": "CHEMICAL", "CHEMS": "CHEMICAL",
+              "FERT": "FERTILIZER", "FERTS": "FERTILIZER", "FERTILIZERS": "FERTILIZER", "FERTILISER": "FERTILIZER", "FERTILISERS": "FERTILIZER",
+              "CORP": "CORPORATION", "CORPN": "CORPORATION", "CORPO": "CORPORATION", "CORPORATIO": "CORPORATION", "CORPORATI": "CORPORATION",
+              "ENTERPRISES": "ENTERPRISE", "ENTP": "ENTERPRISE", "INDS": "INDUSTRY", "INDUSTRIES": "INDUSTRY",
+              "AGENCIES": "AGENCY", "SOLVENTS": "SOLVENT", "INTERMEDIATES": "INTERMEDIATE", "ORGANICS": "ORGANIC",
+              "TRADERS": "TRADER", "PHARMACEUTICALS": "PHARMACEUTICAL", "PRODUCTS": "PRODUCT", "POLYMERS": "POLYMER",
+              "COLOURS": "COLOUR", "COLORS": "COLOUR", "COLOR": "COLOUR", "PAINTS": "PAINT"}
+
+
+def spelled(value: str) -> tuple[str, ...]:
+    """The words of a name with the usual trade-word spellings made equal (CHEMI. = CHEMICALS)."""
+    return tuple(_SAME_WORD.get(t, t) for t in tokens(value))
+
+
 def pick_one(found: list[dict]) -> dict | None:
     """The only candidate; among records that carry the very same name, the only one that has open invoices."""
     if len(found) == 1:
@@ -34,6 +58,9 @@ def pick_one(found: list[dict]) -> dict | None:
         with_open = [c for c in found if c.get("_open")]
         if len(with_open) == 1:
             return with_open[0]
+        # The same record entered twice, letter for letter, with nothing open on either: it is an advance from that customer.
+        if not with_open and len({" ".join(str(c["name"]).upper().split()) for c in found}) == 1:
+            return min(found, key=lambda c: str(c["id"]))
     return None
 
 
@@ -60,6 +87,14 @@ def structural_match(company: str, customers: list[dict]) -> tuple[dict, str, fl
         if cut:
             hit = pick_one(cut)
             return (hit, "cut_off_name", 0.95) if hit else None
+
+    mine = spelled(company)
+    respelt = [c for _k, c in keyed if spelled(c["name"]) == mine]       # CHEMI. & SOLVENTS = Chemicals Solvent
+    if not respelt and len(mine) >= 2 and len("".join(mine)) >= SINGLE_WORD_MIN:
+        respelt = [c for _k, c in keyed if spelled(c["name"])[:len(mine)] == mine]      # and the bank cut it off
+    if respelt:
+        hit = pick_one(respelt)
+        return (hit, "same_words", 0.94) if hit else None
 
     short = [c for _k, c in keyed if _abbreviates(words, tokens(c["name"]))]
     if short:
@@ -103,8 +138,23 @@ def name_segments(narration: str) -> list[str]:
 
 def narration_match(narration: str, customers: list[dict]) -> dict | None:
     """For narrations no rule can read: a customer whose whole (long enough) name appears inside the text."""
-    text = "".join(tokens(narration))
-    found = [(k, c) for k, c in ((loose_key(c["name"]), c) for c in customers) if len(k) >= SINGLE_WORD_MIN and k in text]
+    words = tokens(narration)
+    text = "".join(words)
+    starts, at = set(), 0
+    for word in words:
+        starts.add(at)
+        at += len(word)
+    ends = starts | {len(text)}
+
+    def whole_words(k):
+        """The name starts where a word starts and ends where one ends: never a piece cut out of the middle of a word."""
+        pos = text.find(k)
+        while pos >= 0:
+            if pos in starts and pos + len(k) in ends:
+                return True
+            pos = text.find(k, pos + 1)
+        return False
+    found = [(k, c) for k, c in ((loose_key(c["name"]), c) for c in customers) if len(k) >= SINGLE_WORD_MIN and whole_words(k)]
     if not found:
         return None
     longest, _ = max(found, key=lambda item: len(item[0]))

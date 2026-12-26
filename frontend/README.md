@@ -17,7 +17,7 @@ The Vite development server proxies `/api` to `http://127.0.0.1:8080` by default
 
 ## Authentication compatibility
 
-The old NextAuth client calls are routed through `src/compat/auth.jsx`. After login, the access token is stored locally and automatically attached to existing same-origin `/api` fetch calls. This lets the original pages keep their existing fetch URLs and request bodies without redesigning the UI.
+The old NextAuth client calls are routed through `src/lib/shared/auth.jsx`. After login, the access token is stored locally and automatically attached to existing same-origin `/api` fetch calls. This lets the original pages keep their existing fetch URLs and request bodies without redesigning the UI.
 
 ## Build
 

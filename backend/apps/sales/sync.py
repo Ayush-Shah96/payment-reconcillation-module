@@ -14,7 +14,7 @@ from apps.customers.salesman_alias import NONE_LABEL, canonical
 
 from sqlalchemy import text
 
-from apps.analytics.payment_days import normalize_customer_name
+from apps.reports.payment_days import normalize_customer_name
 
 MAX_NAME_WORDS = 6
 

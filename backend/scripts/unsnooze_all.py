@@ -6,7 +6,7 @@ It changes only the snooze flag and date. Invoices and amounts are not touched.
 """
 from sqlalchemy import text
 
-from apps.legacy_api.common import _rows, get_db
+from core.common import _rows, get_db
 
 session = get_db()
 db = next(session)
