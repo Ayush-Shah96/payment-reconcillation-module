@@ -38,6 +38,15 @@ def _paise(value) -> int:
     return int(round(float(value or 0) * 100))
 
 
+def real_refs(refs, invoices: list[dict]) -> set[str]:
+    """The narration references that can be invoice numbers of this customer: an open one, or one in the same series (same
+    leading letters, so it may be an already settled bill). Bank codes such as "NR1234" or "P2M123" are ignored."""
+    numbers = {str(i["invoiceNumber"]).upper() for i in invoices}
+    series = {re.match(r"[A-Z]*", n).group() for n in numbers} - {""}
+    found = {str(r).strip().upper() for r in refs or () if str(r).strip()}
+    return {r for r in found if r in numbers or re.match(r"[A-Z]*", r).group() in series}
+
+
 def tds_paise(invoice_amount, taxable_value=None) -> int:
     """TDS in paise: 0.1% of the explicit OS taxable-value field, or invoice / 1.18 when absent."""
     base = float(taxable_value) if taxable_value not in (None, "") else float(invoice_amount or 0) / (1 + GST_RATE)
@@ -145,7 +154,7 @@ def best_case(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = 
     # Explicit invoice references from the bank narration take precedence. A reference
     # set is used only if every referenced invoice is present and their total fits the
     # receipt. If the receipt is smaller than the referenced total, ask the user instead.
-    wanted = {str(r).strip().upper() for r in refs if str(r).strip()}
+    wanted = real_refs(refs, invoices)
     named = [item for item in items if str(item[0]["invoiceNumber"]).upper() in wanted]
     if wanted:
         # An explicit invoice reference that is absent / already settled / not open is
@@ -189,7 +198,7 @@ def suggest(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] = ()
     items = [(i, _paise(i["outstanding"])) for i in oldest_first(invoices) if _paise(i["outstanding"]) > 0]
     if target <= 0 or not items:
         return {}, ""
-    wanted = {str(r).strip().upper() for r in refs if str(r).strip()}
+    wanted = real_refs(refs, invoices)
     named = [x for x in items if x[0]["invoiceNumber"].upper() in wanted]
     if wanted:
         if len(named) != len(wanted):
@@ -366,7 +375,7 @@ def auto_choose(invoices: list[dict], amount, refs: tuple[str, ...] | list[str] 
     best = best_case(invoices, amount, refs=refs, cheque=cheque)
     first = fifo(invoices, amount)
     n_best, n_fifo = settled_count(invoices, best), settled_count(invoices, first)
-    named = bool([r for r in refs if str(r).strip()]) and bool(best)
+    named = bool(real_refs(refs, invoices)) and bool(best)
     if best and (named or n_best >= n_fifo):
         method, picks = "BEST", best
     elif first and n_fifo > n_best:

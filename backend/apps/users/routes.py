@@ -38,14 +38,14 @@ def _get_tab_access(db, target_id, target_role=None):
 @router.get("/users/app-access")
 def list_users_for_app_access(db: Session = Depends(get_db), user=Depends(_require_user)):
     if user["role"] in ("SUPER_ADMIN", "SUPERADMIN"):
-        clause = 'role::text NOT IN (\'ADMIN\',\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        clause = 'role::text NOT IN (\'SUPER_ADMIN\',\'SUPERADMIN\') AND COALESCE("isActive",true)=true'
         params = {}
     elif user["role"] == "ADMIN":
-        clause = '"createdById"=:uid AND role::text NOT IN (\'ADMIN\',\'SUPER_ADMIN\',\'SUPERADMIN\')'
+        clause = '"createdById"=:uid AND role::text NOT IN (\'ADMIN\',\'SUPER_ADMIN\',\'SUPERADMIN\') AND COALESCE("isActive",true)=true'
         params = {"uid": user["id"]}
     else:
         raise HTTPException(403, "Administrator access required")
-    users = _rows(db, f'''SELECT id,name,username,email,role::text AS role
+    users = _rows(db, f'''SELECT id,name,username,email,role::text AS role,"isActive" AS active
         FROM public."User" WHERE {clause} ORDER BY name''', params)
     # App Access groups users by their actual department. The previous endpoint
     # omitted this field, so the UI treated everyone as "General" and showed

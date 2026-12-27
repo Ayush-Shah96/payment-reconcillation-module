@@ -14,6 +14,7 @@ from sqlalchemy import text
 
 from apps.reconciliation.matching import match_collected, suggest
 from apps.reconciliation.parser import INVOICE_REF
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reconciliation.store import ALLOCATION, COLLECTED, SETTING, TABLE, num, one_of, rows_of
 from core.settings import settings as app_settings
 
@@ -53,8 +54,9 @@ def sync_register(db) -> None:
         SELECT e.id, e."asOn", e.kind, e."customerId", e."customerName", i.id, e."invoiceNumber", e."invoiceKey", e."dueDate",
                COALESCE(l.outstanding, e.amount), e.amount, e.salesman
         FROM {ENTRIES} e
-        LEFT JOIN LATERAL (SELECT id FROM public."Invoice" WHERE "customerId"=e."customerId"
-                           AND lower(btrim("invoiceNumber"))=e."invoiceKey" ORDER BY "updatedAt" DESC LIMIT 1) i ON TRUE
+        LEFT JOIN LATERAL (SELECT id FROM public."Invoice" i WHERE i."customerId"=e."customerId"
+                           AND lower(btrim(i."invoiceNumber"))=e."invoiceKey" AND {invoice_document_type_sql("i")}
+                           ORDER BY i."updatedAt" DESC LIMIT 1) i ON TRUE
         LEFT JOIN LATERAL (SELECT outstanding FROM {LEDGER} WHERE "customerId"=e."customerId" AND "invoiceKey"=e."invoiceKey"
                            AND (CASE WHEN e.kind='UPLOAD' THEN "asOn" < e."asOn" ELSE "asOn" <= e."asOn" END)
                            ORDER BY "asOn" DESC LIMIT 1) l ON TRUE
@@ -180,7 +182,8 @@ def _open_invoices(db, cids: list[str]) -> dict[str, list[dict]]:
             i."outstandingAmount" AS total,
             i."outstandingAmount" - COALESCE((SELECT SUM(a.amount) FROM {ALLOCATION} a JOIN {TABLE} r ON r.id = a."receiptId"
                 WHERE a."invoiceId" = i.id AND r.status <> 'REJECTED' AND r.excluded = false AND a."mappedAt" >= i."updatedAt"), 0) AS outstanding
-            FROM public."Invoice" i WHERE i."isPaid" = false AND i."customerId" = ANY(:cids)''', {"cids": cids}):
+            FROM public."Invoice" i WHERE i."isPaid" = false AND i."customerId" = ANY(:cids)
+              AND {invoice_document_type_sql("i")}''', {"cids": cids}):
         out.setdefault(str(r["cid"]), []).append({"id": r["id"], "invoiceNumber": r["number"], "total": num(r["total"]),
             "outstanding": num(r["outstanding"]), "dueDate": _day(r["due"]).isoformat() if r["due"] else None,
             "invoiceDate": _day(r["inv_date"]).isoformat() if r["inv_date"] else None})

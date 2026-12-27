@@ -1,14 +1,31 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSession } from 'next-auth/react';
+import { useEffectiveSession } from '@/lib/shared/effective-session';
+import { formatRoleAmount } from '@/lib/shared/format';
 import { Icon, SearchBox } from '@/app/shared/ui';
-import { dateLabel, inr, money, responseError } from '@/lib/shared/format';
+import { dateLabel, money, responseError } from '@/lib/shared/format';
+import { ActiveFilters, ColumnHeader, useColumnTable } from '@/app/shared/ColumnFilters';
 
 /** Payments > Payment Collection (administrators only). View and download: nothing here can be uploaded or edited. */
 const PAGE = 300;
+const isCheque = (row) => !!row.isCheque || row.type === 'CHEQUE';
 const TYPES = { REGULAR: 'bg-slate-100 text-slate-700', DISCOUNTING: 'bg-violet-50 text-violet-700', CHEQUE: 'bg-amber-50 text-amber-800', ADVANCE: 'bg-sky-50 text-sky-700' };
 const field = 'h-9 rounded-lg border border-[#d5d9e2] bg-white px-2.5 text-[12.5px] focus:border-[#1b4f99] focus:outline-none';
 const th = 'border-b border-[#e0e4ec] bg-[#f6f8fb] px-3 py-2.5 text-left text-[10px] font-semibold uppercase tracking-[0.06em] text-gray-500 whitespace-nowrap';
 const td = 'border-b border-[#eef0f4] px-3 py-1.5';
+const COLUMNS = [
+  { key: 'bank', label: 'Bank', type: 'text', value: r => r.bank },
+  { key: 'date', label: 'Date', type: 'date', value: r => r.date },
+  { key: 'particulars', label: 'Particulars', type: 'text', value: r => r.particulars },
+  { key: 'utr', label: 'UTR', type: 'text', value: r => r.utr || 'No UTR', search: r => r.particulars },
+  { key: 'amount', label: 'Amount', type: 'number', value: r => r.amount },
+  { key: 'inCr', label: 'In Cr', type: 'number', value: r => r.amount / 1e7 },
+  { key: 'month', label: 'Month', type: 'text', value: r => r.month },
+  { key: 'weekly', label: 'Weekly', type: 'text', value: r => r.weekly },
+  { key: 'type', label: 'Type', type: 'text', value: r => isCheque(r) ? 'CHEQUE' : r.type },
+  { key: 'customer', label: 'Customer', type: 'text', value: r => r.customer || 'Not matched' },
+];
 
 async function saveFile(url, fallbackName) {
   const res = await fetch(url, { cache: 'no-store' });
@@ -89,10 +106,15 @@ function InvoicesPopup({ customer, onClose }) {
 }
 
 export default function PaymentCollection() {
+  const { data: session } = useSession();
+  const { effectiveUser, isImpersonating } = useEffectiveSession();
+  const me = (isImpersonating ? effectiveUser : session?.user) || {};
   const [data, setData] = useState(null);
   const [range, setRange] = useState({ start: '', end: '' });       // empty: the latest month, which moves on by itself
   const [bank, setBank] = useState('');
   const [type, setType] = useState('');
+  const [company, setCompany] = useState('');
+  const [utr, setUtr] = useState('');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE);
   const [error, setError] = useState('');
@@ -115,26 +137,31 @@ export default function PaymentCollection() {
     window.addEventListener('focus', load);
     return () => { clearInterval(timer); window.removeEventListener('focus', load); };
   }, [load]);
-  useEffect(() => { setLimit(PAGE); }, [range, bank, type, search]);
-
   const all = data?.rows || [];
   // `base` feeds the cards, so picking one card does not zero the others.
   const base = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return (data?.rows || []).filter((r) => (!bank || r.bank === bank)
+      && (!company || (r.customer || 'Not matched') === company)
+      && (!utr || (r.utr || 'No UTR') === utr)
       && (!needle || `${r.customer || 'not matched'} ${r.particulars} ${r.utr}`.toLowerCase().includes(needle)));
-  }, [data, bank, search]);
-  const rows = useMemo(() => (!type ? base : base.filter((r) => (type === 'UNMATCHED' ? !r.customerId : r.type === type))), [base, type]);
+  }, [data, bank, company, utr, search]);
+  const rows = useMemo(() => (!type ? base : base.filter((r) => (type === 'UNMATCHED' ? !r.customerId : type === 'CHEQUE' ? isCheque(r) : r.type === type))), [base, type]);
+  const table = useColumnTable(rows, COLUMNS);
+  const shownRows = table.rows;
+  useEffect(() => { setLimit(PAGE); }, [range, bank, type, company, utr, search, table.filters, table.sort]);
   const sum = (list) => list.reduce((s, r) => s + r.amount, 0);
   const cards = [
     ['Total collected', sum(base), `${base.length.toLocaleString('en-IN')} receipts`, ''],
     ['Regular', sum(base.filter((r) => r.type === 'REGULAR')), 'bank transfers', 'REGULAR'],
-    ['Cheque', sum(base.filter((r) => r.type === 'CHEQUE')), 'cheque deposits', 'CHEQUE'],
+    ['Cheque', sum(base.filter(isCheque)), 'cheque deposits', 'CHEQUE'],
     ['Discounting', sum(base.filter((r) => r.type === 'DISCOUNTING')), 'discounting receipts', 'DISCOUNTING'],
     ['Customer not matched', sum(base.filter((r) => !r.customerId)), `${base.filter((r) => !r.customerId).length} receipts`, 'UNMATCHED'],
   ];
-  const options = (key) => [...new Set(all.map((r) => r[key]))].sort();
-  const params = new URLSearchParams({ start: data?.start || '', end: data?.end || '', bank, type, q: search.trim() });
+  const options = (key) => [...new Set(all.map((r) => r[key]).filter(Boolean))].sort();
+  const companies = [...new Set(all.map((r) => r.customer || 'Not matched'))].sort((a, b) => a.localeCompare(b));
+  const utrs = [...new Set(all.map((r) => r.utr || 'No UTR'))].sort((a, b) => a.localeCompare(b));
+  const params = new URLSearchParams({ start: data?.start || '', end: data?.end || '', bank, type, company, utr, q: search.trim() });
   const uploaded = data?.lastUploaded ? new Date(data.lastUploaded).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
 
   return <div className="flex h-full min-h-0 flex-col gap-3">
@@ -143,42 +170,45 @@ export default function PaymentCollection() {
       <label className="flex items-center gap-1.5 text-[12px] text-gray-500">To<input type="date" className={field} value={range.end || data?.end || ''} onChange={(e) => setRange({ start: range.start || data?.start || '', end: e.target.value })} /></label>
       <select aria-label="Bank" className={field} value={bank} onChange={(e) => setBank(e.target.value)}><option value="">All banks</option>{options('bank').map((b) => <option key={b}>{b}</option>)}</select>
       <select aria-label="Type" className={field} value={type} onChange={(e) => setType(e.target.value)}><option value="">All types</option>{options('type').map((t) => <option key={t}>{t}</option>)}<option value="UNMATCHED">Customer not matched</option></select>
-      <SearchBox value={search} onChange={setSearch} placeholder="Search customer or narration" />
+      <select aria-label="Company" className={field} value={company} onChange={(e) => setCompany(e.target.value)}><option value="">All companies</option>{companies.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+      <select aria-label="UTR" className={`${field} max-w-[220px]`} value={utr} onChange={(e) => setUtr(e.target.value)}><option value="">All UTRs</option>{utrs.map((ref) => <option key={ref} value={ref}>{ref}</option>)}</select>
+      <SearchBox value={search} onChange={setSearch} placeholder="Search customer, UTR or narration" />
       <div className="flex-1" />
       {uploaded && <span className="text-[11.5px] text-gray-400">Latest entry {dateLabel(data.lastDate)} · uploaded {uploaded}</span>}
-      <DownloadButton url={`/api/payment-collection/download?${params}`} name="Payment_Collection.xlsx" onError={setError} disabled={!rows.length} />
+      <DownloadButton url={`/api/payment-collection/download?${params}`} name="Payment_Collection.xlsx" onError={setError} disabled={!shownRows.length} />
     </div>
     {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[12px] text-red-700">{error}</p>}
     <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
       {cards.map(([label, value, sub, key]) => <button type="button" key={label} aria-pressed={type === key} onClick={() => setType(type === key ? '' : key)} className={`rounded-xl border px-3 py-2 text-left transition-colors hover:border-[#1b4f99] ${type === key ? 'border-[#1b4f99] bg-[#f4f7ff] ring-1 ring-[#1b4f99]' : 'border-[#e0e4ec] bg-white'}`}>
         <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{label}</p>
-        <p className="text-[16px] font-semibold tabular-nums text-gray-900" title={`₹${money(value)}`}>{inr(value)}</p>
+        <p className="text-[16px] font-semibold tabular-nums text-gray-900" title={`₹${money(value)}`}>{formatRoleAmount(value, me.role)}</p>
         <p className="text-[10.5px] text-gray-400">{sub}</p>
       </button>)}
     </div>
+    <ActiveFilters table={table} />
     <div className="min-h-[240px] flex-1 overflow-auto rounded-xl border border-[#e0e4ec] bg-white">
       <table className="w-full min-w-[1100px] text-[12px]">
-        <thead className="sticky top-0 z-10"><tr>{['Bank', 'Date', 'Particulars', 'UTR', 'Amt', 'In Cr', 'Month', 'Weekly', 'Type', 'Customer'].map((h) => <th key={h} className={`${th} ${h === 'Amt' || h === 'In Cr' ? '!text-right' : ''}`}>{h}</th>)}</tr></thead>
+        <thead className="sticky top-0 z-10"><tr>{COLUMNS.map((c) => <ColumnHeader key={c.key} table={table} column={c.key} className={th} />)}</tr></thead>
         <tbody>
           {!data && !error && <tr><td colSpan={10} className="py-10 text-center text-gray-400">Loading…</td></tr>}
-          {data && !rows.length && <tr><td colSpan={10} className="py-10 text-center text-gray-400">{all.length ? 'Nothing matches these filters.' : 'No collections for these dates. They appear here once the accounts team uploads the bank statements.'}</td></tr>}
-          {rows.slice(0, limit).map((r) => <tr key={r.id} className="hover:bg-[#f8faff]">
+          {data && !shownRows.length && <tr><td colSpan={10} className="py-10 text-center text-gray-400">{all.length ? 'Nothing matches these filters.' : 'No collections for these dates. They appear here once the accounts team uploads the bank statements.'}</td></tr>}
+          {shownRows.slice(0, limit).map((r) => <tr key={r.id} className="hover:bg-[#f8faff]">
             <td className={`${td} whitespace-nowrap font-medium`}>{r.bank}</td>
             <td className={`${td} whitespace-nowrap`}>{dateLabel(r.date)}</td>
             <td className={`${td} max-w-[280px] truncate text-gray-500`} title={r.particulars}>{r.particulars}</td>
             <td className={`${td} max-w-[150px] truncate text-gray-500`} title={r.utr}>{r.utr || '—'}</td>
-            <td className={`${td} whitespace-nowrap text-right font-semibold tabular-nums`}>{money(r.amount)}</td>
+            <td className={`${td} whitespace-nowrap text-right font-semibold tabular-nums`}>{formatRoleAmount(r.amount, me.role)}</td>
             <td className={`${td} text-right tabular-nums text-gray-500`}>{(r.amount / 1e7).toFixed(2)}</td>
             <td className={`${td} whitespace-nowrap`}>{r.month}</td>
             <td className={`${td} whitespace-nowrap`}>{r.weekly}</td>
-            <td className={td}><span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${TYPES[r.type] || TYPES.REGULAR}`}>{r.type}</span></td>
+            <td className={td}><span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${TYPES[r.type] || TYPES.REGULAR}`}>{r.type}</span>{isCheque(r) && r.type !== 'CHEQUE' && <span className="ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">CHEQUE</span>}</td>
             <td className={`${td} min-w-[220px]`}>{r.customerId
               ? <button type="button" onClick={() => setPopup({ id: r.customerId, name: r.customer })} title="View open invoices" className="text-left font-medium text-[#1b4f99] hover:underline">{r.customer}</button>
               : <span className="text-gray-400">{r.customer || 'Not matched'}</span>}</td>
           </tr>)}
         </tbody>
       </table>
-      {rows.length > limit && <div className="p-3 text-center"><button type="button" className="rounded-lg border border-[#d5d9e2] px-3 py-1.5 text-[12px]" onClick={() => setLimit((n) => n + PAGE)}>Show more ({(rows.length - limit).toLocaleString('en-IN')} left)</button></div>}
+      {shownRows.length > limit && <div className="p-3 text-center"><button type="button" className="rounded-lg border border-[#d5d9e2] px-3 py-1.5 text-[12px]" onClick={() => setLimit((n) => n + PAGE)}>Show more ({(shownRows.length - limit).toLocaleString('en-IN')} left)</button></div>}
     </div>
     {popup && <InvoicesPopup customer={popup} onClose={() => setPopup(null)} />}
   </div>;

@@ -33,9 +33,12 @@ from apps.reconciliation import banks as bankparse, matching, balances, collecte
 from apps.reconciliation import parties as party_rules
 from apps.reconciliation import holds, voucher_sheet, allocate
 from apps.reconciliation.namematch import clean_sender, loose_key, spelled, tokens as name_tokens
+from apps.reconciliation import company as company_match
+from apps.reconciliation.namematch import safe_match, names_several, loose_key
 from apps.reconciliation.parser import parse_statement_rows, name_key, match_customer, extract_company, invoice_refs, dedupe_key
 from apps.reconciliation.consolidated import build_consolidated_workbook, build_statement_workbook, utr_or_remark
 from apps.reconciliation import kinds, utrmap, utrflow
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reconciliation.cache import bump_version, cached_read
 from apps.reconciliation.store import (TABLE, ALLOCATION, LINE, CHEQUE, table_exists, load_rules, save_rules, remember_own_names, audit as _audit,
                                        new_id as _id, load_aliases, save_alias, load_sender_memory, save_sender_memory, load_profile, save_profile, log_suggestion, load_payer_kinds, save_payer_kind, create_payment_hold, active_holds_by_customer, load_statement_range, save_statement_range, one_of as _one, rows_of as _rows, num as _num)
@@ -134,16 +137,18 @@ def _candidates(open_invoices: list[dict], refs: list[str], amount: float) -> li
 
 def _customer_context(db):
     """Customers and their salesman, read (read-only) from the system's Customer / Invoice data."""
-    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"]), "_open": bool(r["open_n"]), "_count": int(r["open_n"])} for r in _rows(db, '''SELECT c.id, c.name,
+    customers = [{"id": r["id"], "name": r["name"], "_key": name_key(r["name"]), "_open": bool(r["open_n"]), "_count": int(r["open_n"])} for r in _rows(db, f'''SELECT c.id, c.name,
             COALESCE(o.n, 0) AS open_n FROM public."Customer" c
-            LEFT JOIN (SELECT "customerId", COUNT(*) AS n FROM public."Invoice" WHERE "isPaid"=false GROUP BY "customerId") o ON o."customerId" = c.id''')]
+            LEFT JOIN (SELECT i."customerId", COUNT(*) AS n FROM public."Invoice" i
+                       WHERE i."isPaid"=false AND {invoice_document_type_sql("i")} GROUP BY i."customerId") o ON o."customerId" = c.id''')]
     index: dict = {}
     for c in customers:
         index.setdefault(c["_key"], []).append(c)
-    salesman_by_customer = {str(r["cid"]): r["salesman"] for r in _rows(db, '''SELECT DISTINCT ON ("customerId") "customerId" AS cid,
-            "extraFields"->>'Salesman' AS salesman FROM public."Invoice"
-            WHERE "extraFields"->>'Salesman' IS NOT NULL AND "extraFields"->>'Salesman' <> ''
-            ORDER BY "customerId", "invoiceDate" DESC NULLS LAST''')}
+    salesman_by_customer = {str(r["cid"]): r["salesman"] for r in _rows(db, f'''SELECT DISTINCT ON ("customerId") "customerId" AS cid,
+            i."extraFields"->>'Salesman' AS salesman FROM public."Invoice" i
+            WHERE i."extraFields"->>'Salesman' IS NOT NULL AND i."extraFields"->>'Salesman' <> ''
+              AND {invoice_document_type_sql("i")}
+            ORDER BY i."customerId", i."invoiceDate" DESC NULLS LAST''')}
     return customers, index, salesman_by_customer
 
 
@@ -162,11 +167,11 @@ _INVOICE_SQL = f'''SELECT * FROM (
                JOIN {TABLE} r ON r.id=a."receiptId" WHERE x."invoiceId"=i.id AND r.status <> 'REJECTED' AND r.excluded = false
                  AND EXISTS (SELECT 1 FROM recon.payment_hold h WHERE h."receiptId"=r.id AND h."customerKey"=r."customerKey" AND h."activeAmount">0)
                  {{exclude}}), 0) AS outstanding
-    FROM public."Invoice" i WHERE {{where}}) t'''
+    FROM public."Invoice" i WHERE {{where}} AND {{invoice_type}}) t'''
 
 
 def _effective_outstanding(db, invoice_id, exclude_receipt=None) -> Decimal:
-    sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex' if exclude_receipt else '', where='i.id = :iid')
+    sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex' if exclude_receipt else '', where='i.id = :iid', invoice_type=invoice_document_type_sql("i"))
     row = _one(db, sql, {"iid": invoice_id, **({"ex": exclude_receipt} if exclude_receipt else {})})
     return Decimal(str(row["outstanding"] or 0)) if row else Decimal("0")
 
@@ -263,29 +268,78 @@ def _remembered_owner(memory, customers, keys) -> dict | None:
 
 
 def _identify(company, particulars, customers, index, aliases, parties, memory=None, bank=None) -> dict | None:
-    """The customer of one credit: finance programme code, the sender a person confirmed before (programme code, remitter account),
-    then the name rules, then a second pass over the customer list, and last the confirmed sender NAME.
+    """The customer of one credit, strongest evidence first:
 
-    A name that differs from the matched customer in its leading initials ("B S Innovative" against "R R Innovative") is two
-    businesses, so it is not matched, unless a person linked that name to the customer by hand."""
+    1. a finance programme / collection code, or a payer account number confirmed before;
+    2. a sender name a person assigned or confirmed (or the accounts team's books booked);
+    3. the company in the customer master (company.py): all spellings and units of a company are one, then one record is chosen;
+    4. the older name rules, only when they also agree on how the name starts and add no other words.
+
+    A name that fits two different companies, or none, is left unmapped."""
+    sender = utrmap.sender_keys(particulars, company, bank)
+
+    def remembered(kinds):
+        return _remembered_owner(memory, customers, [k for k in sender if k[0] in kinds])
+
+    def of_company(records, method):
+        known = {cid for k in sender for cid in (memory or {}).get(f"{k[0]}:{k[1]}", [])}
+        owner = company_match.choose(records, known)
+        if not owner:
+            return None
+        units = [str(c["id"]) for c in records] if len(records) > 1 else []
+        return {**owner, "_matchMethod": method, "_siblings": units}
+
     programme = party_rules.programme_of(particulars, parties)
     if programme and programme["assign"]:
-        owner = next((c for c in customers if c["name"].casefold() == programme["customer"].casefold()), None)
+        records, _how = company_match.find(programme["customer"], "", customers)
+        owner = of_company(records, "finance_code")
         if owner:
-            return {**owner, "_matchMethod": "finance_code"}
-    sender = utrmap.sender_keys(particulars, company, bank)
-    strong = _remembered_owner(memory, customers, [k for k in sender if k[0] in ("prog", "acct")])
+            return owner
+    strong = remembered(("prog", "acct"))
     if strong:
         return strong
+    assigned = (aliases or {}).get(loose_key(company or ""))
+    if assigned:
+        owner = next((c for c in customers if str(c["id"]) == str(assigned)), None)
+        if owner:
+            return {**owner, "_matchMethod": "assigned_before"}
+    confirmed = remembered(("name",))
+    if confirmed:
+        return confirmed
+    if company_match.find(company, particulars, customers)[1] == "ambiguous" or names_several(particulars, customers):
+        return None
+    records, _how = company_match.find(company, particulars, customers)
+    if records:
+        return of_company(records, "company")
+
     hit = match_customer(company, customers, index, aliases=aliases, narration=particulars)
     if not hit:
         hit, _names = party_rules.match_by_list(particulars, company, customers)
         hit = {**hit, "_matchMethod": "customer_list"} if hit else None
     if hit and hit.get("_matchMethod") != "assigned_before":
         theirs, ours = party_rules.initials(company or ""), party_rules.initials(hit.get("name") or "")
-        if theirs and ours and theirs != ours:
+        if (theirs and ours and theirs != ours) or not safe_match(company, particulars, hit["name"], customers) \
+                or (company and not company_match.first_word_agrees(company, hit["name"])):
             hit = None
-    return hit or _remembered_owner(memory, customers, [k for k in sender if k[0] == "name"])
+    return hit
+
+
+def _pick_unit_by_amount(db, items: list[dict], customers: list[dict]) -> None:
+    """A company with several records: when exactly one of them has open invoices that explain the amount, use that one."""
+    for item in items:
+        if not item["customerId"] and not item.get("excluded") and not item.get("customerMatchConflict") and item.get("company"):
+            records, _how = company_match.find(item["company"], item["particulars"], customers)
+            item["siblings"] = [str(c["id"]) for c in records] if len(records) > 1 else None
+    wanted = [i for i in items if i.get("siblings")]
+    if not wanted:
+        return
+    open_by = _open_invoices(db, sorted({c for i in wanted for c in i["siblings"]}), [])
+    names = {str(c["id"]): c["name"] for c in customers}
+    for item in wanted:
+        fits = [c for c in item["siblings"] if matching.suggest(open_by.get(c, []), float(item["amount"]), item.get("refs") or ())[0]]
+        if len(fits) == 1:
+            item["customerId"] = next(c["id"] for c in customers if str(c["id"]) == fits[0])
+            item["customerName"] = names[fits[0]]
 
 
 _log = logging.getLogger(__name__)
@@ -335,7 +389,7 @@ def _rematch_unmatched(db, commit_every: int | None = None) -> int:
     refs_needed = sorted({ref.upper() for r in pending for ref in (r["refs"] or "").split(",") if ref})
     by_number: dict[str, set] = {}
     if refs_needed:
-        for r in _rows(db, 'SELECT "invoiceNumber" AS n, "customerId" AS ck FROM public."Invoice" WHERE upper("invoiceNumber") = ANY(:nums)', {"nums": refs_needed}):
+        for r in _rows(db, f'SELECT i."invoiceNumber" AS n, i."customerId" AS ck FROM public."Invoice" i WHERE upper(i."invoiceNumber") = ANY(:nums) AND {invoice_document_type_sql("i")}', {"nums": refs_needed}):
             by_number.setdefault(str(r["n"]).upper(), set()).add(str(r["ck"]))
     names = {c["id"]: c["name"] for c in customers}
     aliases = load_aliases(db)
@@ -689,13 +743,13 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
                     customer = None
         items.append({**credit, "excluded": bool(reason), "excludeReason": reason, "type": kind, "company": company, "refs": refs,
                       "key": hashlib.sha1(f"{base}#{occurrence[base]}".encode()).hexdigest(),
-                      "customerId": customer["id"] if customer else None})
+                      "customerId": customer["id"] if customer else None, "siblings": customer.get("_siblings") if customer else None})
 
     # No usable company name: an invoice number in the narration still identifies the customer.
     need_refs = sorted({ref for it in items if not it["excluded"] for ref in it["refs"]})
     if need_refs:
         by_number: dict[str, set] = {}
-        for r in _rows(db, 'SELECT "invoiceNumber" AS n, "customerId" AS ck FROM public."Invoice" WHERE upper("invoiceNumber") = ANY(:nums)',
+        for r in _rows(db, f'SELECT i."invoiceNumber" AS n, i."customerId" AS ck FROM public."Invoice" i WHERE upper(i."invoiceNumber") = ANY(:nums) AND {invoice_document_type_sql("i")}',
                        {"nums": [x.upper() for x in need_refs]}):
             by_number.setdefault(str(r["n"]).upper(), set()).add(str(r["ck"]))
         for it in items:
@@ -711,6 +765,8 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
                 it["customerId"] = owners.pop()
     for it in items:
         it["customerName"] = names.get(it["customerId"]) if it["customerId"] else None
+    _pick_unit_by_amount(db, items, customers)
+    for it in items:
         it["salesman"] = salesman_by_customer.get(str(it["customerId"])) if it["customerId"] else None
 
     # Step 1b: keep every line (debits too) for Payments > Bank Statement, then drop credits that are our own money moving between banks.
@@ -731,6 +787,10 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
             new_items.remove(twin)
     if new_items:
         _insert_receipts(db, user, batch, new_items)
+    from apps.reconciliation.returns import apply_returns
+    returns = apply_returns(db)                 # bounced cheques: the money went back, so the invoices are due again
+    if returns["excluded"]:
+        _audit(db, user, "RECONCILIATION_CHEQUES_RETURNED", "; ".join(f'{x["customer"]} {x["amount"]}' for x in returns["excluded"])[:500])
     internal_older = _flag_older_receipts_by_utr(db)
     internal_amount = _flag_internal_by_amount(db, remember_own_names(db, holders))
     if internal_older or internal_amount:      # keep the in-memory credits in step with what the sweeps just excluded
@@ -765,7 +825,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
         logging.getLogger(__name__).exception("pairing cheques / ledger after a statement upload failed")
     missing = [bankparse.BANK_LABEL[b] for b in bankparse.BANKS if bankparse.BANK_LABEL[b] not in found]
     sales = [i for i in items if not i["excluded"]]
-    have_invoices = int(_one(db, 'SELECT COUNT(*) AS n FROM public."Invoice" WHERE "isPaid"=false')["n"] or 0)
+    have_invoices = int(_one(db, f'SELECT COUNT(*) AS n FROM public."Invoice" i WHERE i."isPaid"=false AND {invoice_document_type_sql("i")}')["n"] or 0)
     # Step 2: of the credits that remain, which match the system's invoices?
     open_by_customer = _open_invoices(db, sorted({str(i["customerId"]) for i in sales if i["customerId"]}), [])
     to_invoice = customer_only = 0
@@ -789,6 +849,7 @@ def upload_statements(files: list[UploadFile] = File(...), start: str | None = F
         "regular": sum(1 for i in sales if i["type"] == "REGULAR"), "discounting": sum(1 for i in sales if i["type"] == "DISCOUNTING"),
         "rulesConfigured": bool(rules["exclude"]), "invoicesAvailable": have_invoices > 0,
         "chequesPaired": cheques_paired, "ledger": ledger_result,
+        "returnedCheques": returns["excluded"], "returnsToCheck": returns["check"],
     }
     dates = [i["date"] for i in items]
     summary.update({
@@ -828,7 +889,9 @@ def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db)
     customers, index, salesman_by_customer = _customer_context(db)
     names = {c["id"]: c["name"] for c in customers}
     occurrence: dict[str, int] = {}
-    cache: dict[str, dict | None] = {}
+    cache: dict[tuple, dict | None] = {}
+    parties = party_rules.load_parties(db)
+    memory = load_sender_memory(db)
     aliases = load_aliases(db)
     items = []
     for r in receipts:
@@ -836,10 +899,14 @@ def upload_statement(file: UploadFile = File(...), db: Session = Depends(get_db)
         base = dedupe_key(r["receiptDate"], label, r["particulars"], r["amount"])
         occurrence[base] = occurrence.get(base, 0) + 1
         company = r["companyName"]
-        if company and company not in cache:
-            cache[company] = match_customer(company, customers, index, aliases=aliases)
-        customer = cache.get(company) if company else None
+        found_by = (company, r["particulars"], label)
+        if found_by not in cache:
+            cache[found_by] = _identify(company, r["particulars"], customers, index, aliases, parties, memory=memory, bank=label)
+        customer = cache[found_by]
         reason, kind = bankparse.classify(r["particulars"], rules)
+        reason = reason or party_rules.not_a_collection(r["particulars"], parties)
+        if reason:
+            customer = None
         cid = customer["id"] if customer else None
         legacy_key = hashlib.sha1(f"{r['dedupeKey']}#{occurrence[base]}".encode()).hexdigest()   # how earlier legacy uploads were keyed
         items.append({"date": r["receiptDate"], "bank": label, "particulars": r["particulars"], "amount": r["amount"], "utr": None, "legacyKey": legacy_key,
@@ -997,7 +1064,7 @@ def _write_allocations(db, user, receipt_id, receipt_amount: Decimal, customer_i
         raise HTTPException(400, f"The mapped amounts ({total:,.2f}) are more than the receipt ({receipt_amount:,.2f}).")
     resolved = []
     for number, amount in wanted.items():
-        inv = _one(db, 'SELECT id, "invoiceNumber" AS number, "isPaid" AS is_paid FROM public."Invoice" WHERE "customerId"=:c AND upper("invoiceNumber")=:n LIMIT 1',
+        inv = _one(db, f'SELECT i.id, i."invoiceNumber" AS number, i."isPaid" AS is_paid FROM public."Invoice" i WHERE i."customerId"=:c AND upper(i."invoiceNumber")=:n AND {invoice_document_type_sql("i")} LIMIT 1',
                    {"c": customer_id, "n": number})
         if not inv:
             raise HTTPException(404, f"Invoice {number} does not belong to this customer.")
@@ -1026,16 +1093,18 @@ def _open_invoices(db, customer_ids, marked_numbers):
         return out
 
     def invoice_dict(inv):
-        return {"id": inv["id"], "invoiceNumber": inv["number"], "dueDate": inv["due"].date().isoformat() if inv["due"] else None,
-                "invoiceDate": inv["inv_date"].date().isoformat() if inv.get("inv_date") else None,
+        due_day = inv["due"].date() if isinstance(inv["due"], datetime) else inv["due"]
+        invoice_day = inv["inv_date"].date() if isinstance(inv.get("inv_date"), datetime) else inv.get("inv_date")
+        return {"id": inv["id"], "invoiceNumber": inv["number"], "dueDate": due_day.isoformat() if due_day else None,
+                "invoiceDate": invoice_day.isoformat() if invoice_day else None,
                 "outstanding": _num(inv["outstanding"]), "invoiceAmount": _num(inv["inv_amount"]) if inv.get("inv_amount") is not None else None,
                 "taxableValue": _num(inv["taxable_value"]) if inv.get("taxable_value") is not None else None,
                 "isPaid": bool(inv["is_paid"]) or _num(inv["outstanding"]) <= 0.004}
-    sql = _INVOICE_SQL.format(exclude="", where='i."customerId" = ANY(:cids) AND i."isPaid"=false') + ' WHERE t.outstanding > 0.004 ORDER BY t.due ASC NULLS LAST'
+    sql = _INVOICE_SQL.format(exclude="", where='i."customerId" = ANY(:cids) AND i."isPaid"=false', invoice_type=invoice_document_type_sql("i")) + ' WHERE t.outstanding > 0.004 ORDER BY t.due ASC NULLS LAST'
     for inv in _rows(db, sql, {"cids": customer_ids}):
         out.setdefault(str(inv["cid"]), []).append(invoice_dict(inv))
     if marked_numbers:
-        sql = _INVOICE_SQL.format(exclude="", where='i."customerId" = ANY(:cids) AND i."invoiceNumber" = ANY(:nums)')
+        sql = _INVOICE_SQL.format(exclude="", where='i."customerId" = ANY(:cids) AND i."invoiceNumber" = ANY(:nums)', invoice_type=invoice_document_type_sql("i"))
         for inv in _rows(db, sql, {"cids": customer_ids, "nums": marked_numbers}):
             bucket = out.setdefault(str(inv["cid"]), [])
             if not any(x["invoiceNumber"] == inv["number"] for x in bucket):
@@ -1099,6 +1168,17 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
     alloc_by_receipt = _allocations_of(db, [r["id"] for r in receipts])
     marked = sorted({a["number"] for lst in alloc_by_receipt.values() for a in lst})
     open_by_customer = _open_invoices(db, customer_ids, marked)
+    # Non-INV Tally documents are not selectable sales invoices, but a positive
+    # JOV/CDN-style receivable still means the customer has an outstanding
+    # balance. Keep such receipts out of automatic ADVANCE classification until
+    # Accounts has determined how that balance should be handled.
+    other_open_balance_by_customer: dict[str, list[date | None]] = {}
+    if customer_ids:
+        for item in _rows(db, f'''SELECT i."customerId" AS cid, i."invoiceDate" AS doc_date
+            FROM public."Invoice" i WHERE i."customerId"=ANY(:cids) AND i."isPaid"=false
+              AND i."outstandingAmount">1 AND NOT ({invoice_document_type_sql("i")})''', {"cids": customer_ids}):
+            doc_day = item["doc_date"].date() if isinstance(item["doc_date"], datetime) else item["doc_date"]
+            other_open_balance_by_customer.setdefault(str(item["cid"]), []).append(doc_day)
 
     rows, totals = [], {"receipts": 0, "amount": 0.0, "approved": 0, "approvedAmount": 0.0,
                         "pending": 0, "pendingAmount": 0.0, "rejected": 0, "rejectedAmount": 0.0,
@@ -1158,10 +1238,13 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
                             "invoiceDate": inv.get("invoiceDate"), "invoiceAmount": inv.get("invoiceAmount"),
                             "mappedAmount": _num(m["amount"]) if m else None, "hint": reason_by_no.get(inv["invoiceNumber"].upper())})
         cheque = bool(r["cheque_no"]) or matching.is_cheque(r["particulars"], r["utr"])
-        payable = bool(mine) or any(not (c["invoiceDate"] and r["receipt_date"] and c["invoiceDate"] > r["receipt_date"].isoformat()[:10]) for c in choices)
+        receipt_day = r["receipt_date"].date() if isinstance(r["receipt_date"], datetime) else r["receipt_date"]
+        payable = bool(mine) or any(not (c["invoiceDate"] and receipt_day and c["invoiceDate"] > receipt_day.isoformat()) for c in choices)
+        other_open_balance = any(d is None or receipt_day is None or d <= receipt_day
+                                 for d in other_open_balance_by_customer.get(cid, [])) if cid else False
         rows.append({
             "checkCustomer": _doubtful_customer(r["company"], r["particulars"], r["customer_name"], cid, aliases) if cid and sp != "ACCEPTED" and status == "PENDING" else None,
-            "invoices": choices, "hasInvoices": bool(choices),
+            "invoices": choices, "hasInvoices": bool(choices), "advanceReviewRequired": other_open_balance,
             "onAccount": r["on_account"], "onAccountNote": r["on_account_note"],
             "allocations": [{"invoiceNumber": a["number"], "amount": _num(a["amount"]), "note": a["note"], "mappedBy": a["by"], "mappedAt": a["at"].isoformat() if a["at"] else None} for a in mine],
             "mappedBy": mine[0]["by"] if mine else None,
@@ -1180,7 +1263,14 @@ def reconciliation_daily(request_date: str | None = None, start: str | None = No
             "canDecide": can_edit, "canEdit": can_approve, "canApprove": can_approve,
             "decidedBy": r["decided_by"], "decidedAt": r["decided_at"].isoformat() if r["decided_at"] else None,
             "utr": r["utr"], "type": r["rtype"],
-            **_kind_fields(r, cid, payable, cheque, standing=any(c["outstanding"] > 1 for c in choices)),
+            # "Advance" is determined as of the receipt date.  A future-dated
+            # invoice may be open in today's snapshot, but it cannot make an
+            # earlier receipt a normal invoice payment.  Use the same date-
+            # filtered predicate for both payable and standing.
+            **_kind_fields(r, cid, payable, cheque, standing=other_open_balance or
+                           (payable and any(c["outstanding"] > 1 for c in choices
+                                            if not (c["invoiceDate"] and r["receipt_date"]
+                                                    and c["invoiceDate"] > r["receipt_date"].isoformat()[:10])))),
             "chequeNo": r["cheque_no"], "isCheque": cheque,
             "salespersonStatus": sp, "salespersonBy": r["sp_by"], "salespersonAt": r["sp_at"].isoformat() if r["sp_at"] else None,
             "suggestedInvoice": ({"invoiceNumber": candidates[0]["invoiceNumber"], "reason": candidates[0]["reason"],
@@ -1318,12 +1408,15 @@ def _plan_for(db, ck, targets: list[str], profile, fifo_only=(), exclude_receipt
 
 def _mappable_invoices(db, customer_id, receipt_id) -> list[dict]:
     """The customer's open invoices as this receipt sees them (its own saved mapping is not deducted), oldest first."""
-    sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex', where='i."customerId" = :cid AND i."isPaid"=false') + '''
+    sql = _INVOICE_SQL.format(exclude='AND a."receiptId" <> :ex', where='i."customerId" = :cid AND i."isPaid"=false', invoice_type=invoice_document_type_sql("i")) + '''
         WHERE t.outstanding > 0.004
           AND NOT EXISTS (SELECT 1 FROM recon.discount_voucher_line dv WHERE dv."invoiceId"=t.id AND dv."receiptId"<>:ex)'''
+    def iso_day(value):
+        value = value.date() if isinstance(value, datetime) else value
+        return value.isoformat() if value else None
     return matching.oldest_first([{"invoiceId": r["id"], "invoiceNumber": r["number"], "outstanding": _num(r["outstanding"]),
-                                   "dueDate": r["due"].date().isoformat() if r["due"] else None,
-                                   "invoiceDate": r["inv_date"].date().isoformat() if r["inv_date"] else None,
+                                   "dueDate": iso_day(r["due"]),
+                                   "invoiceDate": iso_day(r["inv_date"]),
                                    "invoiceAmount": _num(r["inv_amount"]), "taxableValue": _num(r["taxable_value"]) if r.get("taxable_value") is not None else None}
                                   for r in _rows(db, sql, {"cid": customer_id, "ex": receipt_id})])
 
@@ -1730,8 +1823,17 @@ def classify_receipt(receipt_id: str, body: dict, db: Session = Depends(get_db),
         raise HTTPException(400, "This receipt is already updated in the outstanding.")
     cid = str(body.get("customerId") or "").strip()
     owner = cid or str(row["ck"] or "")
-    if kind == "ADVANCE" and owner and any(i["outstanding"] > 1 for i in _mappable_invoices(db, owner, receipt_id)):
-        raise HTTPException(400, "This customer has outstanding invoices, so the payment cannot be an Advance. Choose another type.")
+    if kind == "ADVANCE" and owner:
+        receipt_day = row["rdate"].date() if isinstance(row["rdate"], datetime) else row["rdate"]
+        has_open_invoice = any(i["outstanding"] > 1 and
+                               (not i.get("invoiceDate") or date.fromisoformat(i["invoiceDate"]) <= receipt_day)
+                               for i in _mappable_invoices(db, owner, receipt_id))
+        has_other_open_balance = bool(_one(db, f'''SELECT 1 AS x FROM public."Invoice" i
+            WHERE i."customerId"=:cid AND i."isPaid"=false AND i."outstandingAmount">1
+              AND (i."invoiceDate" IS NULL OR i."invoiceDate"::date<=:rdate)
+              AND NOT ({invoice_document_type_sql("i")}) LIMIT 1''', {"cid": owner, "rdate": row["rdate"]}))
+        if has_open_invoice or has_other_open_balance:
+            raise HTTPException(400, "This customer still has an open invoice or another positive outstanding balance, so the payment cannot be marked as Advance. Resolve the outstanding item first.")
     discounting, was_discounting = kind == "DISCOUNTING", str(row["kind"] or "").upper() == "DISCOUNTING"
     also = 0
     # Everything is checked before anything is saved.
@@ -1795,7 +1897,7 @@ def save_discount_vouchers(receipt_id: str, body: dict, db: Session = Depends(ge
     invoices = _rows(db, f'''SELECT id, "invoiceNumber" AS number, "invoiceAmount" AS amount, "dueDate" AS due,
             CASE WHEN COALESCE("extraFields"->>'Taxable Value',"extraFields"->>'Taxable Amount',"extraFields"->>'Assessable Value') ~ '^[0-9]+([.][0-9]+)?$'
             THEN COALESCE("extraFields"->>'Taxable Value',"extraFields"->>'Taxable Amount',"extraFields"->>'Assessable Value')::numeric ELSE NULL END AS taxable
-        FROM public."Invoice" WHERE id=ANY(:ids) AND "customerId"=:cid AND "isPaid"=false''',
+        FROM public."Invoice" i WHERE i.id=ANY(:ids) AND i."customerId"=:cid AND i."isPaid"=false AND {invoice_document_type_sql("i")}''',
         {"ids": invoice_ids, "cid": str(row["cid"])}) if invoice_ids else []
     if len(invoices) != len(invoice_ids):
         raise HTTPException(400, "One or more selected invoices are no longer open or do not belong to this customer.")

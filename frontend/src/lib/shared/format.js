@@ -18,3 +18,11 @@ export async function responseError(response, fallback) {
 }
 export const METHOD_LABELS = { BEST: 'Best Case', FIFO: 'FIFO', MANUAL: 'Manual' };
 export const methodText = row => (row.matchMethod ? `${METHOD_LABELS[row.matchMethod] || row.matchMethod}${row.matchEdited ? ' · changed by hand' : ''}` : '');
+
+// Compact main-screen amounts for SUPERADMIN only. Detail views continue using money()/inr().
+export function formatRoleAmount(value, role) {
+  const n = Number(value || 0);
+  if (['SUPER_ADMIN', 'SUPERADMIN'].includes(String(role || '').toUpperCase()))
+    return `₹${(n / 10000000).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Cr`;
+  return `₹${money(n)}`;
+}

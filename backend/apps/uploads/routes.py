@@ -312,7 +312,10 @@ def _link_staff(db, customer_id: str, staff_name: str, role: str, email: str | N
 
 
 def _recalc_customer_paid(db, customer_id: str):
-    row = _one(db, 'SELECT COUNT(*) AS n,COUNT(*) FILTER (WHERE "isPaid"=false AND "outstandingAmount">0.004) AS open FROM public."Invoice" WHERE "customerId"=:cid', {"cid": customer_id})
+    # Customer.isPaid is a customer-wide balance flag, so keep non-INV Tally
+    # documents in this aggregate even though Sales can only allocate INV rows.
+    row = _one(db, '''SELECT COUNT(*) AS n,COUNT(*) FILTER (WHERE i."isPaid"=false AND i."outstandingAmount">0.004) AS open
+        FROM public."Invoice" i WHERE i."customerId"=:cid''', {"cid": customer_id})
     if int(row["n"] or 0):
         db.execute(text('UPDATE public."Customer" SET "isPaid"=:paid,"updatedAt"=now() WHERE id=:id'),
                    {"paid": int(row["open"] or 0) == 0, "id": customer_id})
@@ -531,7 +534,12 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
                {"id": snapshot_id, "filename": filename, "label": filename, "as_on": as_on, "uid": user["id"]})
 
     col_invoice_amount = _find(headers, ("Invoice Amount", "Document Amount", "Doc Amount", "Amount", "Total"))
-    col_outstanding = _find(headers, ("Outstanding Amount", "Outstanding", "Pending Amount", "Pending On Account", "Balance", "OS Amt"))
+    # The Chemnine daily Outstanding export labels the live invoice balance
+    # "Pending/On A/C Amount".  "Document Amount" is the original invoice
+    # value, not the amount still due.  Missing this alias silently turns every
+    # partially/fully settled invoice back into its full face value.
+    col_outstanding = _find(headers, ("Outstanding Amount", "Outstanding", "Pending Amount", "Pending On Account",
+                                     "Pending/On A/C Amount", "Pending On A/C Amount", "Balance", "OS Amt"))
     col_taxable_value = _find(headers, ("Taxable Value", "Taxable Amount", "Assessable Value", "Value Excluding GST", "Basic Amount"))
     col_invoice_date = _find(headers, ("Invoice Date", "Document Date", "Doc Date", "Date"))
     col_due_date = _find(headers, ("Due Date",))
@@ -541,12 +549,14 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     col_original_credit = _find(headers, ("Original Credit Limit", "Org Cr Limit", "Orig Credit Limit"))
     col_salesman = _find(headers, ("Salesman", "Salesman Name", "Sales Rep", "SREP1 Name"))
     col_location = _find(headers, ("Location", "Place", "Branch Location"))
+    col_doc_type = _find(headers, ("Document Type", "Doc Type", "Voucher Type", "Type"))
 
     core_cols = {x for x in (col_customer, col_invoice, col_invoice_amount, col_outstanding, col_taxable_value, col_invoice_date,
-                            col_due_date, col_credit_period, col_days_overdue, col_credit_limit, col_original_credit) if x}
+                            col_due_date, col_credit_period, col_days_overdue, col_credit_limit, col_original_credit, col_doc_type) if x}
     extra_columns = [h for h in headers if h and h not in core_cols]
     extra_name_map = {
         "branch": "Branch", "salesman": "Salesman", "salesmanname": "Salesman", "salesrep": "Salesman",
+        "doctype": "Document Type", "documenttype": "Document Type", "type": "Document Type",
         "location": "Location", "place": "Location", "partycode": "Customer Code", "customercode": "Customer Code",
         "poreference": "PO Number", "ponumber": "PO Number", "podate": "PO Date", "productmanager": "Product Manager",
         "itemcode": "Item Code", "itemdescription": "Item Description", "quantity": "Quantity",
@@ -643,6 +653,11 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             extras = _json(existing.get("extraFields") if existing else None, {}) or {}
             if col_taxable_value and row.get(col_taxable_value) not in (None, ""):
                 extras["Taxable Value"] = str(_number(row.get(col_taxable_value)))
+            # This is not a display-only extra: Tally's Doc. Type distinguishes
+            # customer sales invoices (INV) from receipt/adjustment/journal rows.
+            # Keep one canonical key so legacy conflicting extras cannot mask it.
+            if col_doc_type and row.get(col_doc_type) not in (None, ""):
+                extras["Document Type"] = str(row.get(col_doc_type)).strip().upper()
             for header in extra_columns:
                 value = row.get(header)
                 if value in (None, ""):
@@ -754,7 +769,8 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
     # An invoice that is not in the latest full file is paid. A partial or back-dated file closes nothing.
     if is_latest and not partial_file and seen_customer_ids:
         affected: set[str] = set()
-        for inv in _rows(db, '''SELECT id,"customerId" AS cid,"invoiceNumber" AS num FROM public."Invoice" WHERE "isPaid"=false'''):
+        for inv in _rows(db, '''SELECT i.id,i."customerId" AS cid,i."invoiceNumber" AS num FROM public."Invoice" i
+                WHERE i."isPaid"=false'''):
             number = str(inv["num"] or "")
             if number.lower() in seen_invoice_numbers.get(inv["cid"], set()) or (str(inv["cid"]), number.strip().casefold()) in quarantined_keys:
                 continue
@@ -786,7 +802,7 @@ def upload_file(request: Request, file: UploadFile = File(...), db: Session = De
             "inferredPayments": inferred_payments, "disappearedInvoices": disappeared_invoices,
             "filename": filename, "snapshotId": snapshot_id, "forecastRun": forecast_run,
             "columnMap": {"customer": col_customer, "invoice": col_invoice, "invoiceAmount": col_invoice_amount, "taxableValue": col_taxable_value,
-                          "outstanding": col_outstanding, "dueDate": col_due_date, "salesman": col_salesman,
+                          "outstanding": col_outstanding, "documentType": col_doc_type, "dueDate": col_due_date, "salesman": col_salesman,
                           "location": col_location, "creditLimit": col_credit_limit}}
 
 

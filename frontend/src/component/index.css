@@ -2437,6 +2437,9 @@ body, .enterprise-shell { background: #F4F3EF; }
 }
 
 /* Column header sort / filter (components/table/ColumnFilters.jsx) */
+.col-modes { display: flex; gap: 2px; padding: 2px; margin-bottom: 4px; border-radius: 8px; background: #f1f5f9; }
+.col-modes button { flex: 1; border: 0; border-radius: 6px; padding: 5px 8px; background: none; font-size: 11px; font-weight: 700; color: #475569; cursor: pointer; }
+.col-modes button.is-on { background: #1b4f99; color: #fff; }
 .col-head { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; white-space: nowrap; cursor: pointer; }
 .col-head:hover { color: #00072D; }
 .col-head.is-filtered { color: #1b4f99; }
@@ -2523,6 +2526,18 @@ th.is-num .col-head { justify-content: flex-end; }
 .dash-search:focus { border-color: #1b4f99; box-shadow: 0 0 0 2px #dbeafe; }
 /* The table is as long as its rows: the page scrolls, not a box inside it. */
 .dash-wrap { flex-shrink: 0; background: #fff; border: 1px solid #e0ddd4; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+
+/* Payments > Invoices: keep the customer and statement detail readable; the table can scroll horizontally. */
+.payments-invoices-wrap { max-width: 100%; overflow-x: auto; overflow-y: visible; -webkit-overflow-scrolling: touch; }
+.payments-invoices-table { width: max(100%, 1062px); min-width: 1062px; table-layout: fixed; }
+.payments-invoices-table th:nth-child(1), .payments-invoices-table td:nth-child(1) { width: 76px; }
+.payments-invoices-table th:nth-child(2), .payments-invoices-table td:nth-child(2) { width: 248px; }
+.payments-invoices-table th:nth-child(3), .payments-invoices-table td:nth-child(3) { width: 125px; }
+.payments-invoices-table th:nth-child(4), .payments-invoices-table td:nth-child(4) { width: 142px; }
+.payments-invoices-table th:nth-child(5), .payments-invoices-table td:nth-child(5) { width: 108px; }
+.payments-invoices-table th:nth-child(6), .payments-invoices-table td:nth-child(6) { width: 228px; }
+.payments-invoices-table th:nth-child(7), .payments-invoices-table td:nth-child(7) { width: 135px; }
+.payments-invoices-company { white-space: normal; overflow-wrap: anywhere; }
 .dash-table > thead > tr > th:first-child { border-top-left-radius: 9px; }
 .dash-table > thead > tr > th:last-child { border-top-right-radius: 9px; }
 .dash-table > tbody > tr:last-child > td { border-bottom: 0; }
@@ -2542,4 +2557,41 @@ th.is-num .col-head { justify-content: flex-end; }
 @media (max-width: 1255px) {          /* too narrow for every column: the table scrolls sideways */
   .dash-wrap { overflow-x: auto; }
   .dash-table > thead > tr > th { position: static; }
+}
+
+/* Collections responsive hardening: keep dense financial tables usable on phones without shrinking figures into illegibility. */
+.login-welcome { min-width: 0; padding: 20px 10px 20px 4px; }
+.login-layout { margin-inline: auto; }
+@media (max-width: 767px) {
+  .login-layout { max-width: 440px; gap: 0; }
+  .login-layout > div { width: 100%; }
+  .login-layout > div > div:last-child { padding: 25px 22px !important; }
+  .enterprise-content { min-width: 0; }
+  .enterprise-main { min-width: 0; }
+  .app-main { width: 100%; min-width: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .dash-toolbar { align-items: stretch; gap: 7px; padding: 8px; }
+  .dash-toolbar > button, .dash-toolbar > a { min-height: 36px; }
+  .dash-search { width: 100%; min-width: 0; flex: 1 1 100%; }
+  .dash-wrap, .dash-sub, .forecast-table-wrap, .recon-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .dash-table { min-width: 900px; }
+  .col-popover { width: min(290px, calc(100vw - 16px)); max-height: min(65vh, 460px); }
+  .col-values { max-height: 34vh; }
+  .settings-tabs-bar { overflow-x: auto; }
+  .settings-tabs-bar [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
+  .settings-card { min-width: 0; padding-inline: 10px; }
+  .settings-card table { min-width: 720px; }
+  .recon-voucher-modal { width: calc(100vw - 16px); height: calc(100dvh - 16px); max-height: none; border-radius: 12px; }
+  .recon-voucher-pane { padding: 10px; }
+  .recon-modal-backdrop { padding: 8px; }
+  .recon-modal { max-height: calc(100dvh - 16px); overflow-y: auto; padding: 16px; }
+  .discounting-workspace { padding: 12px 10px 22px; }
+  .forecast-detail-card { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .forecast-detail-tools > input { flex: 1 1 100%; min-width: 0; }
+  .enterprise-mobile-toggle { top: max(9px, env(safe-area-inset-top)); }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .app-main { min-width: 0; }
+  .dash-wrap, .dash-sub { overflow-x: auto; }
+  .dash-table { min-width: 900px; }
+  .settings-card table { min-width: 760px; }
 }

@@ -1,6 +1,8 @@
 """Ledger upload (Master Data -> Bank Statements -> Ledgers): the accounts team's own receipt book.
 
-The ERP's "Item Wise Bank Statement Data" report lists, bank by bank, one line per receipt voucher:
+    The importer accepts both the older "Item Wise Bank Statement Data" report and the Tally Bank Book export
+    used by the Accounts team in the supplied files. The Tally export has one BRE line per bill allocation,
+    followed by an "Ag.Bill No." continuation row:
 
     Branch | Document Number | Date | Name of the Party (+ "Ag.Bill No.INV-GUJ-K04849 (Loc:005)") | Cheque No. | Receipt Amount | Payment Amount | Cleared
 
@@ -31,9 +33,10 @@ from apps.reconciliation import banks as bankparse
 from apps.reconciliation.cache import bump_version
 from apps.reconciliation.cheques import bank_code
 from apps.reconciliation.parser import INVOICE_REF, name_key
+from apps.reconciliation import utrflow
 from apps.reconciliation.routes import (_customer_context, _id, _identify, _num, _one, _read_all_sheets, _require_accounts, _require_user,
                                         _rows)
-from apps.reconciliation.store import ALLOCATION, LEDGER, RECEIPT, audit, load_aliases
+from apps.reconciliation.store import ALLOCATION, LEDGER, LINE, RECEIPT, audit, load_aliases
 from apps.reconciliation import parties as party_rules
 
 router = APIRouter()
@@ -58,15 +61,105 @@ def _kind(party: str, bills: list[str]) -> str:
     if bills:
         return "BILL"
     up = party.upper()
-    if re.search(r"ON\s*A/?C|ON ACCOUNT|ADVANCE", up):
+    # Do not classify a customer whose legal name contains "Advance" (for
+    # example ADVANCE PAINTS PVT LTD) as an advance receipt.  ON ACCOUNT must
+    # be an explicit ledger description, not a substring of the party name.
+    if re.search(r"\bON\s*A\s*/?\s*C\b|\bON\s+ACCOUNT\b", up):
         return "ON_ACCOUNT"
-    if re.search(r"CONTRA|TRF FUND|TRANSFER", up):
+    if re.search(r"CONTRA|TRF FUND|TRANSFER|\bWCDL\b|\bLOAN\b", up):
         return "TRANSFER"
     return "OTHER"
 
 
+def _parse_bank_book(grid: list[list]) -> dict | None:
+    """Read the Tally Bank Book layout supplied by Accounts.
+
+    Its incoming receipt amount is in ``Debit Amount`` (from the bank
+    account's perspective), not ``Receipt Amount``. Every BRE row is retained
+    separately, and a following ``Ag.Bill No.`` row belongs to the preceding
+    BRE row. This preserves multi-invoice vouchers and the bank's transaction
+    reference printed in Tally's ``Cheque No.`` column.
+    """
+    header = next((i for i, row in enumerate(grid[:30])
+                   if {"particulars", "chequeno", "debitamount"} <= {_norm(c) for c in row}
+                   and ({"date", "voucherdate"} & {_norm(c) for c in row})), None)
+    if header is None or "bankbook" not in "".join(_norm(c) for row in grid[:header] for c in row):
+        return None
+
+    keys = [_norm(c) for c in grid[header]]
+    required = ("type", "number", "particulars", "chequeno", "debitamount")
+    if any(name not in keys for name in required) or not ({"date", "voucherdate"} & set(keys)):
+        return None
+    at = {name: keys.index(name) for name in required}
+    at["voucherdate"] = keys.index("voucherdate") if "voucherdate" in keys else keys.index("date")
+    at["branch"] = keys.index("brn") if "brn" in keys else None
+
+    title = ""
+    for row in grid[:header]:
+        for cell in row:
+            label = bankparse._clean(cell) if cell is not None else ""
+            if label and bank_code(label):
+                # Prefer the account-name line (e.g. "ICICI BANK-A/C-...") over
+                # the report heading which also contains the word Bank Book.
+                # Some account headings are only "HSBC-..." / "RBL-..."
+                # and do not contain the word BANK. The bank token is still
+                # authoritative; requiring "BANK" left those ledgers untyped.
+                if "BOOK" not in label.upper():
+                    title = label
+                    break
+        if title:
+            break
+    bank = bank_code(title)
+    entries: list[dict] = []
+    current: dict | None = None
+
+    def cell(row, index):
+        return row[index] if index is not None and index < len(row) else None
+
+    for row in grid[header + 1:]:
+        doc_type = str(cell(row, at["type"]) or "").strip().upper()
+        party_text = bankparse._clean(cell(row, at["particulars"])) if cell(row, at["particulars"]) is not None else ""
+        if doc_type:
+            current = None
+            # BRE is the Tally Bank Book receipt voucher. Other voucher types
+            # (payments, contra, journals, etc.) must not become bank receipts.
+            if doc_type != "BRE":
+                continue
+            number = str(cell(row, at["number"]) or "").strip()
+            on = bankparse.to_date(cell(row, at["voucherdate"]))
+            amount = bankparse.to_amount(cell(row, at["debitamount"]))
+            if not number or not on or amount is None or amount <= 0 or not party_text:
+                continue
+            cheque = str(cell(row, at["chequeno"]) or "").strip() or None
+            branch = str(cell(row, at["branch"]) or "").strip() if at["branch"] is not None else ""
+            current = {"bankAccount": title, "bank": bank, "branch": branch, "voucherNo": number,
+                       "voucherDate": on, "party": party_text, "kind": _kind(party_text, []),
+                       "bills": "", "refs": "", "chequeNo": cheque, "refKey": ref_key(cheque),
+                       "amount": float(amount), "cleared": None}
+            entries.append(current)
+        elif current and party_text:
+            bill_match = _BILL.search(party_text)
+            if bill_match:
+                bill = bill_match.group(1).upper().rstrip(".,;")
+                bills = [x for x in (current["bills"].split(", ") if current["bills"] else []) if x]
+                if bill not in bills:
+                    bills.append(bill)
+                refs = sorted({ref for value in bills for ref in INVOICE_REF.findall(value.upper())})
+                current["bills"] = ", ".join(bills)
+                current["refs"] = ",".join(refs)
+                current["kind"] = "BILL"
+
+    if not entries:
+        return None
+    banks = [title] if title else []
+    return {"entries": entries, "payments": 0, "banks": banks}
+
+
 def parse_ledger(grid: list[list]) -> dict | None:
-    """Receipt vouchers of one worksheet, or None when it is not this report. Returns {"entries": [...], "payments": n, "banks": [...]}"""
+    """Parse a Tally Bank Book or the older item-wise ERP receipt-voucher report."""
+    bank_book = _parse_bank_book(grid)
+    if bank_book is not None:
+        return bank_book
     header = next((i for i, r in enumerate(grid[:30]) if {"nameoftheparty", "chequeno"} <= {_norm(c) for c in r}), None)
     if header is None:
         return None
@@ -118,12 +211,24 @@ def parse_ledger(grid: list[list]) -> dict | None:
 
 
 def _dedupe_key(e: dict) -> str:
-    """A voucher is the same voucher when bank, document number, date and amount agree, however the bank section was titled in the export."""
-    return hashlib.sha1("|".join([_squash(e["bank"]), e["voucherNo"], e["voucherDate"].isoformat(), f'{e["amount"]:.2f}']).encode()).hexdigest()
+    """Tally can repeat a voucher number/date for each bill line; retain distinct references."""
+    return hashlib.sha1("|".join([_squash(e["bank"]), e["voucherNo"], e["voucherDate"].isoformat(),
+                                  f'{e["amount"]:.2f}', _squash(e.get("party")), _squash(e.get("refKey")),
+                                  _squash(e.get("refs"))]).encode()).hexdigest()
 
 
 def _account_key(e: dict) -> str:
-    """The key vouchers were stored under first (bank account text instead of the bank): still honoured, so nothing already stored is added twice."""
+    return hashlib.sha1("|".join([e["bankAccount"], e["voucherNo"], e["voucherDate"].isoformat(),
+                                  f'{e["amount"]:.2f}', _squash(e.get("party")), _squash(e.get("refKey")),
+                                  _squash(e.get("refs"))]).encode()).hexdigest()
+
+
+def _legacy_dedupe_key(e: dict) -> str:
+    """Pre-upgrade identity, kept for idempotence with already-imported legacy vouchers."""
+    return hashlib.sha1("|".join([_squash(e["bank"]), e["voucherNo"], e["voucherDate"].isoformat(), f'{e["amount"]:.2f}']).encode()).hexdigest()
+
+
+def _legacy_account_key(e: dict) -> str:
     return hashlib.sha1("|".join([e["bankAccount"], e["voucherNo"], e["voucherDate"].isoformat(), f'{e["amount"]:.2f}']).encode()).hexdigest()
 
 
@@ -137,7 +242,22 @@ def _save_entries(db, user, entries: list[dict], source: str) -> tuple[int, int,
             repeated += 1                                           # the same voucher twice in one file is one voucher
             ignored.append(e["voucherNo"])
         keyed[k] = e
-    alt = {_account_key(e): k for k, e in keyed.items()}
+    alt: dict[str, str] = {}
+    legacy_groups: dict[str, set[str]] = {}
+    legacy_account_groups: dict[str, set[str]] = {}
+    for k, e in keyed.items():
+        alt[_account_key(e)] = k
+        legacy_groups.setdefault(_legacy_dedupe_key(e), set()).add(k)
+        legacy_account_groups.setdefault(_legacy_account_key(e), set()).add(k)
+    # Only use a legacy key when it uniquely identifies one current row. A
+    # Tally voucher can legitimately repeat the old bank/no/date/amount tuple
+    # for separate bill references; collapsing those would lose allocations.
+    for legacy, values in legacy_groups.items():
+        if len(values) == 1:
+            alt[legacy] = next(iter(values))
+    for legacy, values in legacy_account_groups.items():
+        if len(values) == 1:
+            alt[legacy] = next(iter(values))
     found = _rows(db, f'SELECT "dedupeKey" AS k, id, cleared FROM {LEDGER} WHERE "dedupeKey" = ANY(:keys)', {"keys": list(keyed) + list(alt)})
     existing = {alt.get(r["k"], r["k"]): r for r in found}
     new = 0
@@ -161,6 +281,26 @@ def _squash(value) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
 
 
+def _reference_matches(key: str, credit: dict) -> bool:
+    """Compare a ledger reference with complete bank reference tokens.
+
+    Substring matching made a cheque such as 8539 match an unrelated reference
+    containing 1085390. Compare normalized complete tokens instead, while
+    stripping leading zeroes from numeric cheque references.
+    """
+    if not key:
+        return False
+    explicit = (credit.get("utr"), credit.get("ref"), credit.get("txn"))
+    for value in explicit:
+        if not value:
+            continue
+        tokens = re.findall(r"[A-Z0-9]+", str(value).upper())
+        if ref_key(value) == key or any(ref_key(token) == key for token in tokens):
+            return True
+    narration_tokens = re.findall(r"[A-Z0-9]+", str(credit.get("particulars") or "").upper())
+    return any(ref_key(token) == key for token in narration_tokens)
+
+
 def _pair(db) -> int:
     """Pair every voucher without a credit to one. A credit takes vouchers up to its own amount (a payer's one transfer can be booked as
     several vouchers under the same reference). Returns how many vouchers were paired now."""
@@ -170,10 +310,18 @@ def _pair(db) -> int:
         return 0
     lo = min(w["d"] for w in waiting) - timedelta(days=WINDOW_AFTER)
     hi = max(w["d"] for w in waiting) + timedelta(days=WINDOW_BEFORE)
-    credits = _rows(db, f'''SELECT id, bank, "receiptDate" AS d, amount, utr, "bankRef" AS ref, particulars, "companyName" AS company, "customerName" AS cname
-            FROM {RECEIPT} WHERE excluded=false AND "receiptDate" BETWEEN :lo AND :hi''', {"lo": lo, "hi": hi})
+    credits = _rows(db, f'''SELECT r.id, r.bank, r."receiptDate" AS d, r.amount, r.utr, r."bankRef" AS ref, r.particulars,
+                   r."companyName" AS company, r."customerName" AS cname,
+                   COALESCE((SELECT string_agg(DISTINCT sl."txnId", ' ')
+                       FROM {LINE} sl WHERE sl.bank=r.bank AND sl."lineDate"=r."receiptDate"
+                         AND sl.direction='CR' AND sl.deposit=r.amount AND sl.particulars=r.particulars
+                         AND sl."txnId" IS NOT NULL), '') AS txn
+            FROM {RECEIPT} r WHERE r.excluded=false AND r."receiptDate" BETWEEN :lo AND :hi''', {"lo": lo, "hi": hi})
     for c in credits:
-        c["blob"] = _squash(f'{c["utr"]} {c["ref"]} {c["particulars"]}')
+        # In ICICI's Bank Book, Tally puts the bank's "Tran. Id" in its
+        # "Cheque No." column. It is neither the UTR nor normally in the
+        # narration, but it is preserved on statement_line.txnId.
+        c["blob"] = _squash(f'{c["utr"]} {c["ref"]} {c["particulars"]} {c["txn"]}')
         c["names"] = {name_key(c["company"]), name_key(c["cname"])} - {""}
         c["left"] = float(c["amount"])
     by_receipt: dict[str, int] = {}
@@ -196,36 +344,81 @@ def _pair(db) -> int:
         key = w["rk"]
         if not key or len(key) < 4 or not any(ch.isdigit() for ch in key):      # a name that overflowed into the cheque column is no reference
             continue
-        hits = [c for c in credits if fits(w, c) and key in c["blob"] and float(w["amount"]) <= c["left"] + AMOUNT_TOLERANCE]
+        hits = [c for c in credits if fits(w, c) and _reference_matches(key, c)
+                and float(w["amount"]) <= c["left"] + AMOUNT_TOLERANCE]
         exact = [c for c in hits if abs(c["left"] - float(w["amount"])) <= AMOUNT_TOLERANCE] or hits
         if len(exact) == 1:
             take(w, exact[0], "Cheque / UTR number and amount")
-    # 2. no reference to go by: one credit of the same amount, bank and party
+    # 2. No usable reference: use the unique credit for this bank/date/party.
+    # A single incoming bank credit is often split into several BRE bill lines
+    # in Tally. Allow those lines to consume the same credit incrementally;
+    # never choose when two credits for the same party/date remain possible.
     for w in (w for w in waiting if w["id"] not in paired):
         mine = name_key(w["party"])
-        hits = [c for c in credits if fits(w, c) and abs(c["left"] - float(w["amount"])) <= AMOUNT_TOLERANCE and c["id"] not in by_receipt
+        hits = [c for c in credits if fits(w, c) and float(c["left"]) + AMOUNT_TOLERANCE >= float(w["amount"])
                 and mine and mine in c["names"]]
-        if len(hits) == 1:
-            take(w, hits[0], "Amount, bank and party")
+        exact = [c for c in hits if abs(float(c["left"]) - float(w["amount"])) <= AMOUNT_TOLERANCE]
+        chosen = exact[0] if len(exact) == 1 else (hits[0] if not exact and len(hits) == 1 else None)
+        if chosen:
+            take(w, chosen, "Unique bank, date, party and remaining amount")
     return done
+
+
+def _squash(value) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def _learn_payer(db, user, receipt, vouchers, exact, customers, index, aliases, parties) -> None:
+    """When a voucher is tied to a credit by its bank reference, remember that this payer is that customer."""
+    if receipt["excluded"]:
+        return
+    narration = _squash(f'{receipt["utr"] or ""}|{receipt["particulars"]}')
+    named = {v["party"] for v in vouchers if v["party"] and len(_squash(v["chq"])) >= 6 and _squash(v["chq"]) in narration}
+    if len(named) != 1:
+        return
+    party = named.pop()
+    owner = exact.get(party.casefold()) or _identify(party, party, customers, index, aliases, parties)
+    if owner:
+        utrflow.learn_sender(db, user, dict(receipt), owner["id"])
 
 
 def _judge(db, user) -> dict:
     """For every receipt that has vouchers: UPDATED (Sales' invoices agree with the voucher), CHECK (they do not), BOOKED (not mapped yet)."""
     out = {"UPDATED": 0, "CHECK": 0, "BOOKED": 0}
     rows = _rows(db, f'''SELECT r.id, r.status, r."salespersonStatus" AS sp, r."customerKey" AS ck, r."invoiceRefs" AS refs, r."allocatedInvoiceId" AS alloc,
-            r.amount, r.excluded, r.overridden,
+            r."onAccount" AS on_account, r."paymentKind" AS payment_kind,
+            r.amount, r.excluded, r.overridden, r.particulars, r.utr, r."companyName" AS company, r.bank,
             (SELECT array_agg(DISTINCT upper(a."invoiceNumber")) FROM {ALLOCATION} a WHERE a."receiptId"=r.id) AS mapped
         FROM {RECEIPT} r WHERE r.id IN (SELECT DISTINCT "receiptId" FROM {LEDGER} WHERE "receiptId" IS NOT NULL)''')
     customers, index, salesman_by_customer = _customer_context(db)
     aliases, parties = load_aliases(db), party_rules.load_parties(db)
     exact = {c["name"].casefold(): c for c in customers}
     for r in rows:
-        vouchers = _rows(db, f'SELECT id, party, kind, refs, bills, "voucherNo" AS no FROM {LEDGER} WHERE "receiptId"=:r', {"r": r["id"]})
+        vouchers = _rows(db, f'SELECT id, party, kind, refs, bills, "voucherNo" AS no, "chequeNo" AS chq FROM {LEDGER} WHERE "receiptId"=:r', {"r": r["id"]})
+        _learn_payer(db, user, r, vouchers, exact, customers, index, aliases, parties)
         booked = sorted({x for v in vouchers for x in (v["refs"] or "").split(",") if x})
         numbers = ", ".join(sorted({v["no"] for v in vouchers}))
         mapped = list(r["mapped"] or [])
-        if r["sp"] == "ACCEPTED" and mapped:
+        # Sales can confirm ON ACC with the ✓, while Accounts may also use the
+        # direct "Mark ON ACC" action (status=APPROVED, no Sales tick). Both are
+        # explicit business decisions and should not sit forever as BOOKED.
+        if (r["sp"] == "ACCEPTED" or r["status"] == "APPROVED") and not mapped and r["on_account"]:
+            if booked:
+                # Sales explicitly parked the receipt ON ACC, but Accounts'
+                # Bank Book assigns it to bills. This is a real disagreement,
+                # not a receipt waiting for Sales to map invoices.
+                state, note = "CHECK", f"Sales marked ON ACC ({r['on_account']}); Accounts booked {', '.join(booked)}"
+            else:
+                # An ON ACC / advance voucher has no invoice references by
+                # design. The paired Bank Book entry is Accounts' confirmation
+                # that the receipt reached the customer account; the hold is
+                # deliberately retained until a future invoice is knocked off.
+                if r["status"] != "APPROVED":
+                    db.execute(text(f'''UPDATE {RECEIPT} SET status='APPROVED', "decidedById"=:u, "decidedByName"=:n, "decidedAt"=now() WHERE id=:id'''),
+                               {"u": user["id"], "n": f'{user.get("name") or user.get("username")} (ledger ON ACC voucher {numbers})', "id": r["id"]})
+                    audit(db, user, "RECONCILIATION_ACCEPTED", f'{r["id"]} confirmed ON ACC by ledger voucher {numbers}')
+                state, note = "UPDATED", f"Voucher {numbers} agrees with Sales ON ACC ({r['on_account']}); hold retained until allocated in the books"
+        elif r["sp"] == "ACCEPTED" and mapped:
             if r["status"] == "APPROVED":
                 state, note = "UPDATED", f"Voucher {numbers}"
             elif booked and set(mapped) <= set(booked):
@@ -292,7 +485,13 @@ def upload_ledger(files: list[UploadFile] = File(...), db: Session = Depends(get
     """One or more ERP ledger files. Re-uploading the same or an overlapping file adds nothing twice."""
     _upload_accounts(user)
     from apps.uploads.routes import _read_spreadsheet_raw
+    # A Tally Bank Book also contains the cheque register evidence. Import its
+    # six-digit instruments while we are already reading the Bank Book; the
+    # separate Cheque Entries upload remains available for standalone files.
+    from apps.reconciliation.cheques import parse_cheques, _save_entries as save_cheque_entries, cheque_type as infer_cheque_type
+
     reports, read, new, same, within, payments, total = [], 0, 0, 0, 0, 0, 0
+    cheque_found: list[dict] = []
     for f in files:
         content = f.file.read()
         total += len(content)
@@ -306,14 +505,18 @@ def upload_ledger(files: list[UploadFile] = File(...), db: Session = Depends(get
                     found += parsed["entries"]
                     payments += parsed["payments"]
                     banks += [b for b in parsed["banks"] if b not in banks]
+                    is_bank_book = "bankbook" in "".join(_norm(c) for row in grid[:30] for c in row)
+                    if is_bank_book:
+                        registered = parse_cheques(grid, infer_cheque_type(_sheet) or infer_cheque_type(name))
+                        if registered:
+                            cheque_found.extend({**e, "file": name} for e in registered)
         except HTTPException:
             raise
         except Exception:
             reports.append({"file": name, "vouchers": 0, "message": "The file could not be read."})
             continue
         if not found:
-            reports.append({"file": name, "vouchers": 0, "message": "No receipt vouchers found. This needs the ERP report 'Item Wise Bank Statement Data' "
-                                                                  "(columns: Document Number, Date, Name of the Party, Cheque No., Receipt Amount)."})
+            reports.append({"file": name, "vouchers": 0, "message": "No receipt vouchers found. Upload a Tally Bank Book (BRE rows with Date, P a r t i c u l a r s, Cheque No. and Debit Amount) or the older ERP report 'Item Wise Bank Statement Data'."})
             continue
         added, kept, repeated, ignored = _save_entries(db, user, found, name)
         read, new, same, within = read + len(found), new + added, same + kept, within + repeated
@@ -321,11 +524,15 @@ def upload_ledger(files: list[UploadFile] = File(...), db: Session = Depends(get
                         "duplicates": ignored[:30], "banks": banks, "message": None})
     if not read:
         raise HTTPException(400, " ".join(f"{r['file']}: {r['message']}" for r in reports))
+    cheque_added, cheque_paired = save_cheque_entries(db, user, cheque_found) if cheque_found else (0, 0)
     result = apply_ledger(db, user)
-    audit(db, user, "LEDGER_UPLOAD", f"{read} vouchers read, {new} new, {same} already stored, {within} repeated in the file; {result['UPDATED']} receipts updated, {result['CHECK']} to check")
+    audit(db, user, "LEDGER_UPLOAD", f"{read} vouchers read, {new} new, {same} already stored, {within} repeated in the file; "
+          f"{cheque_added} cheque register entries added, {cheque_paired} cheques paired; "
+          f"{result['UPDATED']} receipts updated, {result['CHECK']} to check")
     bump_version(db)
     db.commit()
-    return {"files": reports, "read": read, "new": new, "alreadyThere": same, "repeatedInFile": within, "paymentsIgnored": payments, "result": result,
+    return {"files": reports, "read": read, "new": new, "alreadyThere": same, "repeatedInFile": within, "paymentsIgnored": payments,
+            "chequeRegisterAdded": cheque_added, "chequeCreditsPaired": cheque_paired, "result": result,
             "counts": _counts(db), "entries": _list(db)}
 
 

@@ -27,13 +27,16 @@ DEFAULTS = {
         {"code": "11505122", "customer": "KANSAI NEROLAC PAINTS LIMITED", "assign": True},
         {"code": "JPMORGAN CHASE", "customer": "GRASIM INDUSTRIES LTD.", "assign": True},
         {"code": "VALS IND CORP", "customer": "VALSPAR (I) COATINGS CORPN.P.L", "assign": True},
-        {"code": "HSBC GTRF", "customer": "BALAJI FORMALIN PRIVATE LIMITED", "assign": False},
-        {"code": "0958BDO", "customer": "INDIA GLYCOLS LIMITED", "assign": False},
-        {"code": "DEUTSCHE BANK", "customer": "HENKEL ADHESIVES TECHNOLOGIES INDIA P.L.", "assign": False},
+        {"code": "HSBC GTRF", "customer": "BALAJI FORMALIN PRIVATE LIMITED", "assign": True},
+        {"code": "0958BDO", "customer": "INDIA GLYCOLS LIMITED", "assign": True},
+        {"code": "DEUTSCHE BANK", "customer": "HENKEL ADHESIVES TECHNOLOGIES INDIA P.L.", "assign": True},
     ],
 }
 
 LOAN = re.compile(r"DRAW\s*DOWN|DEMNDLOAN|\bLOAN\s*DISB|DISBURSEMENT\s+CRED", re.I)
+# A transfer of ours that the other bank sent back is money returning, not a customer paying.
+RETURNED = re.compile(r"\b(?:NEFT|RTGS|IMPS)[\s/:-]*(?:RETURN(?:ED)?|RTN|REVERSAL|REV)\b|^(?:RETURN|REVERSAL|REV)[\s/:-]+(?:OF\s+)?(?:NEFT|RTGS|IMPS)\b", re.I)
+RETURNED_REASON = "Returned / reversed transfer - not a customer payment"
 OWN_PREFIX = "Internal transfer - sent from our own account"
 LOAN_REASON = "Loan disbursement - not a customer payment"
 PROMOTER_PREFIX = "Promoter investment"
@@ -133,6 +136,8 @@ def not_a_collection(particulars: str, parties: dict) -> str | None:
     """The reason a credit is not a sales collection, or None."""
     if LOAN.search(str(particulars or "")):
         return LOAN_REASON
+    if RETURNED.search(str(particulars or "")):
+        return RETURNED_REASON
     who = promoter_in(particulars, parties["promoters"], parties["ownNames"])
     if who:
         return f"{PROMOTER_PREFIX} - {who}"
@@ -219,7 +224,7 @@ def match_by_list(particulars: str, company: str | None, customers: list[dict]) 
         key = _key(words)
         squashed = "".join(words)
         hits = [c for c, _w, k in table if k == key]
-        if not hits and whole and len(key) >= 8:
+        if not hits and whole and len(key) >= 8 and (len(words) >= 2 or len(squashed) >= 10):
             hits = [c for c, w, k in table if (
                 (len(k) >= 10 and squashed.startswith(k) and (len(k) >= 14 or re.fullmatch(r"(INDIA)?(PRIVATE|PVT)?(L[A-Z]{0,6})?.{0,3}", squashed[len(k):])))
                 or (len(squashed) >= 8 and "".join(w).startswith(squashed))

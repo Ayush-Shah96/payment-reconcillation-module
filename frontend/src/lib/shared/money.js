@@ -16,6 +16,15 @@ export function amount(value) {
   return inLakhs() ? lakhs(n) : exact(n);
 }
 
+/** Main Collections dashboard amount: Crores for SUPERADMIN only; exact rupees for everyone else.
+ * Keep amount()/money() unchanged for detail dialogs, exports and customer-facing messages. */
+export function dashboardAmount(value) {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n)) return '0';
+  if (inLakhs()) return `${(n / 1e7).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Cr`;
+  return exact(n);
+}
+
 /** The same with the ₹ sign; a dash when there is no figure. */
 export function money(value) {
   if (value === null || value === undefined || value === '') return '—';

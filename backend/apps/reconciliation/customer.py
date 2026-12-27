@@ -14,6 +14,7 @@ from apps.reconciliation import parties as party_rules
 from apps.reconciliation.routes import (_assert_scope, _business_today, _effective_outstanding, _id, _mappable_invoices, _num, _one,
                                         _require_accounts, _require_sales_side, _require_user, _rows)
 from apps.analytics.payment_days import load_tds_percent
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reconciliation.store import RECEIPT, audit
 from apps.legacy_api.common import get_db
 
@@ -127,7 +128,7 @@ def adjust_credit(customer_id: str, body: dict, db: Session = Depends(get_db), u
     if not credit:
         raise HTTPException(404, "That credit is not on the latest outstanding sheet.")
     left = next((x["remaining"] for x in _sheet_credits(db, customer_id) if x["docNumber"] == doc), 0)
-    invoice = _one(db, 'SELECT id, "invoiceNumber" AS number FROM public."Invoice" WHERE "customerId"=:c AND upper("invoiceNumber")=upper(:n) AND "isPaid"=false LIMIT 1',
+    invoice = _one(db, f'SELECT i.id, i."invoiceNumber" AS number FROM public."Invoice" i WHERE i."customerId"=:c AND upper(i."invoiceNumber")=upper(:n) AND i."isPaid"=false AND {invoice_document_type_sql("i")} LIMIT 1',
                    {"c": customer_id, "n": number})
     if not invoice:
         raise HTTPException(404, f"Invoice {number} is not open for this customer.")

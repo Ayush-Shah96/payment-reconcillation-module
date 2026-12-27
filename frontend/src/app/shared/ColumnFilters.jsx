@@ -6,7 +6,9 @@
 
    type   'text' (contains + tick values), 'number' (from / to) or 'date' (from / to)
    value  row => the cell's value; for 'text' it may be an array (a row with several invoices)
-   search row => extra text the "contains" box also looks in (narration behind a UTR, invoice numbers behind a count)  */
+   search row => extra text the "contains" box also looks in (narration behind a UTR, invoice numbers behind a count)
+   modes  optional [{ key, label, value, search }] for a header that can be sorted and searched by either of two things
+          (Company or UTR); the choice travels with the filter / sort as `by`                                              */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { dateLabel } from '@/lib/shared/format';
@@ -18,10 +20,17 @@ const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const isEmpty = v => v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length);
 
 function isSet(filter) {
-  return !!filter && Object.values(filter).some(v => (Array.isArray(v) ? true : v !== '' && v !== null && v !== undefined));
+  return !!filter && Object.entries(filter).some(([name, v]) => name !== 'by' && (Array.isArray(v) ? true : v !== '' && v !== null && v !== undefined));
+}
+
+/** The column as searched / sorted by the chosen mode; a column without modes is returned as it is. */
+function inMode(column, by) {
+  if (!column.modes) return column;
+  return { ...column, ...(column.modes.find(m => m.key === by) || column.modes[0]), key: column.key };
 }
 
 function passes(row, column, filter) {
+  column = inMode(column, filter.by);
   const value = column.value(row);
   if (column.type === 'number') {
     if (isEmpty(value)) return false;
@@ -44,8 +53,9 @@ export function filterRows(rows, columns, filters, skip) {
 }
 
 export function sortRows(rows, columns, sort) {
-  const column = sort && columns.find(c => c.key === sort.key);
-  if (!column) return rows;
+  const found = sort && columns.find(c => c.key === sort.key);
+  if (!found) return rows;
+  const column = inMode(found, sort.by);
   const dir = sort.dir === 'asc' ? 1 : -1;
   const pick = row => { const v = (column.sortValue || column.value)(row); return Array.isArray(v) ? v[0] : v; };
   return [...rows].sort((a, b) => {
@@ -83,7 +93,7 @@ export function ActiveFilters({ table }) {
   return <div className="col-active" role="status">
     <span>Filtered by</span>
     {table.active.map(c => <button key={c.key} type="button" title="Remove this filter" onClick={() => table.setFilter(c.key, null)}>
-      <strong>{c.label}:</strong> {summary(c, table.filters[c.key])} <span aria-hidden="true">×</span></button>)}
+      <strong>{inMode(c, table.filters[c.key].by).label}:</strong> {summary(c, table.filters[c.key])} <span aria-hidden="true">×</span></button>)}
     <button type="button" className="col-active-clear" onClick={table.clear}>Clear all</button>
     <span>{table.rows.length.toLocaleString('en-IN')} of {table.all.length.toLocaleString('en-IN')} rows</span>
   </div>;
@@ -103,13 +113,13 @@ function ValueList({ table, column, filter }) {
   function toggle(value) {
     const base = picked || (needle ? [] : values);
     const next = base.includes(value) ? base.filter(v => v !== value) : [...base, value];
-    table.setFilter(column.key, { q, picked: !needle && next.length === values.length ? undefined : next });
+    table.setFilter(column.key, { by: filter.by, q, picked: !needle && next.length === values.length ? undefined : next });
   }
   return <>
     <input autoFocus type="search" value={q} placeholder="Contains…" aria-label={`${column.label} contains`}
-      onChange={e => table.setFilter(column.key, { q: e.target.value })} />
+      onChange={e => table.setFilter(column.key, { by: filter.by, q: e.target.value })} />
     <div className="col-values">
-      {!needle && <label><input type="checkbox" checked={!picked} onChange={() => table.setFilter(column.key, picked ? null : { picked: [] })} />(Select all)</label>}
+      {!needle && <label><input type="checkbox" checked={!picked} onChange={() => table.setFilter(column.key, picked ? null : { by: filter.by, picked: [] })} />(Select all)</label>}
       {listed.slice(0, MAX_VALUES).map(v => <label key={v}><input type="checkbox" checked={picked ? picked.includes(v) : !needle} onChange={() => toggle(v)} />
         <span title={v}>{column.format ? column.format(v) : v}</span></label>)}
       {listed.length > MAX_VALUES && <em>{listed.length - MAX_VALUES} more — type to narrow the list.</em>}
@@ -121,7 +131,9 @@ function ValueList({ table, column, filter }) {
 function Popover({ table, column, anchor, onClose }) {
   const box = useRef(null);
   const [at, setAt] = useState({ top: -9999, left: -9999 });
-  const filter = table.filters[column.key] || {};
+  const [by, setBy] = useState(() => table.filters[column.key]?.by || (table.sort?.key === column.key ? table.sort.by : undefined) || column.modes?.[0].key);
+  const view = useMemo(() => inMode(column, by), [column, by]);
+  const filter = { ...table.filters[column.key], by };
   useLayoutEffect(() => {
     const a = anchor.getBoundingClientRect(), b = box.current.getBoundingClientRect();
     const left = Math.max(8, Math.min(a.left, window.innerWidth - b.width - 8));
@@ -145,17 +157,21 @@ function Popover({ table, column, anchor, onClose }) {
   }, [anchor, onClose]);
 
   const names = column.type === 'number' ? ['Smallest first', 'Largest first'] : column.type === 'date' ? ['Oldest first', 'Newest first'] : ['A to Z', 'Z to A'];
-  const sorted = table.sort?.key === column.key ? table.sort.dir : null;
+  const sorted = table.sort?.key === column.key && (!column.modes || (table.sort.by || column.modes[0].key) === by) ? table.sort.dir : null;
   const range = (name, type, label) => <label className="col-range">{label}
     <input type={type} value={filter[name] || ''} aria-label={`${column.label} ${label.toLowerCase()}`} onChange={e => table.setFilter(column.key, { ...filter, [name]: e.target.value })} /></label>;
 
   return createPortal(<div ref={box} className="col-popover" style={at} role="dialog" aria-label={`Sort and filter ${column.label}`}>
+    {column.modes && <div className="col-modes" role="group" aria-label="Sort and search by">
+      {column.modes.map(m => <button key={m.key} type="button" aria-pressed={by === m.key} className={by === m.key ? 'is-on' : ''}
+        onClick={() => { if (by !== m.key) { table.setFilter(column.key, null); setBy(m.key); } }}>By {m.label}</button>)}
+    </div>}
     {[['asc', '↑', names[0]], ['desc', '↓', names[1]]].map(([dir, arrow, label]) => <button key={dir} type="button" className={`col-sort ${sorted === dir ? 'is-on' : ''}`}
-      onClick={() => { table.setSort(sorted === dir ? null : { key: column.key, dir }); onClose(); }}>{arrow} Sort {label}</button>)}
+      onClick={() => { table.setSort(sorted === dir ? null : { key: column.key, dir, by }); onClose(); }}>{arrow} Sort {label}</button>)}
     <div className="col-filter">
       {column.type === 'number' ? <>{range('min', 'number', 'From')}{range('max', 'number', 'To')}</>
         : column.type === 'date' ? <>{range('from', 'date', 'From')}{range('to', 'date', 'To')}</>
-          : <ValueList table={table} column={column} filter={filter} />}
+          : <ValueList key={by || ''} table={table} column={view} filter={filter} />}
     </div>
     <div className="col-foot">
       <button type="button" disabled={!isSet(filter)} onClick={() => table.setFilter(column.key, null)}>Clear filter</button>

@@ -1,5 +1,5 @@
 'use client';
-import { amount as formatCurrency } from '@/lib/shared/money';
+import { dashboardAmount as formatCurrency } from '@/lib/shared/money';
 import { FlagButton, PriorityHead, nextLevel } from '@/app/shared/PriorityFlag';
 import { Fragment, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSession } from 'next-auth/react';

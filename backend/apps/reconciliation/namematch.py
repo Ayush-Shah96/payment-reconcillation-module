@@ -5,6 +5,7 @@ money is never put against a guessed customer.
 """
 from __future__ import annotations
 
+import difflib
 import re
 from functools import lru_cache
 
@@ -161,3 +162,75 @@ def narration_match(narration: str, customers: list[dict]) -> dict | None:
     if any(k not in longest for k, _c in found):          # two different customers named in one line
         return None
     return pick_one([c for k, c in found if k == longest])
+
+
+# ---------------------------------------------------------------------------------------------
+# Checks applied to every automatic match: a name that only PARTLY agrees is another business
+# ---------------------------------------------------------------------------------------------
+# "CHQ DEP <place> 27-DEC-26 NARIMAN POINT " printed before a cheque depositor's name.
+_BRANCH_PREFIX = re.compile(r"^\s*CHQ DEP \S+ \d\d-[A-Z]{3}-\d\d (?:NARIMAN POINT|BHOSARI|PIMPRI CHINCHWAD|FORT) ")
+# Words that may stand beside a company's name in a narration without making it a different company.
+_BESIDE = {"PAYMENT", "PAY", "PAID", "INV", "INVOICE", "INVOICES", "BILL", "BILLS", "AGAINST", "FOR", "TOWARDS", "ADVANCE", "ADV",
+           "REF", "NEFT", "RTGS", "IMPS", "UPI", "URGENT", "BANK", "ACCOUNT", "ATTN", "KIND", "UNIT", "DIV", "DIVISION", "PLANT",
+           "BRANCH", "FROM", "TRANSFER", "FUNDS", "CHQ", "CHEQUE", "CLG", "INST", "DEP", "DEPOSIT", "HDFC", "ICICI", "AXIS", "HSBC",
+           "KOTAK", "YES", "RBL", "SBI", "CITI", "FCM", "CMS", "IFT", "TFR", "INB", "NET", "MMT", "INF", "INFT", "UTR", "TXN"}
+
+
+def _position(part: tuple[str, ...], whole: tuple[str, ...]) -> int:
+    return next((i for i in range(len(whole) - len(part) + 1) if whole[i:i + len(part)] == part), -1) if part else -1
+
+
+def _suffix_piece(word: str) -> bool:
+    """A cut or mistyped "Limited" / "Private": LIMI, LIMTED, PRIVTE, PVTLTD."""
+    return word == "PVTLTD" or any(full.startswith(word) or (word[0] == full[0] and difflib.SequenceMatcher(None, word, full).ratio() >= 0.8)
+                                   for full in ("LIMITED", "PRIVATE"))
+
+
+def has_extra_words(sender: str, name: str) -> bool:
+    """The customer's name stands inside the sender's name with other real words around it: "NEW SAI ENTERPRISE" is not
+    "SAI ENTERPRISE", nor is "ASIAN PAINTS INTERNATIONAL" the same as "ASIAN PAINTS"."""
+    theirs, ours = spelled(sender), spelled(name)
+    at = _position(ours, theirs)
+    if at < 0:
+        return False
+    extra = theirs[:at] + theirs[at + len(ours):]
+    return any(w.isalpha() and len(w) >= 3 and w not in _BESIDE and not _suffix_piece(w) for w in extra)
+
+
+def one_word_differs(sender: str, name: str) -> bool:
+    """Same number of words, and one differs by changed letters, not by being cut off: NITRATE is not NITRITE."""
+    a, b = spelled(sender), spelled(name)
+    if len(a) != len(b) or len(a) < 2:
+        return False
+    different = [(x, y) for x, y in zip(a, b) if x != y]
+    return len(different) == 1 and len(different[0][0]) == len(different[0][1]) >= 5
+
+
+def fits_several(sender: str, customers: list[dict]) -> bool:
+    """A shortened name that could be either of two different customers ("SHREE GANESH"), and is neither's full name."""
+    words, mine = tokens(sender), spelled(sender)
+    key = "".join(mine)
+    if len(key) < 4 or any(spelled(c["name"]) == mine for c in customers):
+        return False
+    fits = {loose_key(c["name"]) for c in customers
+            if _position(mine, spelled(c["name"])) == 0 or _abbreviates(words, tokens(c["name"]))
+            or (len(key) >= PREFIX_MIN and "".join(spelled(c["name"])).startswith(key))}
+    return len(fits) > 1
+
+
+def names_several(particulars: str, customers: list[dict]) -> bool:
+    """The narration prints the full names of two different customers: it cannot say which one paid."""
+    keys = {loose_key(c["name"]) for c in customers}
+    return len({k for k in map(loose_key, name_segments(particulars)) if len(k) >= PREFIX_MIN and k in keys}) > 1
+
+
+def safe_match(company: str | None, particulars: str, name: str, customers: list[dict]) -> bool:
+    """False when the automatically matched customer ``name`` is only a partial or doubtful reading of this credit."""
+    if names_several(particulars, customers):
+        return False
+    if company:
+        sender = strip_leading_code(clean_sender(company)) or company
+        return not (has_extra_words(sender, name) or one_word_differs(sender, name) or fits_several(sender, customers))
+    text = _BRANCH_PREFIX.sub("", str(particulars or "").upper())
+    holding = [s for s in name_segments(text) if _position(spelled(name), spelled(s)) >= 0]
+    return not holding or any(not has_extra_words(s, name) for s in holding)

@@ -19,7 +19,10 @@ from decimal import Decimal
 from apps.reconciliation.namematch import loose_key, name_segments, narration_match, pick_one, strip_leading_code, structural_match, clean_sender
 
 CORPORATE_WORDS = {"PRIVATE", "PVT", "LIMITED", "LTD", "LLP", "CO", "COMPANY", "THE"}
-INVOICE_REF = re.compile(r"\b[A-Z]\d{5}\b")
+# The invoice register contains several real prefixes (e.g. H03380, GB0024,
+# GBA020), not only the historical one-letter + five-digit format. Keep the
+# token boundary strict while accepting the 1–3 letter / 3–8 digit schemes.
+INVOICE_REF = re.compile(r"\b[A-Z]{1,3}\d{3,8}\b", re.I)
 
 # (rule name, compiled pattern, group index). Patterns are matched against the cleaned narration.
 NAME_RULES = [
@@ -48,6 +51,7 @@ def clean_name(value: str | None) -> str | None:
     if not value:
         return None
     text = re.sub(r"\s+", " ", value).strip(" -/")
+    text = re.sub(r"^(?:URGENT|PAYMENT)\b[\s/:-]+", "", text, flags=re.I)     # HSBC: "URGENT/ SANJAY CHEMICALS"
     text = re.sub(r"\s+CHEMNINE(?:\s+LLP)?$", "", text).strip()
     return text or None
 
@@ -64,6 +68,10 @@ def extract_company(particulars: str) -> tuple[str | None, str | None]:
                 name = strip_leading_code(name) or name
             if name and re.match(r"(?:CHQ|CHEQUE|CLG|CLEARING|DEP)\b", name, re.I):
                 continue                    # "CHQ DEP CLG 008539" is a cheque deposit, not a company name
+            if name and re.match(r"(?:GBO\b|FT\s+FROM)", name, re.I):
+                continue                    # "GBO FT FROM 8153082508": a transfer code and an account number, not a name
+            if name and (re.match(r"CHEM\s?NINE?\b", name, re.I) or re.fullmatch(r"[\d\s./-]+", name)):
+                continue                    # our own name, or a bare reference number: not the payer
             if name and len(name) >= 3:
                 return name, rule
     return None, None

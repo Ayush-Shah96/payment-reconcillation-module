@@ -16,7 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 
 from apps.reconciliation import matching
-from apps.reconciliation.store import num, rows_of
+from apps.reconciliation.store import CHEQUE, num, rows_of
 
 COMPANY = "CHEMNINE"
 # Column widths of the team's sheet.
@@ -59,6 +59,12 @@ def _bill_line(a: dict, inv: dict) -> dict:
 
 
 def blocks(db, receipts: list[dict], allocations: dict[str, list[dict]]) -> list[dict]:
+    receipt_ids = [r["id"] for r in receipts]
+    # A cheque can be identified from the Cheque Entries register even when
+    # the bank narration itself contains only a clearing / deposit reference.
+    # Carry that classification into the voucher sent by Sales to Accounts.
+    cheque_receipts = {r["rid"] for r in rows_of(db, f'''SELECT DISTINCT "receiptId" AS rid FROM {CHEQUE}
+            WHERE "receiptId" = ANY(:ids)''', {"ids": receipt_ids})} if receipt_ids else set()
     invoice_ids = [a["iid"] for r in receipts for a in allocations.get(r["id"], [])]
     invoices = {r["id"]: r for r in rows_of(db, '''SELECT id, "invoiceDate" AS inv_date, "invoiceAmount" AS bill, "extraFields" AS extra
             FROM public."Invoice" WHERE id = ANY(:ids)''', {"ids": invoice_ids})}
@@ -68,7 +74,7 @@ def blocks(db, receipts: list[dict], allocations: dict[str, list[dict]]) -> list
     out = []
     for receipt in receipts:
         day = receipt["d"].strftime("%d.%m.%y")
-        cheque = matching.is_cheque(receipt.get("particulars"), receipt.get("utr"))
+        cheque = receipt["id"] in cheque_receipts or matching.is_cheque(receipt.get("particulars"), receipt.get("utr"))
         bank = str(receipt["bank"] or "").upper()
         lines = [_bill_line(a, invoices.get(a["iid"], {})) for a in allocations.get(receipt["id"], [])]
         left = round(num(receipt["amount"]) - sum(x["received"] for x in lines), 2)

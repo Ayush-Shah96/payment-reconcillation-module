@@ -43,6 +43,7 @@ from sqlalchemy import text
 
 from core.common import _id, _json, _num, _one, _rows, _visible_salesman_names
 from apps.reports import day_lines
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reports.payment_days import (
     DEFAULT_DELAY_DAYS,
     EXCEL_SETTING,
@@ -282,10 +283,14 @@ def book_upload_collected(db, as_on: date) -> dict:
     # The latest known balance of every invoice since the last full upload.
     before = _rows(db, f'''SELECT DISTINCT ON ("customerId","invoiceKey") "customerId" AS cid, "customerName" AS cname,
             "invoiceKey" AS ikey, "invoiceNumber" AS inum, "dueDate" AS due, salesman, outstanding, "asOn" AS seen_on
-        FROM {LEDGER} WHERE "asOn" >= :base AND "asOn" < :cur
-        ORDER BY "customerId","invoiceKey","asOn" DESC''', {"base": base, "cur": as_on})
+        FROM {LEDGER} l WHERE l."asOn" >= :base AND l."asOn" < :cur
+          AND EXISTS (SELECT 1 FROM public."Invoice" i WHERE i."customerId"=l."customerId"
+              AND lower(btrim(i."invoiceNumber"))=l."invoiceKey" AND {invoice_document_type_sql("i")})
+        ORDER BY l."customerId",l."invoiceKey",l."asOn" DESC''', {"base": base, "cur": as_on})
     now_rows = {(r["cid"], r["ikey"]): r for r in _rows(db, f'''SELECT "customerId" AS cid, "invoiceKey" AS ikey,
-            "dueDate" AS due, outstanding FROM {LEDGER} WHERE "asOn"=:cur''', {"cur": as_on})}
+            "dueDate" AS due, outstanding FROM {LEDGER} l WHERE l."asOn"=:cur
+            AND EXISTS (SELECT 1 FROM public."Invoice" i WHERE i."customerId"=l."customerId"
+                AND lower(btrim(i."invoiceNumber"))=l."invoiceKey" AND {invoice_document_type_sql("i")})''', {"cur": as_on})}
     manual: dict = {}
     for m in _rows(db, f'''SELECT "customerId" AS cid, "invoiceKey" AS ikey, "asOn" AS d, amount FROM {ENTRIES}
             WHERE kind='MANUAL' AND "asOn" > :base AND "asOn" <= :cur''', {"base": base, "cur": as_on}):
@@ -345,8 +350,9 @@ def write_collected_payments(db, day: date) -> int:
     written = 0
     for e in _rows(db, f'''SELECT e.amount, i.id AS iid, l.outstanding AS now_out, (l.id IS NULL) AS gone
             FROM {ENTRIES} e
-            JOIN LATERAL (SELECT id FROM public."Invoice" WHERE "customerId"=e."customerId"
-                          AND lower(btrim("invoiceNumber"))=e."invoiceKey" ORDER BY "updatedAt" DESC LIMIT 1) i ON TRUE
+            JOIN LATERAL (SELECT id FROM public."Invoice" i WHERE i."customerId"=e."customerId"
+                          AND lower(btrim(i."invoiceNumber"))=e."invoiceKey" AND {invoice_document_type_sql("i")}
+                          ORDER BY i."updatedAt" DESC LIMIT 1) i ON TRUE
             LEFT JOIN {LEDGER} l ON l."asOn"=:d AND l."customerId"=e."customerId" AND l."invoiceKey"=e."invoiceKey"
             WHERE e.kind='UPLOAD' AND e."uploadDate"=:d''', {"d": day}):
         other = _one(db, f'''SELECT COALESCE(SUM(p.amount),0) AS s FROM public."Payment" p

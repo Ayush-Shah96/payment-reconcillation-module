@@ -2,6 +2,7 @@
 from fastapi import APIRouter
 from core.common import *
 from core.common import _id, _dict, _rows, _one, _json, _next_reminder_date, _iso, _num, _require_user, _admin, _audit, _setting, _customer, _invoice, _customer_payload, _visible_salesman_names, _customer_scope_sql, _customer_visible, _invoice_visible, EXPECTED_TABLES, bearer
+from apps.reconciliation.document_types import invoice_document_type_sql
 router = APIRouter(tags=['Payments'])
 
 @router.get("/payments")
@@ -60,7 +61,8 @@ def create_payment(body: dict, db: Session = Depends(get_db), user=Depends(_requ
     iid=body.get("invoiceId") or body.get("invoice_id"); amount=Decimal(str(body.get("amount") or 0))
     if not iid or amount<=0: raise HTTPException(400,"invoiceId and a positive amount are required")
     inv=_invoice(db,str(iid))
-    if not inv or not _invoice_visible(db, user, str(iid)): raise HTTPException(404,"Invoice not found")
+    invoice_type = _one(db, f'SELECT {invoice_document_type_sql("i")} AS is_sales_invoice FROM public."Invoice" i WHERE i.id=:id', {"id": str(iid)})
+    if not inv or not invoice_type or not invoice_type["is_sales_invoice"] or not _invoice_visible(db, user, str(iid)): raise HTTPException(404,"Invoice not found")
     pid=_id(); payment_date=body.get("paymentDate") or business_today().isoformat()
     db.execute(text('''INSERT INTO public."Payment" (id,amount,"paymentDate",source,note,"createdAt","invoiceId")
         VALUES (:id,:amount,:date,CAST(:source AS public."PaymentSource"),:note,now(),:iid)'''),

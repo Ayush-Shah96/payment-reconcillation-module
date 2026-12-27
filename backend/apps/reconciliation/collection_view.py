@@ -18,6 +18,7 @@ from core.common import _require_user, _rows, _upload_admin, business_today, get
 from apps.reconciliation.banks import week_label
 from apps.reconciliation.consolidated import CRORE, bank_code
 from apps.reconciliation.store import TABLE, table_exists
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reports.os_reports import _with_values
 
 router = APIRouter(tags=["Payments"])
@@ -53,16 +54,19 @@ def collections(db, start: str = "", end: str = "") -> dict:
     s, e = s or date(2000, 1, 1), e or date(2100, 1, 1)
     found = _rows(db, f'''SELECT r.id, r."receiptDate" AS date, r.bank, r.particulars, r.utr, r.amount,
             COALESCE(r."paymentKind", r."receiptType", 'REGULAR') AS type, r."customerKey" AS "customerId",
-            COALESCE(c.name, r."customerName") AS customer
+            COALESCE(c.name, r."customerName") AS customer,
+            EXISTS (SELECT 1 FROM recon.cheque q WHERE q."receiptId"=r.id) AS is_cheque
         FROM {TABLE} r LEFT JOIN public."Customer" c ON c.id = r."customerKey"
         WHERE {COUNTED} AND r."receiptDate" BETWEEN :s AND :e
         ORDER BY r."receiptDate" DESC, r.bank, r.amount DESC, r.id''', {"s": s, "e": e})
     rows = []
     for r in found:
         day = _day(r["date"])
+        cheque = bool(r.get("is_cheque")) or is_cheque(r["particulars"], r["utr"])
         rows.append({"id": r["id"], "bank": bank_code(r["bank"]), "date": day.isoformat(), "particulars": r["particulars"] or "",
                      "utr": r["utr"] or "", "amount": float(r["amount"] or 0), "month": f"{day:%b}'{day:%y}", "weekly": week_label(day),
-                     "type": "CHEQUE" if r["type"] == "REGULAR" and is_cheque(r["particulars"], r["utr"]) else r["type"], "customer": r["customer"] or "", "customerId": r["customerId"] or None})
+                     "type": "CHEQUE" if r["type"] == "REGULAR" and cheque else r["type"], "isCheque": cheque,
+                     "customer": r["customer"] or "", "customerId": r["customerId"] or None})
     return {"rows": rows, "start": s.isoformat(), "end": e.isoformat(), "lastDate": _day(latest["d"]).isoformat(),
             "lastUploaded": latest["u"].isoformat() if latest["u"] else None}
 
@@ -73,10 +77,11 @@ def open_invoices(db, customer_ids: list[str]) -> list[dict]:
         return []
     today = business_today()
     out = []
-    for r in _rows(db, '''SELECT i."customerId" AS cid, c.name AS customer, i."invoiceNumber" AS number, i."invoiceDate" AS "invoiceDate",
+    for r in _rows(db, f'''SELECT i."customerId" AS cid, c.name AS customer, i."invoiceNumber" AS number, i."invoiceDate" AS "invoiceDate",
             i."dueDate" AS "dueDate", i."invoiceAmount" AS amount, i."outstandingAmount" AS outstanding
             FROM public."Invoice" i JOIN public."Customer" c ON c.id = i."customerId"
             WHERE i."customerId" = ANY(:ids) AND i."isPaid"=false AND i."outstandingAmount" > 0
+              AND {invoice_document_type_sql("i")}
             ORDER BY c.name, i."dueDate" NULLS LAST, i."invoiceNumber"''', {"ids": customer_ids}):
         due, issued = _day(r["dueDate"]), _day(r["invoiceDate"])
         days = (today - due).days if due else None          # negative: not yet due
@@ -131,8 +136,9 @@ def build_workbook(rows: list[dict], invoices: list[dict]) -> bytes:
     _sheet(ws, COLUMNS, (9, 13, 70, 24, 17, 13, 9, 11, 14, 44))
     results = {}
     for n, r in enumerate(sorted(rows, key=lambda x: (x["date"], x["bank"])), 2):
+        type_label = f'{r["type"]} / CHEQUE' if r.get("isCheque") and r["type"] != "CHEQUE" else r["type"]
         _write(ws, n, [r["bank"], date.fromisoformat(r["date"]), r["particulars"], r["utr"] or None, r["amount"], None,
-                       r["month"], r["weekly"], r["type"], r["customer"] or None],
+                       r["month"], r["weekly"], type_label, r["customer"] or None],
                {2: "dd-mmm-yyyy", 5: "#,##0.00", 6: "0.0000000"})
         ws.cell(row=n, column=6, value=f"=E{n}/{CRORE}")
         results[f"F{n}"] = r["amount"] / CRORE
@@ -170,7 +176,8 @@ def invoices(customer_id: str = Query(..., alias="customerId"), db: Session = De
 
 @router.get("/payment-collection/download")
 def download(start: str = "", end: str = "", bank: str = "", kind: str = Query("", alias="type"), q: str = "",
-             customer_id: str = Query("", alias="customerId"), db: Session = Depends(get_db), user=Depends(_require_user)):
+             company: str = "", utr: str = "", customer_id: str = Query("", alias="customerId"),
+             db: Session = Depends(get_db), user=Depends(_require_user)):
     """With ``customerId``: that customer's open invoices. Otherwise the collections as filtered on screen."""
     _upload_admin(user)
     if customer_id:
@@ -183,7 +190,10 @@ def download(start: str = "", end: str = "", bank: str = "", kind: str = Query("
         return _file(buf.getvalue(), "Open_Invoices.xlsx")
     data = collections(db, start, end)
     needle = q.strip().lower()
-    rows = [r for r in data["rows"] if (not bank or r["bank"] == bank) and (not kind or (not r["customerId"] if kind == "UNMATCHED" else r["type"] == kind))
+    rows = [r for r in data["rows"] if (not bank or r["bank"] == bank) and
+            (not kind or (not r["customerId"] if kind == "UNMATCHED" else (r["type"] == "CHEQUE" or r["isCheque"] if kind == "CHEQUE" else r["type"] == kind)))
+            and (not company or (r["customer"] or "Not matched") == company)
+            and (not utr or (r["utr"] or "No UTR") == utr)
             and (not needle or needle in f'{r["customer"] or "not matched"} {r["particulars"]} {r["utr"]}'.lower())]
     if not rows:
         raise HTTPException(404, "There are no collections for this choice.")

@@ -210,7 +210,7 @@ _NARRATION_COLS = ("narration", "transactionremarks", "transactiondescription", 
                    "transactionparticulars")
 _UTR_COLS = ("utr", "utrno", "utrnumber", "chqrefno", "chequerefno", "chqrefnumber", "refno", "referenceno",
              "referencenumber", "reference", "customerreference", "customerreferencenumber", "bankreference", "chequeno",
-             "instrumentno")
+             "chequenorefno", "instrumentno")
 
 # (amount columns, credit rule) per bank. The credit rule decides whether a row is a credit.
 _AMOUNT_COLS = {

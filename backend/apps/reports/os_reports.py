@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from apps.reports.outstanding_ledger import invoice_key, table_exists
+from apps.reconciliation.document_types import invoice_document_type_sql
 from apps.reports.payment_days import normalize_customer_name
 from apps.customers import master as M
 from apps.customers.salesman_alias import NONE_LABEL, SALESMEN, canonical
@@ -42,9 +43,10 @@ def upload_date(db) -> date:
     return _day(rows[0]["asOn"])
 
 
-INVOICES = '''SELECT i."customerId" AS cid, c.name AS customer, i."invoiceNumber" AS number, i."invoiceDate" AS "invoiceDate",
+INVOICES = f'''SELECT i."customerId" AS cid, c.name AS customer, i."invoiceNumber" AS number, i."invoiceDate" AS "invoiceDate",
     i."dueDate" AS "dueDate", i."invoiceAmount" AS amount, i."outstandingAmount" AS os, i."creditPeriod" AS terms, i."extraFields" AS extra
-    FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId" '''
+    FROM public."Invoice" i JOIN public."Customer" c ON c.id=i."customerId"
+    WHERE {invoice_document_type_sql("i")} '''
 
 
 def _line(customer, number, invoice_date, due, amount, os_amount, terms, extra) -> dict:
@@ -57,7 +59,7 @@ def _line(customer, number, invoice_date, due, amount, os_amount, terms, extra) 
 
 def open_lines(db) -> list[dict]:
     """Every invoice that is open now."""
-    rows = _rows(db, INVOICES + 'WHERE i."isPaid"=false AND c."isPaid"=false ORDER BY i."invoiceDate", i."invoiceNumber"')
+    rows = _rows(db, INVOICES + 'AND i."isPaid"=false AND c."isPaid"=false ORDER BY i."invoiceDate", i."invoiceNumber"')
     return [_line(r["customer"], r["number"], r["invoiceDate"], r["dueDate"], r["amount"], r["os"], r["terms"], r["extra"]) for r in rows]
 
 
@@ -72,11 +74,13 @@ def previous_date(db, as_on: date) -> date | None:
 def lines_on(db, day: date) -> list[dict]:
     """Every invoice that was open in the upload of ``day``: the balance and due date as that file had them, the other
     details (invoice date, amount, terms, item) from the invoice itself."""
-    ledger = _rows(db, '''SELECT l."customerId" AS cid, COALESCE(c.name, l."customerName") AS customer, l."invoiceKey" AS ikey,
+    ledger = _rows(db, f'''SELECT l."customerId" AS cid, COALESCE(c.name, l."customerName") AS customer, l."invoiceKey" AS ikey,
         l."invoiceNumber" AS number, l."dueDate" AS due, l.outstanding AS os
-        FROM public."OutstandingLedger" l LEFT JOIN public."Customer" c ON c.id=l."customerId" WHERE l."asOn"=:d''', {"d": day})
+        FROM public."OutstandingLedger" l LEFT JOIN public."Customer" c ON c.id=l."customerId"
+        WHERE l."asOn"=:d AND EXISTS (SELECT 1 FROM public."Invoice" i WHERE i."customerId"=l."customerId"
+            AND lower(btrim(i."invoiceNumber"))=l."invoiceKey" AND {invoice_document_type_sql("i")})''', {"d": day})
     details = {}
-    for r in _rows(db, INVOICES + '''WHERE i."customerId" IN (SELECT "customerId" FROM public."OutstandingLedger" WHERE "asOn"=:d)
+    for r in _rows(db, INVOICES + '''AND i."customerId" IN (SELECT "customerId" FROM public."OutstandingLedger" WHERE "asOn"=:d)
                     ORDER BY i."updatedAt"''', {"d": day}):
         details[(str(r["cid"]), invoice_key(r["number"]))] = r
     out = []

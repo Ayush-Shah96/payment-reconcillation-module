@@ -389,7 +389,7 @@ export default function SalespersonView({ data, reload, onError, notify }) {
         <div className="relative flex gap-0 items-start">
         {/* Collapsible right sidebar toggle button */}
         {!rightPanelOpen && <button onClick={() => setRightPanelOpen(true)} title="Open offers panel" aria-label="Open offers panel"
-          className="fixed right-0 top-1/3 z-30 flex h-16 w-5 items-center justify-center rounded-l-lg border border-r-0 border-[#c8d0e0] bg-white shadow-md text-[#4c5a71] hover:bg-[#f4f7ff] transition-colors" style={{top:'33vh'}}>
+          data-offers-sidebar-toggle className="fixed right-0 top-1/3 z-30 flex h-16 w-5 items-center justify-center rounded-l-lg border border-r-0 border-[#c8d0e0] bg-white shadow-md text-[#4c5a71] hover:bg-[#f4f7ff] transition-colors" style={{top:'33vh'}}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M8 2L4 6l4 4"/></svg>
         </button>}
         <div className="flex min-w-0 flex-1 flex-col gap-4" style={{ marginRight: rightPanelOpen ? '260px' : '20px', transition: 'margin-right 0.2s' }}>
@@ -465,9 +465,9 @@ export default function SalespersonView({ data, reload, onError, notify }) {
 
         </div>
         {/* Collapsible right sidebar */}
-        <div className="fixed right-0 z-20 flex flex-col border-l border-[#e4e9f1] bg-white shadow-lg transition-all duration-200"
-          style={{ width: rightPanelOpen ? '256px' : '0', overflow: 'hidden', top: 0, bottom: 0 }}
-          aria-label="Offers sidebar">
+        <div className={`offers-right-sidebar fixed right-0 top-0 z-20 flex flex-col border-l border-[#e4e9f1] bg-white shadow-lg transition-all duration-200 ${rightPanelOpen ? 'visible' : 'invisible pointer-events-none'}`}
+          style={{ width: rightPanelOpen ? '256px' : '0', overflow: 'hidden', bottom: 0 }}
+          aria-label="Offers sidebar" aria-hidden={!rightPanelOpen}>
           <div className="flex h-full w-[256px] flex-col overflow-hidden">
             <div className="flex shrink-0 items-center justify-between border-b border-[#e4e9f1] px-3 py-2.5">
               <span className="text-[11px] font-extrabold uppercase tracking-[.08em] text-[#5676cb]">Offers Panel</span>

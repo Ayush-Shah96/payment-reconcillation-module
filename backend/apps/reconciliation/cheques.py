@@ -27,6 +27,7 @@ from core.common import _upload_accounts, get_db
 from apps.reconciliation import banks as bankparse
 from apps.reconciliation.cache import bump_version
 from apps.reconciliation.parser import INVOICE_REF
+from apps.reconciliation.matching import _ELECTRONIC
 from apps.reconciliation.routes import (_customer_context, _id, _identify, _num, _one, _read_all_sheets, _require_accounts,
                                         _require_user, _rows)
 from apps.reconciliation.store import ALLOCATION, RECEIPT, audit, load_aliases
@@ -91,7 +92,9 @@ def _read_bank_book(grid) -> list[dict] | None:
     header = next((i for i, r in enumerate(grid[:20]) if {"chequeno", "particulars"} <= {_norm(c) for c in r}), None)
     if header is None or "bankbook" not in "".join(_norm(c) for r in grid[:header] for c in r):
         return None
-    title = " ".join(_text(c) for r in grid[:header] for c in r if "BANK" in _text(c).upper() and "BOOK" not in _text(c).upper())
+    account_titles = [_text(c) for r in grid[:header] for c in r
+                      if _text(c) and bank_code(_text(c)) and "BOOK" not in _text(c).upper()]
+    title = account_titles[0] if account_titles else ""
     bank = bank_code(title)
     keys = [_norm(c) for c in grid[header]]
     at = {name: keys.index(name) for name in ("particulars", "chequeno", "debitamount") if name in keys}
@@ -104,6 +107,10 @@ def _read_bank_book(grid) -> list[dict] | None:
         name, doc_type = _text(_cell(row, at["particulars"])), _text(_cell(row, type_at))
         if doc_type:
             current = None
+            # A Bank Book includes receipt, payment, contra and journal rows.
+            # Only bank receipt vouchers may seed the cheque register.
+            if doc_type.upper() != "BRE":
+                continue
             number = _text(_cell(row, at["chequeno"]))
             amount = bankparse.to_amount(_cell(row, at["debitamount"]))
             if re.fullmatch(r"\d{6}", number) and amount and amount > 0 and not re.search(r"CONTRA|WCDL", name, re.I):
@@ -171,18 +178,42 @@ def apply_cheques(db) -> int:
         hits = [r for r in found if prints and prints.search(f'{r["utr"] or ""} | {r["particulars"]} | {r["ref"] or ""}')
                 and (r["untouched"] or r["ck"] == c["customerKey"])]
         if not hits:
-            hits = [r for r in found if _CHEQUE_NARRATION.search(r["particulars"]) and (r["ck"] in (None, c["customerKey"]))]
-            if len(hits) != 1:
-                continue
+            # Some banks (notably ICICI) expose an internal transaction id, not
+            # the physical cheque number, and their narration can omit CHQ.
+            # The cheque register itself is evidence. Accept the match only when
+            # the customer/date/bank/amount window leaves exactly one credit.
+            # An NEFT / RTGS / IMPS / UPI credit is not a cheque, whatever its amount.
+            found = [r for r in found if not _ELECTRONIC.search(r["particulars"] or "")]
+            same_customer = [r for r in found if r["ck"] == c["customerKey"]]
+            if len(same_customer) == 1:
+                hits = same_customer
+            else:
+                # For a still-unmapped statement credit, a unique candidate in
+                # the strict cheque date/bank/amount window is also safe: the
+                # register supplies the customer. Do not choose among multiples.
+                unresolved = [r for r in found if not r["ck"]]
+                if len(found) == 1 and len(unresolved) == 1:
+                    hits = unresolved
+                else:
+                    cheque_like = [r for r in found if _CHEQUE_NARRATION.search(r["particulars"])
+                                   and r["ck"] in (None, c["customerKey"])]
+                    if len(cheque_like) != 1:
+                        continue
+                    hits = cheque_like
         hit = min(hits, key=lambda r: abs((r["d"] - c["chequeDate"]).days) if c["chequeDate"] else 0)
         db.execute(text(f'UPDATE {CHEQUE} SET "receiptId"=:r WHERE id=:id'), {"r": hit["id"], "id": c["id"]})
         taken.add(hit["id"])
         done += 1
+        # Do not overwrite a salesperson's decision, but retain the invoice
+        # references supplied by the cheque register as identification evidence.
         if hit["untouched"]:
             db.execute(text(f'''UPDATE {RECEIPT} SET "customerKey"=:ck, "customerName"=:cn, salesman=:sm, "customerSource"='CHEQUE',
-                    "invoiceRefs"=COALESCE(NULLIF(:refs,''), "invoiceRefs") WHERE id=:id'''),
+                    "invoiceRefs"=COALESCE(NULLIF("invoiceRefs",''), NULLIF(:refs,'')) WHERE id=:id'''),
                        {"ck": c["customerKey"], "cn": c["customerName"], "sm": salesman_by_customer.get(str(c["customerKey"])),
                         "refs": c["invoices"] or "", "id": hit["id"]})
+        elif c["invoices"]:
+            db.execute(text(f'''UPDATE {RECEIPT} SET "invoiceRefs"=COALESCE(NULLIF("invoiceRefs",''), :refs)
+                    WHERE id=:id AND "customerKey"=:ck'''), {"refs": c["invoices"], "id": hit["id"], "ck": c["customerKey"]})
     return done
 
 

@@ -16,6 +16,7 @@ Every suggestion carries the rule that produced it and a confidence (HIGH / MEDI
 """
 from __future__ import annotations
 
+from apps.reconciliation.matching import real_refs
 import datetime as dt
 
 from apps.reconciliation.matching import _unique_combinations, oldest_first
@@ -200,7 +201,7 @@ def suggest_allocation(invoices: list[dict], amount, refs=(), profile: dict | No
         return {"picks": {}, "rule": "", "confidence": "NONE", "alternatives": [], "note": "No open invoice to pay."}
 
     # 1. Invoice numbers the payer wrote down
-    wanted = {str(r).strip().upper() for r in refs if str(r).strip()}
+    wanted = real_refs(refs, invoices)
     if wanted:
         named = [i for i in pool if str(i["invoiceNumber"]).upper() in wanted]
         if len(named) == len(wanted):
@@ -212,6 +213,10 @@ def suggest_allocation(invoices: list[dict], amount, refs=(), profile: dict | No
                 picks[i["invoiceNumber"]] = part / 100
                 left -= part
             return {"picks": picks, "rule": "Invoice number in narration", "confidence": "HIGH", "alternatives": [], "note": ""}
+        # The payer named a bill that is not open: do not put the money on other bills just because an amount fits.
+        missing = ", ".join(sorted(wanted - {str(i["invoiceNumber"]).upper() for i in named}))
+        return {"picks": {}, "rule": f"Narration names {missing}, which is not open", "confidence": "LOW", "alternatives": [],
+                "note": "Check whether that invoice is already settled."}
 
     # 2-4. Exact, less TDS, less the customer's usual discount. Each scenario looks for single invoices, then runs of consecutive
     # invoices (customers pay in order), then any combination; the simplest explanation wins when it is the only one of its size.
@@ -337,7 +342,8 @@ def sender_keys(particulars: str | None, company: str | None, bank: str | None) 
     The first confirmed mapping (by the salesman or accounts) is remembered under all of them (recon.alias), so a cut-off name, a new
     spelling or a new reference number still finds the customer. One key naming two different customers is never used."""
     text = str(particulars or "").upper()
-    keys = [("prog", m.group(1)) for m in _PROGRAMME.finditer(text)]
+    # our own name is not a payer code ("CMS/IFTCHEMNINE LLP")
+    keys = [("prog", m.group(1)) for m in _PROGRAMME.finditer(text) if "CHEMNIN" not in m.group(1)]
     keys += [("acct", f"{bank or ''}:{m.group(1)}") for m in _ACCOUNT.finditer(text)]
     name = loose_key(company or "")
     if len(name) >= 6:

@@ -11,7 +11,7 @@ import AutoMore from '@/app/shared/AutoMore';
 import { downloadVoucherSheet } from '@/lib/receipts/voucherSheet';
 import { useSession } from 'next-auth/react';
 import { useEffectiveSession } from '@/lib/shared/effective-session';
-import { dateLabel, inr, money, responseError } from '@/lib/shared/format';
+import { dateLabel, inr, money, responseError, formatRoleAmount } from '@/lib/shared/format';
 import { ActiveFilters, ColumnHeader, filterRows, useColumnTable } from '@/app/shared/ColumnFilters';
 
 /* Payments > Invoices (and the salesman's payment inbox): one row per bank credit of the salesman's customers.
@@ -42,6 +42,9 @@ function stage(row) {
 }
 const KIND_LABEL = { REGULAR: 'Bank transfer', CHEQUE: 'Cheque', ADVANCE: 'Advance', DISCOUNTING: 'Discounting', LC: 'LC', OTHER: 'Other' };
 const KIND_CLS = { REGULAR: 'bg-slate-100 text-slate-600', CHEQUE: 'bg-amber-50 text-amber-700', ADVANCE: 'bg-emerald-50 text-emerald-700', DISCOUNTING: 'bg-purple-50 text-purple-700', LC: 'bg-sky-50 text-sky-700', OTHER: 'bg-rose-50 text-rose-700' };
+const kindLabel = r => r.isCheque && r.kind !== 'CHEQUE'
+  ? `${KIND_LABEL[r.kind] || 'Bank transfer'} / Cheque`
+  : (KIND_LABEL[r.kind] || 'Bank transfer');
 const shortDate = iso => (iso ? new Date(`${String(iso).slice(0, 10)}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '—');
 const btn = 'whitespace-nowrap rounded-lg px-3 py-1.5 text-[11px] font-bold disabled:opacity-40';
 const BTN_PLAIN = `${btn} border border-slate-200 bg-white text-slate-700 hover:bg-slate-50`;
@@ -50,9 +53,11 @@ const METHODS = [['BEST', 'Best Case'], ['FIFO', 'FIFO'], ['MANUAL', 'Manual']];
 const COLUMNS = [
   { key: 'bank', label: 'Bank', type: 'text', value: r => r.bank },
   { key: 'date', label: 'Date', type: 'date', value: r => r.receiptDate },
-  { key: 'utr', label: 'UTR', type: 'text', value: r => r.utr || (r.chequeNo ? `Cheque ${r.chequeNo}` : ''), search: r => r.particulars },
-  { key: 'customer', label: 'Company', type: 'text', value: r => r.customerName || 'Unmapped', search: r => `${r.companyName || ''} ${r.utr || ''} ${r.particulars}` },
-  { key: 'kind', label: 'Type', type: 'text', value: r => KIND_LABEL[r.kind] || 'Bank transfer' },
+  { key: 'customer', label: 'Company', type: 'text', modes: [
+    { key: 'company', label: 'Company', value: r => r.customerName || 'Unmapped', search: r => r.companyName },
+    { key: 'utr', label: 'UTR', value: r => r.utr || r.bankReference || (r.chequeNo ? `Cheque ${r.chequeNo}` : 'No reference'), search: r => `${r.bankReference || ''} ${r.chequeNo || ''} ${r.particulars || ''}` },
+  ] },
+  { key: 'kind', label: 'Type', type: 'text', value: kindLabel },
   { key: 'salesman', label: 'Salesman', type: 'text', value: r => r.salesman },
   { key: 'amount', label: 'Amount', type: 'number', value: r => r.amount },
   { key: 'invoices', label: 'Invoices', type: 'text', value: r => (r.allocations?.length ? 'Selected' : r.customerId ? 'Not selected' : 'Customer needed'),
@@ -182,7 +187,7 @@ export default function SalesReceipts() {
   function exportList(list) {
     const cell = v => `"${String(v ?? '').replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
     const lines = [['Date', 'Bank', 'Company', 'UTR', 'Salesman', 'Amount', 'Type', 'Invoices', 'ON ACC', 'Status'],
-      ...list.map(r => [r.receiptDate, r.bank, r.customerName || 'Unmapped', r.utr, r.salesman, r.amount, KIND_LABEL[r.kind] || 'Bank transfer', (r.allocations || []).map(a => a.invoiceNumber).join(' '), r.onAccount, stage(r).label])];
+      ...list.map(r => [r.receiptDate, r.bank, r.customerName || 'Unmapped', r.utr, r.salesman, r.amount, kindLabel(r), (r.allocations || []).map(a => a.invoiceNumber).join(' '), r.onAccount, stage(r).label])];
     const url = URL.createObjectURL(new Blob(['\ufeff' + lines.map(l => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = 'Payments_list.csv'; a.click(); URL.revokeObjectURL(url);
   }
@@ -266,8 +271,8 @@ export default function SalesReceipts() {
 
     {loading && !day ? <div className="forecast-panel"><div className="forecast-empty">Loading your receipts…</div></div>
       : !rows.length ? <div className="forecast-panel"><div className="forecast-empty">No bank payments have been received for your customers yet.</div></div>
-        : <div className="dash-wrap">
-          <table className="dash-table">
+        : <div className="dash-wrap payments-invoices-wrap">
+          <table className="dash-table payments-invoices-table">
             <thead><tr>{['date', 'customer', 'salesman', 'amount', 'kind', 'invoices', 'status'].map(key => <ColumnHeader key={key} table={table} column={key} />)}</tr></thead>
             <tbody>{visible.slice(0, limit).map(row => {
               const st = stage(row), working = busy === row.id, choice = auto[row.id];
@@ -286,23 +291,31 @@ export default function SalesReceipts() {
               const ready = st.key === 'READY';
               return <tr key={row.id} className={`dash-row ${ready ? 'is-ready' : ''}`}>
                 <td className="whitespace-nowrap leading-tight"><strong className="block">{shortDate(row.receiptDate)}</strong><small className="text-[10px] text-slate-400">{row.bank || '—'}</small></td>
-                <td className="leading-tight">
-                  <div title={row.particulars}>{row.customerName ? <strong className="text-slate-900">{row.customerName}</strong>
+                <td className="payments-invoices-company leading-tight">
+                  <div title={row.customerName || row.companyName || ''}>{row.customerName ? <strong className="text-slate-900">{row.customerName}</strong>
                     : <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Unmapped</span>}
                     {row.checkCustomer && <span className="ml-1 cursor-help text-amber-600" title={row.checkCustomer === 'not printed by the bank' ? 'Check customer: the bank line has no name' : `Check customer: bank says “${row.checkCustomer}”`}>⚠</span>}</div>
-                  <div className="truncate text-[10px] text-slate-400" title={row.particulars}>{row.utr || (row.isCheque ? `Cheque${row.chequeNo ? ` ${row.chequeNo}` : ''}` : 'No UTR')}</div>
-                  {st.key === 'NOTPAID' && row.adminNote && <div className="truncate text-[10px] text-rose-600" title={row.adminNote}>{row.adminNote}</div>}
+                  <div className="mt-0.5 break-all text-[10px] text-slate-500" title={row.particulars || ''}>
+                    {row.utr || (row.bankReference ? `Bank ref ${row.bankReference}` : row.chequeNo ? `Cheque ${row.chequeNo}` : 'No UTR / bank reference')}
+                  </div>
+                  {st.key === 'NOTPAID' && row.adminNote && <div className="text-[10px] text-rose-600 whitespace-normal" title={row.adminNote}>{row.adminNote}</div>}
                 </td>
                 <td className="text-[12px] text-slate-600">{row.salesman || '—'}</td>
-                <td className="text-right leading-tight"><strong className="block whitespace-nowrap text-slate-900">₹{money(row.amount)}</strong>
+                <td className="text-right leading-tight"><strong className="block whitespace-nowrap text-slate-900">{formatRoleAmount(row.amount, me.role)}</strong>
                   <small className="text-[10px] text-slate-400">{!row.customerId || discounting ? '—' : [count ? `${count} invoice${count === 1 ? '' : 's'}${mappedList.length ? '' : ' suggested'}` : '', row.onAccount ? `ON ACC ${row.onAccount}` : ''].filter(Boolean).join(' · ') || (advance ? 'No open invoice' : '…')}</small></td>
-                <td><span title={row.kindWhy || ''} className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold ${KIND_CLS[row.kind] || KIND_CLS.REGULAR}`}>{KIND_LABEL[row.kind] || 'Bank transfer'}</span></td>
-                <td>{!row.customerId ? <span className="text-slate-300">—</span> : discounting ? <span className="text-[10px] text-purple-700">Discount voucher (admin)</span> : <>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label={`Invoice matching for ${row.customerName}`}>
-                    {METHODS.map(([key, label]) => <button key={key} type="button" aria-pressed={selected === key} disabled={!row.canEdit && !mappedList.length && !row.canOnAccount}
-                      onClick={() => (row.canEdit || row.canOnAccount ? setPicker({ row, method: key }) : setViewing(row))} className={tab(selected === key)}>{label}</button>)}
-                  </div>
-                </>}</td>
+                <td><div className="flex flex-wrap items-center gap-1 whitespace-nowrap">
+                  <span title={row.kindWhy || ''} className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${KIND_CLS[row.kind] || KIND_CLS.REGULAR}`}>{KIND_LABEL[row.kind] || 'Bank transfer'}</span>
+                  {/* Instrument and accounting treatment are independent: a cheque can also be an advance. */}
+                  {row.isCheque && row.kind !== 'CHEQUE' && <span title="Identified from the cheque register" className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">Cheque</span>}
+                </div></td>
+                <td>{advance ? <span className="inline-flex rounded-md bg-emerald-50 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-700">No Open Invoices</span>
+                  : !row.customerId ? <span className="text-slate-300">—</span>
+                  : discounting ? <span className="text-[10px] text-purple-700">Discount voucher (admin)</span> : <>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label={`Invoice matching for ${row.customerName}`}>
+                      {METHODS.map(([key, label]) => <button key={key} type="button" aria-pressed={selected === key} disabled={!row.canEdit && !mappedList.length && !row.canOnAccount}
+                        onClick={() => (row.canEdit || row.canOnAccount ? setPicker({ row, method: key }) : setViewing(row))} className={tab(selected === key)}>{label}</button>)}
+                    </div>
+                  </>}</td>
                 <td><div className="flex items-center gap-1.5 whitespace-nowrap">
                   <button type="button" aria-label="Approve" title={paid ? `Approved by ${row.salespersonBy || row.salesman} on ${shortDate(row.salespersonAt)}` : canTick ? (ready ? 'Approve: move to Collected' : 'Approve: mark paid') : 'Approving is for the salesman or admin'}
                     disabled={working || (!paid && !canTick)} onClick={() => !paid && tick()} className={`${icon} ${paid ? 'border-emerald-600 bg-emerald-600 text-white' : ready && canTick ? 'border-emerald-600 bg-white text-emerald-700 ring-2 ring-emerald-200' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>✓</button>
